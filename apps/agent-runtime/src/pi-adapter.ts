@@ -13,7 +13,7 @@ import {
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createProvider, envApiKeyAuth, InMemoryCredentialStore, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
 import { detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
@@ -159,11 +159,24 @@ export class PiAdapter {
   private modelRuntimeLoad?: Promise<ModelRuntime>;
   private async ensureModelRuntime(): Promise<ModelRuntime> {
     if (this.modelRuntime) return this.modelRuntime;
+    const store = new Map<string, Credential>();
+    // 使用轻量纯对象内存凭据库，避免 esbuild 对 pi-ai 懒初始化 class 裁剪导致的运行时构造失败，且绝不触碰 ~/.pi/agent 磁盘文件。
+    const credentials: CredentialStore = {
+      async read(providerId) { return store.get(providerId); },
+      async list() { return [...store.entries()].map(([providerId, credential]) => ({ providerId, type: credential.type })); },
+      async modify(providerId, fn) {
+        const next = await fn(store.get(providerId));
+        if (next === undefined) store.delete(providerId);
+        else store.set(providerId, next);
+        return next;
+      },
+      async delete(providerId) { store.delete(providerId); },
+    };
     const loading = this.modelRuntimeLoad ??= ModelRuntime.create({
       allowModelNetwork: false,
       refreshOnCreate: false,
       modelsPath: null,
-      credentials: new InMemoryCredentialStore(),
+      credentials,
     });
     try { return this.modelRuntime ??= await loading; }
     finally { if (this.modelRuntimeLoad === loading) this.modelRuntimeLoad = undefined; }
@@ -377,40 +390,49 @@ export class PiAdapter {
       const streamConfigured = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) =>
         this.streamConfiguredModel(model, context, options,
           configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input);
+      const providerModels: Model<Api>[] = models.map((item, index) => {
+        const model = resolved[index]!;
+        const configuredInput = configuredCapabilities(this.configuredModelConfigs, `${item.provider}/${item.model}`).input;
+        return {
+          id: item.model,
+          name: model.name,
+          provider,
+          api: model.api as Api,
+          baseUrl: model.baseUrl,
+          reasoning: model.reasoning,
+          input: configuredInput.includes("image") ? ["text", "image"] as ("text" | "image")[] : ["text"] as ("text" | "image")[],
+          cost: model.cost,
+          contextWindow: model.contextWindow,
+          maxTokens: model.maxTokens,
+          ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+          // Pi enables Anthropic message threads only for its own "anthropic" provider id;
+          // Qone provider ids are user-defined, so opt in for the official endpoint here.
+          ...(model.compat || isOfficialAnthropic(model) ? { compat: ({ ...(isOfficialAnthropic(model) ? { supportsMessageThreads: true } : {}), ...model.compat }) as never } : {}),
+          ...(model.samplingParams ? { samplingParams: model.samplingParams } : {}),
+        };
+      });
       // 同一供应商（如聚合网关）常混配 google / claude / codex / openai-compatible 多种协议；
       // registerProvider 仅拦截与首模型 api 一致的模型，其余模型会绕过 streamConfiguredModel，
-      // 因此必须使用 registerNativeProvider + 单一通用 api 分发器确保该供应商下所有协议均受控。
-      this.modelRuntime.registerNativeProvider(createProvider<Api>({
+      // 因此直接注册原生 Provider 字面量对象（不依赖 pi-ai 懒初始化工厂），确保所有协议均受控。
+      this.modelRuntime.registerNativeProvider({
         id: provider,
         name: provider,
         baseUrl: firstResolved.baseUrl,
-        auth: { apiKey: envApiKeyAuth("API key", []) },
-        api: {
-          stream: streamConfigured as never,
-          streamSimple: streamConfigured,
+        auth: {
+          apiKey: {
+            name: "API key",
+            login: async () => { throw new Error("Interactive API key login is not supported"); },
+            resolve: async ({ credential, signal }) => {
+              signal.throwIfAborted();
+              return credential?.key ? { auth: { apiKey: credential.key }, env: credential.env, source: "stored credential" } : undefined;
+            },
+          },
         },
-        models: models.map((item, index) => {
-          const model = resolved[index]!;
-          const configuredInput = configuredCapabilities(this.configuredModelConfigs, `${item.provider}/${item.model}`).input;
-          return {
-            id: item.model,
-            name: model.name,
-            provider,
-            api: model.api as Api,
-            baseUrl: model.baseUrl,
-            reasoning: model.reasoning,
-            input: configuredInput.includes("image") ? ["text", "image"] as ("text" | "image")[] : ["text"] as ("text" | "image")[],
-            cost: model.cost,
-            contextWindow: model.contextWindow,
-            maxTokens: model.maxTokens,
-            ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-            // Pi enables Anthropic message threads only for its own "anthropic" provider id;
-            // Qone provider ids are user-defined, so opt in for the official endpoint here.
-            ...(model.compat || isOfficialAnthropic(model) ? { compat: ({ ...(isOfficialAnthropic(model) ? { supportsMessageThreads: true } : {}), ...model.compat }) as never } : {}),
-            ...(model.samplingParams ? { samplingParams: model.samplingParams } : {}),
-          };
-        }),
-      }));
+        getModels: () => providerModels,
+        getAllModels: () => providerModels,
+        stream: streamConfigured as never,
+        streamSimple: streamConfigured,
+      });
     }
     this.applyCompactionSettings();
     for (const sessionId of this.sessions.keys()) this.staleSessions.add(sessionId);
