@@ -118,7 +118,7 @@ describe("Pi provider wire payloads", () => {
     expect(payload.reasoning_effort).toBe("high");
   });
 
-  test("all configured transports preserve tool constraints unless the gateway rejects them", async () => {
+  test("all configured transports sanitize invalid surrogate patterns up front while preserving valid constraints", async () => {
     const streamConfiguredModel = createConfiguredModelStream();
     const surrogate = { pattern: String.raw`^[^\uD800-\uDFFF]*$` };
     const noNul = { pattern: String.raw`^[^\x00]*$` };
@@ -135,24 +135,31 @@ describe("Pi provider wire payloads", () => {
       examples: [{ pattern: surrogate.pattern }],
       additionalProperties: false,
     };
+    const expectedWire = {
+      ...parameters,
+      properties: {
+        ...parameters.properties,
+        snapshot_path: { type: "string", minLength: 1, allOf: [noNul, absolute] },
+      },
+    };
     const tools = [{ name: "close_binary", description: "Close binary", parameters }];
     const model = makeModel("openai-completions");
     const initial = normalizeContext({ messages: context.messages, tools });
     const payload = await capturePayload((options) => streamConfiguredModel(model, initial, options, []));
-    expect(payload.tools[0].function.parameters).toEqual(parameters);
+    expect(payload.tools[0].function.parameters).toEqual(expectedWire);
 
     const responses = await capturePayload((options) => streamConfiguredModel(makeModel("openai-responses"), initial, options, []));
-    expect(responses.tools[0].parameters).toEqual(parameters);
+    expect(responses.tools[0].parameters).toEqual(expectedWire);
 
     const token = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } })).toString("base64url")}.signature`;
     const codex = makeModel("openai-codex-responses", { provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api" });
     const subscription = await capturePayload((options) => streamConfiguredModel(codex, initial, { ...options, apiKey: token }, []));
-    expect(subscription.tools[0].parameters).toEqual(parameters);
+    expect(subscription.tools[0].parameters).toEqual(expectedWire);
 
     const claude = await capturePayload((options) => streamConfiguredModel(makeModel("anthropic-messages"), initial, options, []));
-    expect(claude.tools[0].input_schema.properties).toEqual(parameters.properties);
+    expect(claude.tools[0].input_schema.properties).toEqual(expectedWire.properties);
     const gemini = await capturePayload((options) => streamConfiguredModel(makeModel("google-generative-ai", { id: "gemini-2.5-pro" }), initial, options, []));
-    expect(gemini.config.tools[0].functionDeclarations[0].parametersJsonSchema).toEqual(parameters);
+    expect(gemini.config.tools[0].functionDeclarations[0].parametersJsonSchema).toEqual(expectedWire);
 
     const added = normalizeContext({ systemPrompt: "Hello", messages: [
       ...context.messages, { role: "system", content: "", toolsAdded: tools, timestamp: 2 },
@@ -162,7 +169,8 @@ describe("Pi provider wire payloads", () => {
     });
     const delta = await capturePayload((options) => streamConfiguredModel(incremental, added, options, []));
     expect(delta.messages.find((message: { tools?: unknown }) => message.tools).tools[0].function.parameters)
-      .toEqual(parameters);
+      .toEqual(expectedWire);
+    // 原始工具定义不可被原地修改
     expect(parameters.properties.snapshot_path.allOf[1]).toEqual({ pattern: String.raw`^[^\uD800-\uDFFF]*$` });
   });
 
@@ -209,15 +217,28 @@ describe("Pi provider wire payloads", () => {
     },
   );
 
-  test("repairs identical rejected regex pattern across all sibling tools in a single retry without harming healthy patterns", async () => {
-    const badPattern = String.raw`^[^\uD800-\uDFFF]*$`;
-    const makeBadTool = (name: string) => ({
+  test("sanitizes 14+ surrogate tools with zero 400s and batch-repairs gateway-escaped rejected regexes across >8 tools in one retry", async () => {
+    const surrogatePattern = String.raw`^[^\uD800-\uDFFF]*$`;
+    const gatewayRejectedPattern = String.raw`^custom_rejected_\d+$`;
+    const makeSurrogateTool = (name: string) => ({
       name,
       description: name,
       parameters: {
         type: "object",
-        properties: { path: { type: "string", minLength: 1, pattern: badPattern } },
+        properties: {
+          digest: { type: "string", pattern: "^[a-f0-9]{64}$" },
+          path: { type: "string", minLength: 1, allOf: [{ pattern: String.raw`^[^\x00]*$` }, { pattern: surrogatePattern }, { pattern: String.raw`^\/` }] },
+        },
         required: ["path"],
+      },
+    });
+    const makeLookaheadTool = (name: string) => ({
+      name,
+      description: name,
+      parameters: {
+        type: "object",
+        properties: { expr: { type: "string", minLength: 1, pattern: gatewayRejectedPattern } },
+        required: ["expr"],
       },
     });
     const healthy = {
@@ -229,10 +250,15 @@ describe("Pi provider wire payloads", () => {
         required: ["label"],
       },
     };
-    const transcript = normalizeContext({
-      messages: context.messages,
-      tools: [makeBadTool("mcp_mcp-rea_open_binary"), makeBadTool("mcp_mcp-rea_extract_artifact"), healthy],
-    });
+    const surrogateTools = Array.from({ length: 14 }, (_, i) => makeSurrogateTool(i === 13 ? "mcp_mcp-rea_binary_session" : `mcp_mcp-rea_sur_${i}`));
+    const lookaheadTools = Array.from({ length: 12 }, (_, i) => makeLookaheadTool(`mcp_lookahead_${i}`));
+    const okEvents = [
+      { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "in_progress", content: [] } },
+      { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
+      { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] } },
+      { type: "response.completed", response: { id: "resp_1", status: "completed", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+    ];
     let calls = 0;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -242,40 +268,46 @@ describe("Pi provider wire payloads", () => {
         const body = await request.json() as { tools?: Array<{ name?: string; parameters?: unknown }> };
         for (let i = 0; i < (body.tools?.length ?? 0); i++) {
           const t = body.tools![i]!;
-          if (JSON.stringify(t.parameters).includes(JSON.stringify(badPattern))) {
-            return Response.json({
-              message: `Invalid schema for function '${t.name}': '${badPattern}' is not a 'regex'.`,
-              type: "invalid_request_error",
-              param: `tools[${i}].parameters`,
-              code: "invalid_function_parameters",
-            }, { status: 400 });
+          for (const forbidden of [surrogatePattern, gatewayRejectedPattern]) {
+            if (JSON.stringify(t.parameters).includes(JSON.stringify(forbidden))) {
+              // 严格按真实网关格式返回：单引号包裹 + 反斜杠双重转义（如 '^[^\\uD800-\\uDFFF]*$'）
+              const gatewayEscaped = JSON.stringify(forbidden).slice(1, -1);
+              return Response.json({
+                message: `Invalid schema for function '${t.name}': '${gatewayEscaped}' is not a 'regex'.`,
+                type: "invalid_request_error",
+                param: `tools[${i}].parameters`,
+                code: "invalid_function_parameters",
+              }, { status: 400 });
+            }
           }
         }
-        // 验证健康工具的 pattern 未被误伤
         const healthySent = body.tools?.find((t) => t.name === "healthy_tool");
         expect(healthySent?.parameters).toEqual(healthy.parameters);
-        const events = [
-          { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
-          { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "in_progress", content: [] } },
-          { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
-          { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] } },
-          { type: "response.completed", response: { id: "resp_1", status: "completed", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
-        ];
-        return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
+        return new Response(okEvents.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
           headers: { "Content-Type": "text/event-stream" },
         });
       },
     });
     try {
       const run = createConfiguredModelStream();
-      const model = makeModel("openai-responses", { baseUrl: `http://127.0.0.1:${server.port}/v1` });
-      const firstResult = await run(model, transcript, { apiKey: "local-only", transport: "sse", maxRetries: 0 }, []).result();
+      const model = makeModel("openai-responses", { provider: "oc", baseUrl: `http://127.0.0.1:${server.port}/v1` });
+
+      // 场景 1：14 个含 surrogate 正则的 MCP 工具首包即被净化，0 次 400 直接通过（calls === 1）
+      const surrogateTranscript = normalizeContext({ messages: context.messages, tools: [...surrogateTools, healthy] });
+      const surrogateRes = await run(model, surrogateTranscript, { apiKey: "local-only", transport: "sse", maxRetries: 0 }, []).result();
+      expect(surrogateRes.stopReason).toBe("stop");
+      expect(calls).toBe(1);
+
+      // 场景 2：12 个含网关不支持前瞻正则的工具（反斜杠转义报错），1 次重试全部精准修好（calls 从 1 增至 3）
+      const mixedTranscript = normalizeContext({ messages: context.messages, tools: [...surrogateTools, ...lookaheadTools, healthy] });
+      const firstResult = await run(model, mixedTranscript, { apiKey: "local-only", transport: "sse", maxRetries: 0 }, []).result();
       expect(firstResult.stopReason).toBe("stop");
-      expect(calls).toBe(2);
-      // 第二轮应复用已学习的全部修复，0 次 400
-      const secondResult = await run(model, transcript, { apiKey: "local-only", transport: "sse", maxRetries: 0 }, []).result();
-      expect(secondResult.stopReason).toBe("stop");
       expect(calls).toBe(3);
+
+      // 场景 3：次轮复用已持久化的全部修复，0 次 400（calls 从 3 增至 4）
+      const secondResult = await run(model, mixedTranscript, { apiKey: "local-only", transport: "sse", maxRetries: 0 }, []).result();
+      expect(secondResult.stopReason).toBe("stop");
+      expect(calls).toBe(4);
     } finally {
       server.stop(true);
     }
@@ -372,5 +404,82 @@ describe("Pi provider wire payloads", () => {
     const payload = await capturePayload((options) => streamGoogle(model as never, context, options), "low");
     expect(payload.config.thinkingConfig.thinkingLevel).toBe("LOW");
     expect(payload.config.thinkingConfig.thinkingBudget).toBeUndefined();
+  });
+
+  test("PiAdapter E2E routes mixed-API models under the same provider (google + claude + codex) through streamConfiguredModel", async () => {
+    const surrogate = String.raw`^[^\uD800-\uDFFF]*$`;
+    let responsesRequests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith("/models")) return Response.json({ data: [] });
+        if (url.pathname === "/v1/responses") {
+          responsesRequests++;
+          const body = await request.json() as { tools?: Array<{ name?: string; parameters?: unknown }> };
+          const broken = body.tools?.find((t) => JSON.stringify(t.parameters).includes(JSON.stringify(surrogate)));
+          if (broken) {
+            return Response.json({
+              message: `Invalid schema for function '${broken.name}': "${JSON.stringify(surrogate).slice(1, -1)}" is not a "regex"`,
+              type: "invalid_request_error",
+              param: "",
+              code: "invalid_request_error",
+            }, { status: 400 });
+          }
+          const events = [
+            { type: "response.created", response: { id: "resp_mix", status: "in_progress" } },
+            { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_mix", role: "assistant", status: "in_progress", content: [] } },
+            { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "mixed-provider-ok" },
+            { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_mix", role: "assistant", status: "completed", content: [{ type: "output_text", text: "mixed-provider-ok", annotations: [] }] } },
+            { type: "response.completed", response: { id: "resp_mix", status: "completed", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+          ];
+          return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    const deltas: string[] = [];
+    const adapter = new PiAdapter((event) => {
+      if (event.type === "message.delta") deltas.push((event.payload as { delta: string }).delta);
+    });
+    const directory = await mkdtemp(join(tmpdir(), "qone-mixed-provider-"));
+    try {
+      const baseUrl = `http://127.0.0.1:${server.port}`;
+      await adapter.setSecret("model.apiKey:oc", "test-oc-key");
+      // 第一个模型故意设为 google，第二个 claude，第三个 codex（复现真实 settings.json 排序）
+      await adapter.configureModels([
+        { id: "oc/gemini-test", provider: "oc", model: "gemini-test", enabled: true, updatedAt: 1, config: { apiType: "google", baseUrl, input: ["text"], output: ["text"] } },
+        { id: "oc/claude-test", provider: "oc", model: "claude-test", enabled: true, updatedAt: 1, config: { apiType: "claude", baseUrl, input: ["text"], output: ["text"] } },
+        { id: "oc/gpt-6.2-sol", provider: "oc", model: "gpt-6.2-sol", enabled: true, updatedAt: 1, config: { apiType: "codex", baseUrl, input: ["text"], output: ["text"] } },
+      ]);
+      await adapter.setCustomTools([{
+        name: "mcp_mcp-rea_binary_session",
+        qoneToolName: "mcp:mcp-rea:binary_session",
+        label: "mcp-rea · binary_session",
+        description: "Inspect binary session",
+        parameters: {
+          type: "object",
+          properties: {
+            expected_server_path: {
+              type: "string",
+              minLength: 1,
+              allOf: [{ pattern: String.raw`^[^\x00]*$` }, { pattern: surrogate }, { pattern: String.raw`^\/` }],
+            },
+          },
+          additionalProperties: false,
+        } as never,
+        execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+      } as never]);
+      await adapter.run("mixed-session", "hi", { cwd: directory, model: "oc/gpt-6.2-sol", mcpServerId: "mcp-rea", permissionMode: "full" }, () => {});
+      expect(deltas.join("")).toBe("mixed-provider-ok");
+      expect(responsesRequests).toBe(1);
+    } finally {
+      await adapter.disposeSession("mixed-session");
+      server.stop(true);
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

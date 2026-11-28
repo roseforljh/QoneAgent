@@ -3,7 +3,7 @@ import { anthropicMediaStreamSimple } from "./anthropic-media.js";
 import { googleStreamSimple } from "./google-media.js";
 import { openAICompletionsStreamSimple } from "./openai-audio.js";
 import { codexResponsesMediaStreamSimple, openAIResponsesMediaStreamSimple } from "./openai-responses-media.js";
-import { repairRejectedSchemas, wireTools, type WireTool } from "./tool-schema-recovery.js";
+import { repairRejectedSchemas, sanitizeWireSchema, wireTools, type WireTool } from "./tool-schema-recovery.js";
 
 function streamFor(
   model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions, input: readonly string[],
@@ -20,7 +20,6 @@ function streamFor(
 }
 
 type Repair = { original: string; schema: WireTool["schema"] };
-const MAX_SCHEMA_RETRIES = 8;
 
 /** A provider registration owns the learned repairs; changing its config discards them. */
 export function createConfiguredModelStream() {
@@ -34,8 +33,17 @@ export function createConfiguredModelStream() {
     const activeRepairs = new Map(repairs);
     const pendingRepairs = new Map<string, Repair>();
     const downgradedInTurn = new Set<string>();
+    let lastRejectedTool: string | undefined;
     let sentPayload: unknown;
     let responseStatus: number | undefined;
+
+    function commitVerifiedRepairs(excludeToolName?: string) {
+      for (const [name, repair] of pendingRepairs) {
+        if (name === excludeToolName) continue;
+        repairs.set(name, repair);
+        activeRepairs.set(name, repair);
+      }
+    }
 
     function attempt() {
       responseStatus = undefined;
@@ -46,16 +54,23 @@ export function createConfiguredModelStream() {
           return options?.onResponse?.(response, requestModel);
         },
         onPayload: async (payload, requestModel) => {
-          const body = (await options?.onPayload?.(payload, requestModel)) ?? payload;
-          if (pendingRepairs.size || activeRepairs.size) {
-            for (const entry of wireTools(model.api, body)) {
+          const applyWireFixes = (target: unknown) => {
+            for (const entry of wireTools(model.api, target)) {
+              // 先在线协议层净化必拒的 UTF-16 surrogate 与语法损坏正则，不触碰本地工具原始定义。
+              const sanitized = sanitizeWireSchema(entry.schema);
+              if (sanitized !== entry.schema) {
+                entry.declaration[entry.key] = sanitized;
+                entry.schema = sanitized;
+              }
               const candidate = pendingRepairs.get(entry.name) ?? activeRepairs.get(entry.name);
               if (candidate && JSON.stringify(entry.schema) === candidate.original) {
-                // Replace only this SDK-generated wire field. The executing tool and its schema are untouched.
                 entry.declaration[entry.key] = candidate.schema;
               }
             }
-          }
+          };
+          applyWireFixes(payload);
+          const body = (await options?.onPayload?.(payload, requestModel)) ?? payload;
+          if (body !== payload) applyWireFixes(body);
           sentPayload = body;
           return body;
         },
@@ -65,28 +80,31 @@ export function createConfiguredModelStream() {
     const output = createAssistantMessageEventStream();
     void (async () => {
       let current = attempt();
-      let retries = 0;
       while (true) {
         let started = false;
         let retried = false;
         for await (const event of current) {
-          if (!started && event.type === "error" && event.reason === "error" && !options?.signal?.aborted && retries < MAX_SCHEMA_RETRIES) {
+          if (!started && event.type === "error" && event.reason === "error" && !options?.signal?.aborted) {
             const fixes = repairRejectedSchemas(event.error.errorMessage ?? "", wireTools(model.api, sentPayload), responseStatus);
             const primary = fixes[0];
+            if (primary && lastRejectedTool && primary.tool.name !== lastRejectedTool) {
+              // 网关报错已越过上一轮修复的主工具，说明其修复已通过网关校验，立即持久化以免中断后重复重试。
+              commitVerifiedRepairs(primary.tool.name);
+            }
             if (primary && !downgradedInTurn.has(primary.tool.name)) {
-              // 同一工具最多降级一次，杜绝重复降级循环；同批次其他未降级工具的相同非法字面量一并修复。
-              const previous = activeRepairs.get(primary.tool.name);
-              const primaryOriginal = JSON.stringify(primary.tool.schema);
-              if (!previous || JSON.stringify(previous.schema) !== primaryOriginal) {
-                for (const fix of fixes) {
-                  if (downgradedInTurn.has(fix.tool.name)) continue;
-                  const original = JSON.stringify(fix.tool.schema);
-                  const prior = activeRepairs.get(fix.tool.name);
-                  if (prior && JSON.stringify(prior.schema) === original) continue;
-                  pendingRepairs.set(fix.tool.name, { original, schema: fix.schema });
-                  downgradedInTurn.add(fix.tool.name);
-                }
-                retries++;
+              // 每个工具单轮至多降级一次（严格有界终止，无需硬编码次数上限）；同批次命中相同非法值的工具一并修复。
+              let applied = 0;
+              for (const fix of fixes) {
+                if (downgradedInTurn.has(fix.tool.name)) continue;
+                const original = JSON.stringify(fix.tool.schema);
+                const prior = activeRepairs.get(fix.tool.name);
+                if (prior && JSON.stringify(prior.schema) === original) continue;
+                pendingRepairs.set(fix.tool.name, { original, schema: fix.schema });
+                downgradedInTurn.add(fix.tool.name);
+                applied++;
+              }
+              if (applied > 0) {
+                lastRejectedTool = primary.tool.name;
                 try {
                   current = attempt();
                   retried = true;
@@ -98,11 +116,12 @@ export function createConfiguredModelStream() {
               }
             }
           }
+          if (!started && event.type !== "error" && pendingRepairs.size) {
+            // 流已成功启动（网关已接受全部工具 Schema），立即持久化全部修复，不依赖流完整结束。
+            commitVerifiedRepairs();
+          }
           started = true;
           sentPayload = undefined;
-          if (event.type === "done" && pendingRepairs.size) {
-            for (const [name, repair] of pendingRepairs) repairs.set(name, repair);
-          }
           output.push(event);
         }
         if (!retried) return;

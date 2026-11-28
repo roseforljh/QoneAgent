@@ -168,11 +168,10 @@ test("cold startup discovers tools once, restores credentials before OAuth and r
     await wait(event => event.type === "agent.event" && ["agent.completed", "agent.failed"].includes(event.event.type));
     expect(events.filter(event => event.type === "agent.event" && event.event.type === "agent.failed")).toEqual([]);
     expect(toolCalls).toBe(1);
-    expect(receivedSchemas).toHaveLength(3);
-    expect(receivedSchemas[0]).toEqual(inputSchema);
-    expect(receivedSiblingSchemas).toEqual([siblingSchema, siblingSchema, siblingSchema]);
-    for (const schema of receivedSchemas.slice(1)) expect(schema).toMatchObject({ properties: {
-      snapshot_path: { minLength: 1, allOf: [noNul, {}, absolute] },
+    expect(receivedSchemas).toHaveLength(2);
+    expect(receivedSiblingSchemas).toEqual([siblingSchema, siblingSchema]);
+    for (const schema of receivedSchemas) expect(schema).toMatchObject({ properties: {
+      snapshot_path: { minLength: 1, allOf: [noNul, absolute] },
     } });
     expect(handshakes.get("account")).toBe(2);
     expect(handshakes.get("fast")).toBe(1);

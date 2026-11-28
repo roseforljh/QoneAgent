@@ -13,6 +13,7 @@ import {
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { createProvider, envApiKeyAuth, InMemoryCredentialStore, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
 import { detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
@@ -158,7 +159,12 @@ export class PiAdapter {
   private modelRuntimeLoad?: Promise<ModelRuntime>;
   private async ensureModelRuntime(): Promise<ModelRuntime> {
     if (this.modelRuntime) return this.modelRuntime;
-    const loading = this.modelRuntimeLoad ??= ModelRuntime.create({ allowModelNetwork: false });
+    const loading = this.modelRuntimeLoad ??= ModelRuntime.create({
+      allowModelNetwork: false,
+      refreshOnCreate: false,
+      modelsPath: null,
+      credentials: new InMemoryCredentialStore(),
+    });
     try { return this.modelRuntime ??= await loading; }
     finally { if (this.modelRuntimeLoad === loading) this.modelRuntimeLoad = undefined; }
   }
@@ -367,20 +373,30 @@ export class PiAdapter {
           this.speechModelConfigs.set(item.id, { ...item, config: { ...raw, modelMetadata: metadata } });
         }
       }
-      const firstResolved = resolved[0];
-      this.modelRuntime.registerProvider(provider, {
+      const firstResolved = resolved[0]!;
+      const streamConfigured = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) =>
+        this.streamConfiguredModel(model, context, options,
+          configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input);
+      // 同一供应商（如聚合网关）常混配 google / claude / codex / openai-compatible 多种协议；
+      // registerProvider 仅拦截与首模型 api 一致的模型，其余模型会绕过 streamConfiguredModel，
+      // 因此必须使用 registerNativeProvider + 单一通用 api 分发器确保该供应商下所有协议均受控。
+      this.modelRuntime.registerNativeProvider(createProvider<Api>({
+        id: provider,
         name: provider,
         baseUrl: firstResolved.baseUrl,
-        api: firstResolved.api as never,
-        streamSimple: (model, context, options) => this.streamConfiguredModel(model, context, options,
-          configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input),
+        auth: { apiKey: envApiKeyAuth("API key", []) },
+        api: {
+          stream: streamConfigured as never,
+          streamSimple: streamConfigured,
+        },
         models: models.map((item, index) => {
-          const model = resolved[index];
+          const model = resolved[index]!;
           const configuredInput = configuredCapabilities(this.configuredModelConfigs, `${item.provider}/${item.model}`).input;
           return {
             id: item.model,
             name: model.name,
-            api: model.api as never,
+            provider,
+            api: model.api as Api,
             baseUrl: model.baseUrl,
             reasoning: model.reasoning,
             input: configuredInput.includes("image") ? ["text", "image"] as ("text" | "image")[] : ["text"] as ("text" | "image")[],
@@ -390,11 +406,11 @@ export class PiAdapter {
             ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
             // Pi enables Anthropic message threads only for its own "anthropic" provider id;
             // Qone provider ids are user-defined, so opt in for the official endpoint here.
-            ...(model.compat || isOfficialAnthropic(model) ? { compat: { ...(isOfficialAnthropic(model) ? { supportsMessageThreads: true } : {}), ...model.compat } } : {}),
+            ...(model.compat || isOfficialAnthropic(model) ? { compat: ({ ...(isOfficialAnthropic(model) ? { supportsMessageThreads: true } : {}), ...model.compat }) as never } : {}),
             ...(model.samplingParams ? { samplingParams: model.samplingParams } : {}),
           };
         }),
-      });
+      }));
     }
     this.applyCompactionSettings();
     for (const sessionId of this.sessions.keys()) this.staleSessions.add(sessionId);
