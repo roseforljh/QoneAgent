@@ -84,9 +84,9 @@ export function ToolCall({
       className={cn("min-w-0 w-full max-w-full", className)}
     >
       {header ? header(panelId) : <div className="q-disclosure-sticky flex min-w-0 max-w-full items-center gap-1.5">
-        <CollapsibleTrigger disabled={!canExpand} aria-controls={panelId} title={title} className="group/trigger text-foreground/60 hover:text-foreground inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md py-0.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring bg-transparent disabled:pointer-events-none">
+        <CollapsibleTrigger disabled={!canExpand} aria-controls={panelId} title={title} className={cn("group/trigger text-foreground/60 hover:text-foreground inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md py-0.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring bg-transparent disabled:pointer-events-none", targetAction && "shrink-0")}>
           {Icon && <Icon className="size-3.5 shrink-0 opacity-60 transition-opacity group-hover/trigger:opacity-90" />}
-          <OverflowFade title={target || undefined}>
+          <OverflowFade title={targetAction ? undefined : target || undefined}>
             <span className="inline-flex items-center gap-1.5">
               <SwapLabel active={running ? 0 : 1} className="shrink-0 text-start font-medium">
                 <ShimmerLabel active={running} className="relative inline-block">{activeLabel}</ShimmerLabel>

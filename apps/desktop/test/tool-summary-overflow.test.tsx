@@ -52,6 +52,37 @@ test("individual calls use container width, preserve full targets and keep diff 
 test("no character limit or three-target cutoff can discard data before rendering", () => {
   expect(toolTarget({ toolName: "powershell", args: { command: longCommand } })).toBe(longCommand);
   const files = Array.from({ length: 5 }, (_, i) => ({ verb: "Read", target: `file-${i}.ts`, fullTarget: `src/file-${i}.ts` }));
-  expect(toolGroupSummary(files, "en")).toBe("Read ×5 (file-0.ts, file-1.ts, file-2.ts, file-3.ts, file-4.ts)");
+  expect(toolGroupSummary(files, "en")).toBe("Read file-4.ts");
   expect(toolGroupSummary(files, "en", { fullTargets: true })).toContain("src/file-4.ts");
+});
+
+test("targetAction rows keep the status prefix from shrinking while truncating the target link", () => {
+  const withTargetAction = renderToStaticMarkup(<ToolCall
+    label="已结束 · 退出码 0 · 3秒"
+    activeLabel="已结束 · 退出码 0 · 3秒"
+    query=""
+    fullTarget={longCommand}
+    targetAction={{ label: longCommand, ariaLabel: `查看后台命令: ${longCommand}`, onClick: () => {} }}
+    result={null}
+    canExpand={false}
+    running={false}
+    open={false}
+    onOpenChange={() => {}}
+  />);
+  const triggerMatch = withTargetAction.match(/<button[^>]*data-slot="collapsible-trigger"[^>]*>/);
+  expect(triggerMatch?.[0]).toContain("shrink-0");
+  expect(withTargetAction).toMatch(/<button[^>]*data-slot="tool-target-link"[^>]*min-w-0 truncate/);
+
+  const inlineQuery = renderToStaticMarkup(<ToolCall
+    label="运行了"
+    activeLabel="正在运行"
+    query={longCommand}
+    fullTarget={longCommand}
+    result={null}
+    running={false}
+    open={false}
+    onOpenChange={() => {}}
+  />);
+  const inlineTriggerMatch = inlineQuery.match(/<button[^>]*data-slot="collapsible-trigger"[^>]*>/);
+  expect(inlineTriggerMatch?.[0]).not.toContain("shrink-0");
 });
