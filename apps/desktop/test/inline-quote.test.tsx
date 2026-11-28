@@ -68,3 +68,26 @@ test("a sent message shows the chip inside its sentence instead of the raw tag",
   expect(markup).not.toContain("selected-text&gt;");
   expect(markup).not.toContain("qone-quote:");
 });
+
+test("a sent user bubble renders leading skill, mcp, and goal chips instead of raw slash or directive markers", () => {
+  const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[
+    { id: "skill-msg", role: "user", content: [{ type: "text", text: "/skill:gitpush 并部署上线" }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },
+    { id: "mcp-msg", role: "user", content: [{ type: "text", text: "/mcp:server%20id 检查日志" }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },
+    { id: "steer-msg", role: "user", content: [{ type: "text", text: ":qone-command[skill:gitpush] 追加步骤" }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },
+    { id: "goal-msg", role: "user", content: [{ type: "text", text: "完成发布" }], createdAt: new Date(), attachments: [], metadata: { custom: { qoneGoalKickoff: true } } },
+  ]}>
+    <ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage }} /></ThreadPrimitive.Viewport>
+  </ReadonlyThreadProvider>);
+  expect(markup).toContain("q-composer-tool-chip");
+  expect(markup).toContain('data-tool-id="skill"');
+  expect(markup).toContain('data-tool-id="mcp"');
+  expect(markup).toContain('data-tool-id="goal"');
+  expect(markup).toContain("gitpush");
+  expect(markup).toContain("server id");
+  expect(markup).toContain("并部署上线");
+  expect(markup).toContain("完成发布");
+  expect(markup).not.toContain("/skill:gitpush");
+  expect(markup).not.toContain("/mcp:server%20id");
+  expect(markup).not.toContain(":qone-command[");
+  expect(markup).not.toContain("qone-chip:");
+});

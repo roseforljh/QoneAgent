@@ -34,6 +34,6 @@ export function SkillIcon({ skill, className }: { skill?: SkillIdentity; classNa
   // A publisher-less local skill still needs to be distinguishable from its siblings.
   const initial = skill?.name?.trim().charAt(0).toUpperCase();
   return initial
-    ? <span aria-hidden="true" className={cn("grid shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-[0.7em] font-medium text-foreground/60", className)}>{initial}</span>
+    ? <span aria-hidden="true" className={cn("inline-flex shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-[0.7em] font-medium leading-none text-foreground/60", className)}>{initial}</span>
     : <WandSparkles aria-hidden="true" className={className} />;
 }

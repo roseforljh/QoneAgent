@@ -2,7 +2,7 @@ import { useConversationStore } from "../../lib/conversation-context";
 import { ComposerPrimitive, useAui, useAuiState, type AppendMessage, type QueueItemState } from "@assistant-ui/react";
 import { Loader2Icon } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import moreIcon from "../../assets/codex-icons/ellipsis-horizontal-light-16.svg";
 import pencilIcon from "../../assets/codex-icons/pencil-light-16.svg";
 import steerIcon from "../../assets/codex-icons/arrow-curved-right-large-typographic-light-16.svg";
@@ -16,13 +16,15 @@ import { useAttachmentPreviewSrc } from "../../hooks/use-attachment-src";
 import { getDraftComposer } from "../../lib/composer-draft-runtime";
 import { getQoneMessageQueue } from "../../lib/qone-message-queue";
 import { beginQueueComposerEdit } from "../../lib/queue-composer-edit";
-import { plainInlineQuotes } from "../../lib/inline-quote";
+import { decodeMcpServerId, plainPromptText, splitPromptChips } from "../../lib/composer-command";
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
 import { useStore } from "../../store";
 import { Button } from "../ui/Button";
 import { CodexIcon } from "../ui/CodexIcon";
 import { CodexQueueIcon } from "./composer-queue-icons";
+import { InlineQuoteChip } from "./composer-quote";
+import { ComposerToolChip } from "./composer-tools";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import "./sidebar-menu.css";
 
@@ -49,8 +51,14 @@ function QueueItemRow({ itemId, queueItem, message, steering = false, editing = 
     file: nativePath ? undefined : image?.file,
     src: image?.content.find((part) => part.type === "image")?.image,
   });
+  const mcpServers = useStore((state) => state.mcpServers);
   const attachmentSummary = message?.attachments?.map((attachment) => attachment.name).join(", ") ?? "";
-  const title = plainInlineQuotes(queueItem.prompt) || attachmentSummary;
+  const segments = useMemo(() => splitPromptChips(queueItem.prompt), [queueItem.prompt]);
+  const title = plainPromptText(queueItem.prompt, (chip) => {
+    if (chip.directiveType !== "qone-command" || !chip.directiveId.startsWith("mcp:")) return undefined;
+    const serverId = decodeMcpServerId(chip.directiveId.slice(4));
+    return mcpServers.find((server) => server.id === serverId)?.name ?? serverId;
+  }) || attachmentSummary;
   const removeButton = <TooltipIconButton
     tooltip={t("chat.queueRemove")}
     disabled={steering}
@@ -68,9 +76,15 @@ function QueueItemRow({ itemId, queueItem, message, steering = false, editing = 
       {steering || transferring
         ? <Loader2Icon className="size-4 shrink-0 animate-spin text-muted-foreground/70" aria-hidden="true" />
         : <CodexQueueIcon />}
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden py-1 leading-5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden py-0.5 leading-6">
         {previewSrc && <img src={previewSrc} alt={image?.name || t("attachment.imageAlt")} draggable={false} className="size-6 shrink-0 rounded border border-border object-cover" />}
-        <span className="min-w-0 flex-1 truncate select-none">{title}</span>
+        <span className="min-w-0 flex-1 truncate select-none">
+          {segments.length > 0 ? segments.map((segment, index) => {
+            if (segment.kind === "text") return <Fragment key={index}>{segment.text}</Fragment>;
+            if (segment.kind === "quote") return <InlineQuoteChip key={index} text={segment.text} />;
+            return <ComposerToolChip key={index} directiveId={segment.directiveId} directiveType={segment.directiveType} label={segment.label} />;
+          }) : attachmentSummary}
+        </span>
       </div>
     </div>
     {transferring ? <span className="sr-only" role="status">{t("chat.queueOpeningSideChat")}</span> : <div className="q-composer-queue-actions flex shrink-0 items-center gap-1 text-muted-foreground">

@@ -107,18 +107,29 @@ export function useConversationMessages({ messages, streaming, streamingParts, r
     return grouped;
   }, [toolCalls]);
 
+  const goalKickoffIds = useMemo(() => {
+    const seen = new Set<string>();
+    const ids = new Set<string>();
+    for (const message of messages) {
+      if (message.role !== "user" || message.communication || !message.goalId || seen.has(message.goalId)) continue;
+      seen.add(message.goalId);
+      ids.add(message.id);
+    }
+    return ids;
+  }, [messages]);
+
   const convertMessage = useMemo(createMessageConverter, []);
   const convertedCache = useRef<ConversionMemo | undefined>(undefined);
   const convertedMessages = useMemo(() => {
     const context = {
-      imagePreviews, toolCallsByRun, imageWindows, childImagesByRun, running,
+      imagePreviews, toolCallsByRun, imageWindows, childImagesByRun, goalKickoffIds, running,
       imageModel: isImageModel(selectedModel), imageGenerationError, chatRunErrorDetail: chatRunError?.detail,
     };
     return memoizeConvertedMessages(runtimeMessages, context, [
-      imagePreviews, toolCallsByRun, imageWindows, childImagesByRun, running,
+      imagePreviews, toolCallsByRun, imageWindows, childImagesByRun, goalKickoffIds, running,
       context.imageModel, imageGenerationError, context.chatRunErrorDetail,
     ], convertMessage, convertedCache);
-  }, [runtimeMessages, convertMessage, imagePreviews, toolCallsByRun, imageWindows, childImagesByRun, running, selectedModel, imageGenerationError, chatRunError?.detail]);
+  }, [runtimeMessages, convertMessage, imagePreviews, toolCallsByRun, imageWindows, childImagesByRun, goalKickoffIds, running, selectedModel, imageGenerationError, chatRunError?.detail]);
 
   return convertedMessages;
 }

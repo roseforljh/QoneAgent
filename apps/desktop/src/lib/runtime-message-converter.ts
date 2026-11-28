@@ -10,6 +10,7 @@ export interface MessageConversionContext {
   toolCallsByRun: ReadonlyMap<string, readonly ToolCall[]>;
   imageWindows: ReadonlyMap<string, { after?: number; through?: number }>;
   childImagesByRun: ReturnType<typeof subagentImagesByRun>;
+  goalKickoffIds?: ReadonlySet<string>;
   running: boolean;
   imageModel: boolean;
   imageGenerationError?: { content: string };
@@ -32,8 +33,9 @@ export function createMessageConverter() {
         && (window?.through === undefined || image.startedAt <= window.through)) ?? [] : [];
     const failure = role === "assistant" && message.id.startsWith("image-error:")
       ? context.imageGenerationError : undefined;
+    const goalKickoff = role === "user" && Boolean(context.goalKickoffIds?.has(message.id));
     const dependencies: unknown[] = role === "user"
-      ? [message.content, message.quote?.text, message.quote?.messageId, message.communication,
+      ? [message.content, message.quote?.text, message.quote?.messageId, message.communication, goalKickoff,
         ...(message.attachments ?? []).flatMap((attachment) => attachment.type === "image" && attachment.localPath
           ? [context.imagePreviews[attachment.localPath]] : [])]
       : [streaming && context.running, streaming && context.imageModel,
@@ -68,9 +70,10 @@ export function createMessageConverter() {
               };
           }),
         ],
-        metadata: message.quote || message.communication ? { custom: {
+        metadata: message.quote || message.communication || goalKickoff ? { custom: {
           ...(message.quote ? { quote: message.quote } : {}),
           ...(message.communication ? { qoneAgentCommunication: message.communication } : {}),
+          ...(goalKickoff ? { qoneGoalKickoff: true } : {}),
         } } : undefined,
       };
     } else {

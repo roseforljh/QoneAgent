@@ -178,3 +178,28 @@ test("composer keeps the Codex top inset even without attachments", () => {
   expect(slotClass).not.toContain("hidden");
   expect(markup).not.toContain("empty:hidden");
 });
+
+test("queued items keep command, tool, and inline quote chip rendering without exposing raw directive syntax", () => {
+  const queue = setup([]);
+  Object.assign(serverState, {
+    skills: [{ id: "gitpush", name: "gitpush", description: "push", path: "/skills/gitpush/SKILL.md", enabled: true }],
+    mcpServers: [{ id: "my server", name: "My MCP", available: true, toolCount: 2 }],
+  });
+  queue.restore([
+    { id: "skill-row", sessionId, text: ":qone-command[skill:gitpush] 并部署上线", lane: "queue", status: "queued", position: 0, createdAt: 1, updatedAt: 1 },
+    { id: "mcp-row", sessionId, text: ":qone-command[mcp:my%20server] 查询状态", lane: "queue", status: "queued", position: 1, createdAt: 1, updatedAt: 1 },
+    { id: "goal-row", sessionId, text: ":qone-tool[目标]{name=qone-goal} 完成迁移", lane: "queue", status: "queued", position: 2, createdAt: 1, updatedAt: 1 },
+  ]);
+  const markup = render(queue);
+  expect(markup).toContain("q-composer-tool-chip");
+  expect(markup).toContain('data-tool-id="skill"');
+  expect(markup).toContain('data-tool-id="mcp"');
+  expect(markup).toContain('data-tool-id="goal"');
+  expect(markup).toContain("gitpush");
+  expect(markup).toContain("My MCP");
+  expect(markup).toContain("目标");
+  expect(markup).toContain('title="gitpush 并部署上线"');
+  expect(markup).toContain('title="My MCP 查询状态"');
+  expect(markup).not.toContain(":qone-command[");
+  expect(markup).not.toContain(":qone-tool[");
+});

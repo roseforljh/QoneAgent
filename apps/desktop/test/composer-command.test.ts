@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseMcpCommand } from "@qone/protocol";
-import { expandComposerCommand } from "../src/lib/composer-command";
+import { expandComposerCommand, plainPromptText, promptChipsToMarkdown, splitPromptChips } from "../src/lib/composer-command";
+import { serializeInlineQuote } from "../src/lib/inline-quote";
 
 test("MCP selection decodes the server ID and leaves the task text", () => {
   expect(parseMcpCommand("  /mcp:server%20id  analyze this"))
@@ -19,4 +20,39 @@ test("serialized command chips become leading runtime commands", () => {
     .toBe("/mcp:server%20id analyze this");
   expect(expandComposerCommand("quote :qone-command[mcp:server%20id]"))
     .toBe("quote :qone-command[mcp:server%20id]");
+});
+
+test("splitPromptChips and plainPromptText parse command, tool, and quote chips consistently", () => {
+  const queued = `:qone-command[skill:gitpush] 并部署上线 ${serializeInlineQuote("a < b")}`;
+  expect(splitPromptChips(queued)).toEqual([
+    { kind: "directive", directiveId: "skill:gitpush", directiveType: "qone-command", label: "skill:gitpush" },
+    { kind: "text", text: " 并部署上线 " },
+    { kind: "quote", text: "a < b" },
+  ]);
+  expect(plainPromptText(queued)).toBe("gitpush 并部署上线 “a < b”");
+
+  expect(splitPromptChips("/skill:gitpush 并部署上线")).toEqual([
+    { kind: "directive", directiveId: "skill:gitpush", directiveType: "qone-command", label: "skill:gitpush" },
+    { kind: "text", text: " 并部署上线" },
+  ]);
+  expect(splitPromptChips("/mcp:server%20id analyze")).toEqual([
+    { kind: "directive", directiveId: "mcp:server%20id", directiveType: "qone-command", label: "mcp:server%20id" },
+    { kind: "text", text: " analyze" },
+  ]);
+  expect(splitPromptChips(":qone-tool[目标]{name=qone-goal} 完成重构")).toEqual([
+    { kind: "directive", directiveId: "qone-goal", directiveType: "qone-tool", label: "目标" },
+    { kind: "text", text: " 完成重构" },
+  ]);
+  expect(plainPromptText(":qone-command[mcp:server%20id] analyze")).toBe("server id analyze");
+  expect(plainPromptText(":qone-tool[目标]{name=qone-goal} 完成重构")).toBe("目标 完成重构");
+});
+
+test("promptChipsToMarkdown leaves ordinary text and code blocks untouched", () => {
+  expect(promptChipsToMarkdown("plain text with /skill:gitpush in the middle")).toBeUndefined();
+  expect(promptChipsToMarkdown("```md\n:qone-command[skill:gitpush]\n```")).toBeUndefined();
+  expect(promptChipsToMarkdown("inline `:qone-command[skill:gitpush]` example")).toBeUndefined();
+  expect(promptChipsToMarkdown("/skill:gitpush 并部署上线")).toEqual({
+    markdown: "[chip](qone-chip:0) 并部署上线",
+    chips: [{ kind: "directive", directiveId: "skill:gitpush", directiveType: "qone-command", label: "skill:gitpush" }],
+  });
 });

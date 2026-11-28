@@ -13,32 +13,53 @@ import { UserMessageActions } from "./message-actions";
 import { MarkdownText } from "./markdown-text";
 import { MarkdownLink } from "./markdown-link";
 import { InlineQuoteChip } from "./composer-quote";
+import { ComposerToolChip } from "./composer-tools";
 import { AgentCommunication, useAgentCommunication } from "./agent-communication";
-import { hasInlineQuote, INLINE_QUOTE_HREF, inlineQuotesToMarkdown } from "../../lib/inline-quote";
+import { PROMPT_CHIP_HREF, promptChipsToMarkdown, type PromptChip } from "../../lib/composer-command";
 import { markdownUrlTransform } from "../../lib/markdown-file-reference";
 import { remarkLineBreaks } from "../../lib/markdown-gfm";
 
-// Inline selected-text tags reach Markdown as qone-quote:N links and render as chips.
-const InlineQuotes = createContext<readonly string[]>([]);
-function QuoteOrLink(props: ComponentProps<"a"> & { node?: unknown }) {
-  const quotes = useContext(InlineQuotes);
-  const quote = props.href?.startsWith(INLINE_QUOTE_HREF) ? quotes[Number(props.href.slice(INLINE_QUOTE_HREF.length))] : undefined;
-  return quote === undefined ? <MarkdownLink {...props} /> : <InlineQuoteChip text={quote} />;
+// 标签芯片（技能、MCP、工具、内联引用）通过受控链接占位进入 Markdown，并在气泡中还原为芯片。
+const PromptChips = createContext<readonly PromptChip[]>([]);
+function ChipOrLink(props: ComponentProps<"a"> & { node?: unknown }) {
+  const chips = useContext(PromptChips);
+  const chip = props.href?.startsWith(PROMPT_CHIP_HREF) ? chips[Number(props.href.slice(PROMPT_CHIP_HREF.length))] : undefined;
+  if (!chip) return <MarkdownLink {...props} />;
+  if (chip.kind === "quote") return <InlineQuoteChip text={chip.text} />;
+  return <ComposerToolChip directiveId={chip.directiveId} directiveType={chip.directiveType} label={chip.label} />;
 }
-const quoteComponents = { a: QuoteOrLink };
-const quoteUrlTransform: UrlTransform = (url, key, node) => url.startsWith(INLINE_QUOTE_HREF) ? url : markdownUrlTransform(url, key, node);
+const chipComponents = { a: ChipOrLink };
+const chipUrlTransform: UrlTransform = (url, key, node) => url.startsWith(PROMPT_CHIP_HREF) ? url : markdownUrlTransform(url, key, node);
 const userRemarkPlugins = [remarkLineBreaks];
+
+function UserMarkdownContent({ text, leadingChips }: { text: string; leadingChips?: readonly PromptChip[] }) {
+  const parsed = useMemo(() => promptChipsToMarkdown(text, leadingChips), [text, leadingChips]);
+  if (!parsed) return <MarkdownText remarkPlugins={userRemarkPlugins} />;
+  return <PromptChips.Provider value={parsed.chips}>
+    <TextMessagePartProvider text={parsed.markdown}>
+      <MarkdownText components={chipComponents} urlTransform={chipUrlTransform} remarkPlugins={userRemarkPlugins} />
+    </TextMessagePartProvider>
+  </PromptChips.Provider>;
+}
+
+function FirstUserMarkdownText() {
+  const { t } = useLocale();
+  const { text } = useMessagePartText();
+  const goalKickoff = useAuiState((state) => Boolean(state.message.metadata?.custom?.qoneGoalKickoff));
+  const leadingChips = useMemo<readonly PromptChip[] | undefined>(
+    () => goalKickoff ? [{ kind: "directive", directiveId: "qone-goal", directiveType: "qone-tool", label: t("composer.toolGoal") }] : undefined,
+    [goalKickoff, t],
+  );
+  return <UserMarkdownContent text={text} leadingChips={leadingChips} />;
+}
 
 function UserMarkdownText() {
   const { text } = useMessagePartText();
-  const inline = useMemo(() => hasInlineQuote(text) ? inlineQuotesToMarkdown(text) : undefined, [text]);
-  if (!inline) return <MarkdownText remarkPlugins={userRemarkPlugins} />;
-  return <InlineQuotes.Provider value={inline.quotes}>
-    <TextMessagePartProvider text={inline.markdown}>
-      <MarkdownText components={quoteComponents} urlTransform={quoteUrlTransform} remarkPlugins={userRemarkPlugins} />
-    </TextMessagePartProvider>
-  </InlineQuotes.Provider>;
+  return <UserMarkdownContent text={text} />;
 }
+
+const firstTextComponents = { Text: FirstUserMarkdownText };
+const textComponents = { Text: UserMarkdownText };
 
 /** Codex collapses long user text and offers Show more. The line budget lives
  * in CSS so the clamp and this measurement cannot drift apart. */
@@ -74,7 +95,9 @@ function UserMessageText({ paired = false }: { paired?: boolean }) {
   return <>
     <div data-aui-quote-selectable="true" className={cn("q-user-message-bubble w-fit min-w-0 break-words text-start", paired ? "q-user-message-bubble-paired max-w-[70%]" : "max-w-[70%]")}>
       <div ref={contentRef} className={cn(overflows && !expanded && "q-user-message-content-collapsed")}>
-        {textPartIndexes.map((index) => <MessagePrimitive.PartByIndex key={index} index={index} components={{ Text: UserMarkdownText }} />)}
+        {textPartIndexes.map((index, partPosition) => (
+          <MessagePrimitive.PartByIndex key={index} index={index} components={partPosition === 0 ? firstTextComponents : textComponents} />
+        ))}
       </div>
     </div>
     {overflows && <button type="button" className="q-user-message-toggle" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>

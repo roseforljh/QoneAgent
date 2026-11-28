@@ -7,6 +7,7 @@ import { SkillIcon } from "../skills/SkillIcon";
 import { useLocale } from "../../localization";
 import { hasDesktopBridge, useStore } from "../../store";
 import { useConversationStore } from "../../lib/conversation-context";
+import { decodeMcpServerId } from "../../lib/composer-command";
 import type { ComposerToolId } from "../../lib/composer-tool-editor";
 import { CodexDocumentTextIcon, CodexFolderIcon, CodexPlusIcon, CodexServerIcon, CodexTargetIcon, CodexTextSelectIcon } from "../ui/CodexIcon";
 import { ComposerMenuItem } from "./elements/composer";
@@ -62,11 +63,7 @@ export const ComposerSlashRow: FC<{ entry: ComposerSlashEntry }> = ({ entry }) =
 
 export const ComposerToolChip: FC<{ directiveId: string; directiveType: string; label: string }> = ({ directiveId, directiveType, label }) => {
   const mcpId = directiveType === "qone-command" && directiveId.startsWith("mcp:") ? directiveId.slice(4) : undefined;
-  let serverId: string | undefined;
-  if (mcpId) {
-    try { serverId = decodeURIComponent(mcpId); }
-    catch { serverId = mcpId; }
-  }
+  const serverId = mcpId ? decodeMcpServerId(mcpId) : undefined;
   const serverName = useStore((state) => serverId ? state.mcpServers.find((server) => server.id === serverId)?.name : undefined);
   const isSkill = directiveType === "qone-command" && directiveId.startsWith("skill:");
   const skillName = isSkill ? directiveId.slice(6) : undefined;
