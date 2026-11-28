@@ -222,4 +222,42 @@ describe("OpenCLI gateway", () => {
     // 句柄仍归本轮，用户登录后继续复用同一个页面。
     expect((service as unknown as { embeddedBrowser?: unknown }).embeddedBrowser).toBeDefined();
   });
+
+  test("forwards tabId to bridge and releases only the finished session without disturbing another session", async () => {
+    const events: Array<{ type: string; requestId: string; sessionId?: string; tabId?: string; close?: boolean }> = [];
+    const bridge = new AppOpenCliBridge((event) => {
+      events.push(event);
+      if (event.type === "apps.opencli.request") {
+        queueMicrotask(() => bridge.handleResponse({
+          type: "apps.opencli.response",
+          requestId: event.requestId,
+          ok: false,
+          message: "stop-before-cli",
+        }));
+      }
+    });
+    const service = new BrowserSyncService(() => {}, async () => {}, bridge);
+    const stateTool = service.tools().find((item) => item.name === "qone_browser_state")!;
+    const closeTool = service.tools().find((item) => item.name === "qone_browser_close")!;
+
+    await withBrowserSessionId("session-1", async () => {
+      await expect(stateTool.execute("call-1", { tabId: "tab-2" }, undefined, undefined, {} as never)).rejects.toThrow("stop-before-cli");
+    });
+    expect(events[0]).toMatchObject({ type: "apps.opencli.request", sessionId: "session-1", tabId: "tab-2" });
+
+    // 模拟 session-1 持有句柄时，session-2 结束不得释放 session-1，只有 session-1 结束才释放
+    (service as unknown as { embeddedBrowser?: { requestId: string; sessionId?: string } }).embeddedBrowser = {
+      requestId: "req-s1",
+      sessionId: "session-1",
+    };
+    await service.release(false, "session-2");
+    expect((service as unknown as { embeddedBrowser?: unknown }).embeddedBrowser).toBeDefined();
+    await service.release(false, "session-1");
+    expect((service as unknown as { embeddedBrowser?: unknown }).embeddedBrowser).toBeUndefined();
+    expect(events.at(-1)).toEqual({ type: "apps.opencli.release", requestId: "req-s1" });
+
+    // 显式按 tabId 关闭指定标签
+    await closeTool.execute("call-close-tab", { tabId: "tab-2" }, undefined, undefined, {} as never);
+    expect(events.at(-1)).toMatchObject({ type: "apps.opencli.release", close: true, tabId: "tab-2" });
+  });
 });

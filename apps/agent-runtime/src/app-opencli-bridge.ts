@@ -21,8 +21,8 @@ export class AppOpenCliBridge {
 
   constructor(private readonly send: (event: Extract<RuntimeEvent, { type: "apps.opencli.request" | "apps.opencli.release" }>) => void) {}
 
-  async prepare(site: string, url: string | undefined, signal?: AbortSignal, reuseRequestId?: string): Promise<Prepared> {
-    const response = await this.request({ site, url, reuseRequestId }, signal);
+  async prepare(site: string, url: string | undefined, signal?: AbortSignal, reuseRequestId?: string, tabId?: string): Promise<Prepared> {
+    const response = await this.request({ site, url, reuseRequestId, ...(tabId ? { tabId } : {}) }, signal);
     if (!response.endpoint) throw new Error("Built-in browser bridge did not prepare a page");
     return { requestId: response.requestId, endpoint: response.endpoint, url: response.url, loginRequired: response.loginRequired };
   }
@@ -64,8 +64,8 @@ export class AppOpenCliBridge {
     });
   }
 
-  release(requestId: string, close?: boolean): void {
-    try { this.send({ type: "apps.opencli.release", requestId, ...(close ? { close: true } : {}) }); } catch { /* Runtime may be exiting. */ }
+  release(requestId: string, close?: boolean, tabId?: string): void {
+    try { this.send({ type: "apps.opencli.release", requestId, ...(close ? { close: true } : {}), ...(tabId ? { tabId } : {}) }); } catch { /* Runtime may be exiting. */ }
   }
 
   handleResponse(command: OpenCliResponse): void {

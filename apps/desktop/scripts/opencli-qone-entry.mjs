@@ -3,6 +3,13 @@
 // command still constructs BrowserBridge directly. Patch that one public seam
 // before loading the CLI so it cannot start the external Browser Bridge.
 import { BrowserBridge, CDPBridge } from "./node_modules/@jackwener/opencli/dist/src/browser/index.js";
+import { daemonLifecycleHooks } from "./node_modules/@jackwener/opencli/dist/src/browser/daemon-lifecycle.js";
+
+// 防止 OpenCLI 任何回退路径在移除 ELECTRON_RUN_AS_NODE 后以 process.execPath 二次拉起桌面端，
+// 否则会触发 Electron second-instance 将 Qone 客户端强行推到最前台。
+daemonLifecycleHooks.spawnDaemonProcess = () => {
+  throw new Error("Qone built-in browser does not allow spawning an external OpenCLI daemon");
+};
 
 const originalClose = BrowserBridge.prototype.close;
 

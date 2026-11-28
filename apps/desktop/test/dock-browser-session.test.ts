@@ -516,3 +516,31 @@ test("a hidden view leaves its page snapshot in place until the native view retu
     await tick();
   }
 });
+
+test("ensureOpen opens an inactive restored tab offscreen without covering the active tab", async () => {
+  const parkBounds = { x: -32000, y: -32000, w: 1280, h: 720 };
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const session = createDockBrowserSession(
+    async (command, args) => { calls.push({ command, args }); },
+    "browser-lazy-tab",
+    "https://example.com/tab2",
+    () => {},
+    undefined,
+    undefined,
+    { parkBounds },
+  );
+  try {
+    session.update(bounds, false);
+    await tick();
+    expect(calls).toEqual([]);
+    await session.ensureOpen();
+    expect(calls).toEqual([{ command: "browser_open", args: { browserId: "browser-lazy-tab", url: "https://example.com/tab2", ...parkBounds } }]);
+    // 用户稍后切换到该标签时直接复用已打开视图，不再重复 browser_open
+    session.update(bounds, true);
+    await tick();
+    expect(calls.map((c) => c.command)).toEqual(["browser_open", "browser_bounds", "browser_visible"]);
+  } finally {
+    session.dispose();
+    await tick();
+  }
+});

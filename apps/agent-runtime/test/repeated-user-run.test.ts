@@ -44,9 +44,9 @@ test("runtime resend merges persisted identical user turns and preserves distinc
     }
     throw new Error(`runtime response timed out: ${JSON.stringify(events)}`);
   };
-  const run = async (sessionId: string, messageId: string, attachments?: MessageAttachmentInfo[]) => {
+  const run = async (sessionId: string, messageId: string, attachments?: MessageAttachmentInfo[], continuation?: boolean) => {
     const start = events.length;
-    process.stdin.write(JSON.stringify({ type: "agent.run", requestId: messageId, sessionId, messageId, message: "same", attachments, model: "__qone_test_missing__/none" }) + "\n");
+    process.stdin.write(JSON.stringify({ type: "agent.run", requestId: messageId, sessionId, messageId, message: "same", attachments, continuation, model: "__qone_test_missing__/none" }) + "\n");
     await process.stdin.flush();
     await waitFor(event => events.indexOf(event) >= start && event.type === "agent.event" && event.event.sessionId === sessionId && event.event.type === "agent.failed");
     const recent = events.slice(start);
@@ -76,9 +76,11 @@ test("runtime resend merges persisted identical user turns and preserves distinc
     expect((await history(session.id)).map(message => message.id)).toEqual(["retry-1"]);
     await run(session.id, "retry-2", [attachment]);
     expect((await history(session.id)).map(message => message.id)).toEqual(["retry-2"]);
+    await run(session.id, "continue-retry", [attachment], true);
+    expect((await history(session.id)).map(message => message.id)).toEqual(["continue-retry"]);
     const changed = { ...attachment, data: "data:text/plain;base64,Yg==" };
     await run(session.id, "different-file", [changed]);
-    expect((await history(session.id)).map(message => message.id)).toEqual(["retry-2", "different-file"]);
+    expect((await history(session.id)).map(message => message.id)).toEqual(["continue-retry", "different-file"]);
     await run(answered.id, "new-turn");
     expect((await history(answered.id)).map(message => message.content)).toEqual(["same", "previous answer", "same"]);
   } finally {

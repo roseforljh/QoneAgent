@@ -5,7 +5,7 @@ import type { RunChangesTarget } from "./run-changes-navigation";
 import type { WorkspaceFileLocation, WorkspaceFileTarget } from "./workspace-file-navigation";
 
 export const CLOSE_DOCK_PANEL_EVENT = "qone-close-dock-panel";
-export type DockView = "session" | "terminal" | "files" | "file" | "git" | "browser" | "mcp" | "skills" | "subagents" | "servers" | "changes" | "sideChat" | "background";
+export type DockView = "session" | "terminal" | "files" | "file" | "git" | "browser" | "mcp" | "skills" | "subagents" | "servers" | "changes" | "sideChat" | "background" | "tasks";
 export type DockFileTarget = WorkspaceFileLocation & Pick<WorkspaceFileTarget, "attachment"> & { path: string; requestId: string };
 export type DockTab = { id: string; view: DockView; workspaceId?: string; /** SSH terminal target. */ serverId?: string; browserTarget?: BrowserDockRequest; fileTarget?: DockFileTarget; changesTarget?: RunChangesTarget; refreshNonce?: number };
 export interface DockScope {
@@ -97,8 +97,14 @@ export function dockActiveView(scope: DockScope): DockView | undefined {
 
 /** The model's browser reuses the session's AI browser tab instead of piling up new ones. */
 export function agentBrowserTab(tabs: readonly DockTab[], target: BrowserDockRequest, newId: () => string): DockTab {
-  const existing = tabs.find((tab) => tab.view === "browser" && (
-    (target.browserId && tab.browserTarget?.browserId === target.browserId) || tab.browserTarget?.agentManaged));
+  const exact = target.browserId
+    ? tabs.find((tab) => tab.view === "browser" && (tab.browserTarget?.browserId ?? tab.id) === target.browserId)
+    : undefined;
+  if (exact && !exact.browserTarget?.agentManaged) {
+    // 命中用户手动打开的标签页时直接激活，避免改写其托管属性导致覆盖其他标签。
+    return exact;
+  }
+  const existing = exact ?? tabs.find((tab) => tab.view === "browser" && tab.browserTarget?.agentManaged);
   return { ...existing, id: existing?.id ?? newId(), view: "browser", browserTarget: target };
 }
 

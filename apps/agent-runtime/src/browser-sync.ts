@@ -280,18 +280,19 @@ export class BrowserSyncService {
   status(): BrowserSyncStatus { return { ...this.statusValue }; }
 
   tools(): ToolDefinition[] {
+    const tabId = Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to target a specific built-in browser tab; defaults to the active tab." }));
     return [
       this.openCliDiscoverTool(),
       this.openCliRunTool(),
-      this.browserCommand("qone_browser_state", "Read the current page state from Qone's built-in browser.", Type.Object({}), () => ["state"]),
-      this.browserCommand("qone_browser_open", "Open the exact URL in Qone's built-in browser when direct fetch is unavailable or insufficient, or the task requires rendered state or interaction.", Type.Object({ url: Type.String() }), (value) => ["open", value.url]),
-      this.browserCommand("qone_browser_click", "Click a visible element in Qone's built-in browser. Use the target from qone_browser_state.", Type.Object({ target: Type.String() }), (value) => ["click", value.target]),
-      this.browserCommand("qone_browser_fill", "Replace the value of an input in Qone's built-in browser.", Type.Object({ target: Type.String(), text: Type.String() }), (value) => ["fill", value.target, value.text]),
-      this.browserCommand("qone_browser_type", "Type text into an element in Qone's built-in browser.", Type.Object({ target: Type.String(), text: Type.String() }), (value) => ["type", value.target, value.text]),
-      this.browserCommand("qone_browser_keys", "Press a keyboard key in Qone's built-in browser.", Type.Object({ key: Type.String() }), (value) => ["keys", value.key]),
-      this.browserCommand("qone_browser_wait", "Wait for a browser condition such as text, selector, time, or network response. For kind=time, value is seconds and is capped at 60.", Type.Object({ kind: Type.Union([Type.Literal("selector"), Type.Literal("text"), Type.Literal("time"), Type.Literal("xhr"), Type.Literal("download")]), value: Type.String() }), (value) => ["wait", value.kind, normalizeBrowserWaitValue(value.kind, value.value)]),
+      this.browserCommand("qone_browser_state", "Read the current page state from Qone's built-in browser. Defaults to the active tab; pass tabId from qone_browser_tabs to inspect another tab.", Type.Object({ tabId }), () => ["state"]),
+      this.browserCommand("qone_browser_open", "Open the exact URL in Qone's built-in browser when direct fetch is unavailable or insufficient, or the task requires rendered state or interaction.", Type.Object({ url: Type.String(), tabId }), (value) => ["open", value.url]),
+      this.browserCommand("qone_browser_click", "Click a visible element in Qone's built-in browser. Use the target from qone_browser_state.", Type.Object({ target: Type.String(), tabId }), (value) => ["click", value.target]),
+      this.browserCommand("qone_browser_fill", "Replace the value of an input in Qone's built-in browser.", Type.Object({ target: Type.String(), text: Type.String(), tabId }), (value) => ["fill", value.target, value.text]),
+      this.browserCommand("qone_browser_type", "Type text into an element in Qone's built-in browser.", Type.Object({ target: Type.String(), text: Type.String(), tabId }), (value) => ["type", value.target, value.text]),
+      this.browserCommand("qone_browser_keys", "Press a keyboard key in Qone's built-in browser.", Type.Object({ key: Type.String(), tabId }), (value) => ["keys", value.key]),
+      this.browserCommand("qone_browser_wait", "Wait for a browser condition such as text, selector, time, or network response. For kind=time, value is seconds and is capped at 60.", Type.Object({ kind: Type.Union([Type.Literal("selector"), Type.Literal("text"), Type.Literal("time"), Type.Literal("xhr"), Type.Literal("download")]), value: Type.String(), tabId }), (value) => ["wait", value.kind, normalizeBrowserWaitValue(value.kind, value.value)]),
       // OpenCLI 的 `get text` 必须带元素 target，不能读整页；整页正文统一走 qone_browser_extract。
-      this.browserCommand("qone_browser_get", "Read the current page URL or title from Qone's built-in browser. Use qone_browser_extract for page text.", Type.Object({ property: Type.Union([Type.Literal("url"), Type.Literal("title")]) }), (value) => ["get", value.property]),
+      this.browserCommand("qone_browser_get", "Read the current page URL or title from Qone's built-in browser. Use qone_browser_extract for page text.", Type.Object({ property: Type.Union([Type.Literal("url"), Type.Literal("title")]), tabId }), (value) => ["get", value.property]),
       this.browserExtractTool(),
       this.browserScreenshotTool(),
       this.browserTabsTool(),
@@ -365,7 +366,7 @@ export class BrowserSyncService {
     return {
       name, label: `OpenCLI · ${name.replace("qone_browser_", "")}`, description, parameters,
       execute: async (_id: string, value: any, signal?: AbortSignal) => {
-        try { return result(await this.runBrowserCommand(args(value), signal)) as never; }
+        try { return result(await this.runBrowserCommand(args(value), signal, value?.tabId)) as never; }
         catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
@@ -376,9 +377,9 @@ export class BrowserSyncService {
       name: "qone_browser_screenshot",
       label: "OpenCLI · screenshot",
       description: "Capture the current Qone built-in browser page as a PNG image and return it for visual inspection. Use this after qone_browser_extract when the page contains relevant images, charts, screenshots, or other visual content. This uses the shared built-in browser session and captures the full page.",
-      parameters: Type.Object({}),
-      execute: async (_id, _value, signal) => {
-        try { return browserScreenshotResult((await this.runBrowserCommand(["screenshot", "--full-page"], signal)).stdout) as never; }
+      parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to capture a specific tab." })) }),
+      execute: async (_id, value: { tabId?: string }, signal) => {
+        try { return browserScreenshotResult((await this.runBrowserCommand(["screenshot", "--full-page"], signal, value?.tabId)).stdout) as never; }
         catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
@@ -388,11 +389,14 @@ export class BrowserSyncService {
     return {
       name: "qone_browser_extract",
       label: "OpenCLI · extract",
-      description: "Extract the current Qone built-in browser page as readable Markdown. Use qone_browser_screenshot separately when visual inspection is required. Open the requested URL first so the current tab is the target page.",
-      parameters: Type.Object({ includeScreenshot: Type.Optional(Type.Boolean({ description: "Capture a full-page screenshot only when visual inspection is required" })) }),
-      execute: async (_id, value: { includeScreenshot?: boolean }, signal) => {
+      description: "Extract the current Qone built-in browser page as readable Markdown. Use qone_browser_screenshot separately when visual inspection is required. Open the requested URL first or pass tabId from qone_browser_tabs to target a specific open tab.",
+      parameters: Type.Object({
+        includeScreenshot: Type.Optional(Type.Boolean({ description: "Capture a full-page screenshot only when visual inspection is required" })),
+        tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to extract a specific tab." })),
+      }),
+      execute: async (_id, value: { includeScreenshot?: boolean; tabId?: string }, signal) => {
         try {
-          const { extracted, screenshot } = await this.runBrowserExtraction(value.includeScreenshot === true, signal);
+          const { extracted, screenshot } = await this.runBrowserExtraction(value.includeScreenshot === true, signal, value.tabId);
           const text = result(extracted).content;
           if (!screenshot) return { content: text } as never;
           try {
@@ -422,7 +426,7 @@ export class BrowserSyncService {
     return {
       name: "qone_browser_tabs",
       label: "OpenCLI · tabs",
-      description: "List existing tabs available to this conversation in Qone's built-in browser without opening a page or showing the browser panel.",
+      description: "List all existing tabs available to this conversation in Qone's built-in browser (including user-opened tabs, with active flag) without opening a page or showing the browser panel. Pass any tab id as tabId to other qone_browser_* tools to inspect or act on that tab.",
       parameters: Type.Object({}),
       execute: async (_id, _value, signal) => {
         if (!this.appOpenCliBridge) throw new Error("Built-in browser bridge is unavailable");
@@ -436,10 +440,10 @@ export class BrowserSyncService {
     return {
       name: "qone_browser_close",
       label: "OpenCLI · close",
-      description: "Close the current Qone built-in browser page and release its task session.",
-      parameters: Type.Object({}),
-      execute: async () => {
-        await this.release(true);
+      description: "Close the current (or specified tabId) Qone built-in browser page and release its task session.",
+      parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to close a specific tab." })) }),
+      execute: async (_id, value: { tabId?: string }) => {
+        await this.release(true, undefined, value?.tabId);
         return result({ stdout: runtimeText("browser-sync.built_in_browser_page_closed"), stderr: "" }) as never;
       },
     } as ToolDefinition;
@@ -476,13 +480,21 @@ export class BrowserSyncService {
     return url;
   }
 
-  async release(close = false): Promise<void> {
+  async release(close = false, sessionId?: string, tabId?: string): Promise<void> {
+    if (sessionId) {
+      if (this.embeddedBrowser?.sessionId !== sessionId) return;
+      const browser = this.embeddedBrowser;
+      this.embeddedBrowser = undefined;
+      this.appOpenCliBridge?.release(browser.requestId, close, tabId);
+      return;
+    }
     this.operations.abort();
     this.operations = new AbortController();
     this.pending = Promise.resolve();
     const browser = this.embeddedBrowser;
     this.embeddedBrowser = undefined;
-    if (browser) this.appOpenCliBridge?.release(browser.requestId, close);
+    if (browser) this.appOpenCliBridge?.release(browser.requestId, close, tabId);
+    else if (tabId) this.appOpenCliBridge?.release(crypto.randomUUID(), close, tabId);
     this.update({ phase: "ready", targetConnected: false, lastError: undefined, errorCode: undefined });
   }
 
@@ -493,24 +505,24 @@ export class BrowserSyncService {
     return this.status();
   }
 
-  private runBrowserCommand(args: string[], signal?: AbortSignal): Promise<CommandResult> {
+  private runBrowserCommand(args: string[], signal?: AbortSignal, tabId?: string): Promise<CommandResult> {
     return this.exclusive(async owner => {
       const url = args[0] === "open" ? args[1] : undefined;
       if (args[0] === "open" && (!url || !/^https?:\/\//i.test(url) || !URL.canParse(url))) {
         throw new Error("Browser navigation requires an HTTP or HTTPS URL");
       }
       if (!this.statusValue.targetConnected) await this.connectInner();
-      return this.runEmbeddedBrowser(["browser", SESSION, ...args], owner, url);
+      return this.runEmbeddedBrowser(["browser", SESSION, ...args], owner, url, tabId);
     }, signal);
   }
 
-  private runBrowserExtraction(includeScreenshot = false, signal?: AbortSignal): Promise<{ extracted: CommandResult; screenshot?: CommandResult }> {
+  private runBrowserExtraction(includeScreenshot = false, signal?: AbortSignal, tabId?: string): Promise<{ extracted: CommandResult; screenshot?: CommandResult }> {
     return this.exclusive(async owner => {
       if (!this.statusValue.targetConnected) await this.connectInner();
-      const extracted = await this.runEmbeddedBrowser(["browser", SESSION, "extract"], owner);
+      const extracted = await this.runEmbeddedBrowser(["browser", SESSION, "extract"], owner, undefined, tabId);
       if (!includeScreenshot) return { extracted };
       try {
-        return { extracted, screenshot: await this.runEmbeddedBrowser(["browser", SESSION, "screenshot", "--full-page"], owner) };
+        return { extracted, screenshot: await this.runEmbeddedBrowser(["browser", SESSION, "screenshot", "--full-page"], owner, undefined, tabId) };
       } catch {
         owner.throwIfAborted();
         return { extracted };
@@ -540,7 +552,7 @@ export class BrowserSyncService {
     return runEmbeddedOpenCli(this.appOpenCliBridge, site, args, target, COMMAND_TIMEOUT, signal, allowBrowserPages);
   }
 
-  private async runEmbeddedBrowser(args: string[], signal: AbortSignal, url?: string): Promise<CommandResult> {
+  private async runEmbeddedBrowser(args: string[], signal: AbortSignal, url?: string, tabId?: string): Promise<CommandResult> {
     if (!this.appOpenCliBridge) throw new Error("Built-in browser bridge is unavailable");
     signal.throwIfAborted();
     const sessionId = currentBrowserSessionId();
@@ -552,8 +564,8 @@ export class BrowserSyncService {
       this.appOpenCliBridge.release(this.embeddedBrowser.requestId);
       this.embeddedBrowser = undefined;
     }
-    // 只有显式打开才带目标 URL，其余操作只能复用当前会话已有的视图。
-    const prepared = await this.appOpenCliBridge.prepare("browser", url, signal, reuseRequestId);
+    // 只有显式打开才带目标 URL，其余操作默认复用当前活跃标签，或按 tabId 定位指定标签。
+    const prepared = await this.appOpenCliBridge.prepare("browser", url, signal, reuseRequestId, tabId);
     if (signal.aborted) {
       if (!reuseRequestId) this.appOpenCliBridge.release(prepared.requestId);
       signal.throwIfAborted();

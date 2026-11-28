@@ -129,7 +129,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       continue;
     }
     if (raw.type === "apps.opencli.release") {
-      releaseAppOpenCliRequest(raw.requestId, Boolean(raw.close));
+      releaseAppOpenCliRequest(raw.requestId, Boolean(raw.close), undefined, raw.tabId);
       continue;
     }
     if (raw.type === "apps.opencli.request") {

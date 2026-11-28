@@ -15,10 +15,11 @@ export interface BrowserToolCallProps {
   prepared?: boolean;
   showIcon?: boolean;
   messageRunning: boolean;
+  shimmer?: boolean;
 }
 
 /** 与子代理、后台命令统一的单行底部下划线跳转样式，单击直接打开右侧栏内置浏览器。 */
-export function BrowserToolCall({ part, step, prepared = false, showIcon = false, messageRunning }: BrowserToolCallProps) {
+export function BrowserToolCall({ part, step, prepared = false, showIcon = false, messageRunning, shimmer = false }: BrowserToolCallProps) {
   const { locale, t } = useLocale();
   const call = useConversationStore((state) => toolCallById(state.toolCalls, part.toolCallId));
   const sessionId = useConversationStore((state) => state.currentSessionId);
@@ -53,6 +54,7 @@ export function BrowserToolCall({ part, step, prepared = false, showIcon = false
       open={false}
       onOpenChange={() => {}}
       running={running}
+      shimmer={shimmer}
       pending={status === "queued" || status === "generating"}
       waiting={status === "waiting"}
       cancelled={status === "cancelled"}
@@ -63,7 +65,7 @@ export function BrowserToolCall({ part, step, prepared = false, showIcon = false
 }
 
 /** codemode 脚本内嵌套调用内置浏览器时，展示同一风格的底部下划线直达入口。 */
-export function NestedBrowserRow({ activity, showIcon = true }: { activity: NestedBrowserActivity; showIcon?: boolean }) {
+export function NestedBrowserRow({ activity, showIcon = true, shimmer = false }: { activity: NestedBrowserActivity; showIcon?: boolean; shimmer?: boolean }) {
   const { t } = useLocale();
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const browserTasks = useBrowserTasks((state) => state.tasks);
@@ -91,6 +93,7 @@ export function NestedBrowserRow({ activity, showIcon = true }: { activity: Nest
       open={false}
       onOpenChange={() => {}}
       running={active}
+      shimmer={shimmer}
       failed={activity.failed}
       className="min-w-0 max-w-none flex-1"
     />

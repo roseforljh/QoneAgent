@@ -649,7 +649,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         return true;
       }
       services.backgroundShell.noteRun(cmd.sessionId, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
-      if (!cmd.continuation && !cmd.goalContinuation && !cmd.replaceFromMessageId) {
+      if (!cmd.notice && !cmd.goalContinuation && !cmd.replaceFromMessageId) {
         cmd.replaceFromMessageId = repeatedUserMessageId(services.messageRepo.listMetaBySession(cmd.sessionId).map(message => ({
           ...message,
           attachments: message.attachments ? JSON.parse(message.attachments) as MessageAttachmentInfo[] : undefined,
@@ -730,7 +730,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.runRepo.finish(run.id, status);
           services.touchSession(cmd.sessionId);
           if (goal) await services.adapter.disposeSession(cmd.sessionId);
-          await services.releaseBrowserSession();
+          await services.releaseBrowserSession(cmd.sessionId);
           services.emit(cancelled ? "agent.cancelled" : "agent.completed", assistantMessage ? {
             message: {
               id: assistantMessage.id,
@@ -776,7 +776,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.runRepo.finish(run.id, status, cancelled ? undefined : String(err));
           services.touchSession(cmd.sessionId);
           if (goal) await services.adapter.disposeSession(cmd.sessionId);
-          await services.releaseBrowserSession();
+          await services.releaseBrowserSession(cmd.sessionId);
           services.emit(cancelled ? "agent.cancelled" : "agent.failed", cancelled
             ? (assistantMessage ? { message: { id: assistantMessage.id, role: assistantMessage.role, content: assistantMessage.content, parts: parts, runId: assistantMessage.runId, createdAt: assistantMessage.createdAt } } : {})
             : runtimeErrorInfo(err), cmd.sessionId, run.id);

@@ -105,7 +105,7 @@ export interface CommandBase {
   requestId: string;
 }
 
-export type OpenCliBrowserTab = { id: string; url: string };
+export type OpenCliBrowserTab = { id: string; url: string; active?: boolean };
 
 export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "ping"; requestId: string }
@@ -323,8 +323,8 @@ export type RuntimeEvent =
   | { type: "browser.status"; requestId?: string; status: BrowserSyncStatus }
   | { type: "browser.current-url"; requestId: string; url: string }
   | { type: "douyin.bridge.request"; requestId: string; url: string; operation?: "video" | "author" | "owner"; limit?: number }
-  | { type: "apps.opencli.request"; requestId: string; site: string; url?: string; sessionId?: string; reuseRequestId?: string; listTabs?: true }
-  | { type: "apps.opencli.release"; requestId: string; close?: boolean }
+  | { type: "apps.opencli.request"; requestId: string; site: string; url?: string; sessionId?: string; reuseRequestId?: string; tabId?: string; listTabs?: true }
+  | { type: "apps.opencli.release"; requestId: string; close?: boolean; tabId?: string }
   | { type: "douyin.bridge.cancel"; requestId: string }
   | { type: "reach.channels"; requestId?: string; channels: ReachChannelInfo[] }
   | { type: "subagent.list"; requestId?: string; config: SubagentConfigInfo }
@@ -995,7 +995,7 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
   "browser.open": z.object({ type: z.literal("browser.open"), ...request, url: secureUrl }),
   "browser.current-url": z.object({ type: z.literal("browser.current-url"), ...request }),
   "douyin.bridge.response": z.object({ type: z.literal("douyin.bridge.response"), ...request, ok: z.boolean(), result: z.string().max(1_048_576).optional(), message: z.string().max(2_000).optional(), failure: z.enum(["metadata_timeout", "page_unavailable", "work_unavailable"]).optional() }),
-  "apps.opencli.response": z.object({ type: z.literal("apps.opencli.response"), ...request, ok: z.boolean(), endpoint: z.string().max(256).optional(), url: z.string().optional(), tabs: z.array(z.object({ id: z.string(), url: z.string() })).optional(), message: z.string().max(2_000).optional(), loginRequired: z.literal("passkey").optional() }),
+  "apps.opencli.response": z.object({ type: z.literal("apps.opencli.response"), ...request, ok: z.boolean(), endpoint: z.string().max(256).optional(), url: z.string().optional(), tabs: z.array(z.object({ id: z.string(), url: z.string(), active: z.boolean().optional() })).optional(), message: z.string().max(2_000).optional(), loginRequired: z.literal("passkey").optional() }),
   "reach.channels": z.object({ type: z.literal("reach.channels"), ...request }),
   "reach.podcast.configure": z.object({ type: z.literal("reach.podcast.configure"), ...request, accessToken: z.string().min(8).max(8192), refreshToken: z.string().min(8).max(8192) }),
   "subagent.list": z.object({ type: z.literal("subagent.list"), ...request }),

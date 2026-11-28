@@ -23,7 +23,7 @@ import { useStore, hasDesktopBridge } from "../../store";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
 import { clipBrowserBounds, createDockBrowserSession } from "../../lib/dock-browser-session";
 import { BACKGROUND_BROWSER_BOUNDS } from "../../lib/background-browser";
-import { attachManagedBrowserHost, isManagedBrowserBusy, isManagedBrowserOpen, updateManagedBrowserUrl } from "../../store/app-bridge";
+import { attachDockBrowserTab, isManagedBrowserBusy, isManagedBrowserOpen, setDockBrowserTabSelected, updateManagedBrowserUrl } from "../../store/app-bridge";
 import { FadeScroll, mono } from "./elements/surfaces";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { cn } from "../../lib/utils";
@@ -49,13 +49,15 @@ function toUrl(input: string): string | undefined {
 
 // The page area is a real WebView2 child of the main window (electron
 // browser.rs); this view only owns the toolbar and reports its rect.
-export function DockBrowserView({ browserId, agentManaged = false, active, initialUrl, previewHtml, previewId, onClose }: { browserId: string; agentManaged?: boolean; active: boolean; initialUrl: string; previewHtml?: string; previewId?: string; onClose?: () => void }) {
+export function DockBrowserView({ browserId, sessionId, agentManaged = false, selected = false, active, initialUrl, previewHtml, previewId, onClose }: { browserId: string; sessionId?: string; agentManaged?: boolean; selected?: boolean; active: boolean; initialUrl: string; previewHtml?: string; previewId?: string; onClose?: () => void }) {
   const { t } = useLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef(active);
+  const selectedRef = useRef(selected);
   const browserUrlRef = useRef(initialUrl);
   const previewHtmlRef = useRef(previewHtml);
   const previewIdRef = useRef(previewId);
+  const isCodePreview = previewHtml !== undefined;
   const [address, setAddress] = useState(initialUrl);
   const [currentPageUrl, setCurrentPageUrl] = useState(() => previewHtml === undefined ? externalBrowserUrl(initialUrl) : undefined);
   const [currentDataUrl, setCurrentDataUrl] = useState(() => isHtmlDataUrl(initialUrl) ? initialUrl : undefined);
@@ -65,6 +67,7 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
   const [snapshot, setSnapshot] = useState<string>();
   const routePresent = useIsPresent();
   activeRef.current = active && routePresent && !failed;
+  selectedRef.current = selected;
   const sessionRef = useRef<ReturnType<typeof createDockBrowserSession> | undefined>(undefined);
 
   useEffect(() => {
@@ -82,7 +85,6 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
     setFailed(undefined);
     setSnapshot(undefined);
     const alreadyOpen = agentManaged && isManagedBrowserOpen(browserId);
-    const detachHost = agentManaged ? attachManagedBrowserHost(browserId) : undefined;
     const session = createDockBrowserSession(
       invoke,
       browserId,
@@ -92,7 +94,7 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
       undefined,
       {
         onSnapshot: setSnapshot,
-        ...(agentManaged
+        ...(!isCodePreview
           ? {
               alreadyOpen,
               parkBounds: BACKGROUND_BROWSER_BOUNDS,
@@ -102,6 +104,16 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
       },
     );
     sessionRef.current = session;
+    const detachHost = !isCodePreview
+      ? attachDockBrowserTab({
+          browserId,
+          sessionId,
+          url: initialUrl,
+          agentManaged,
+          selected: selectedRef.current,
+          ensureOpen: () => session.ensureOpen(),
+        })
+      : undefined;
     const sync = () => {
       if (!alive) return;
       const bounds = clipBrowserBounds(host.getBoundingClientRect(), window.innerWidth, window.innerHeight);
@@ -111,7 +123,7 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
     const unNav = listen<{ browserId: string; url: string }>("browser:navigated", (event) => {
       if (!alive || event.payload.browserId !== browserId || (previewHtmlRef.current !== undefined && event.payload.url === "about:blank")) return;
       previewHtmlRef.current = undefined;
-      if (agentManaged) updateManagedBrowserUrl(browserId, event.payload.url);
+      if (!isCodePreview) updateManagedBrowserUrl(browserId, event.payload.url);
       setAddress(event.payload.url);
       setCurrentPageUrl(externalBrowserUrl(event.payload.url));
       setCurrentDataUrl(isHtmlDataUrl(event.payload.url) ? event.payload.url : undefined);
@@ -135,7 +147,11 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
       session.dispose();
       sessionRef.current = undefined;
     };
-  }, [browserId, agentManaged]);
+  }, [browserId, agentManaged, sessionId, isCodePreview]);
+
+  useEffect(() => {
+    if (!isCodePreview) setDockBrowserTabSelected(browserId, selected);
+  }, [browserId, selected, isCodePreview]);
 
   useEffect(() => {
     if (browserUrlRef.current === initialUrl && previewHtmlRef.current === previewHtml && previewIdRef.current === previewId) return;
@@ -173,6 +189,7 @@ export function DockBrowserView({ browserId, agentManaged = false, active, initi
       setCurrentDataUrl(undefined);
       setCurrentPreviewHtml(undefined);
       setExternalOpenError(undefined);
+      if (!isCodePreview) updateManagedBrowserUrl(browserId, url);
       void sessionRef.current?.command("browser_navigate", { url });
     }
   };

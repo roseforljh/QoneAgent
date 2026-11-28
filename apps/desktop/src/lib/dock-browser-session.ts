@@ -196,6 +196,22 @@ export function createDockBrowserSession(
       requested = { bounds, visible: nextVisible };
       apply();
     },
+    /** 按需唤醒尚未创建的惰性标签页（如重启恢复的非激活标签），非可见时使用离屏坐标避免遮挡当前标签。 */
+    async ensureOpen(): Promise<void> {
+      await enqueue(async () => {
+        if (disposed || failed || opened) return;
+        const initialBounds = desired?.visible ? desired.bounds : (options?.parkBounds ?? desired?.bounds);
+        if (!initialBounds) return;
+        await invoke("browser_open", { browserId, url, ...initialBounds });
+        opened = true;
+        if (initialHtml !== undefined) {
+          await invoke("browser_preview", { browserId, html: initialHtml });
+        }
+        if (disposed) {
+          await closeChild();
+        }
+      });
+    },
     command(command: "browser_navigate" | "browser_eval" | "browser_preview", args: Record<string, unknown>) {
       return enqueue(async () => {
         if (!disposed && opened && !failed) await invoke(command, { browserId, ...args });

@@ -683,7 +683,7 @@ export const useStore = create<AgentState>((set, get, api) => {
     if (get().running || get().compactionStatuses[sid]) return false;
     if (!hasDesktopBridge()) { set({ lastError: t("error.runtimeDisconnected") }); return false; }
     const history = get().messages;
-    if (!continuation) replaceFromMessageId ??= repeatedUserMessageId(history, { content: message, attachments });
+    replaceFromMessageId ??= repeatedUserMessageId(history, { content: message, attachments });
     const replaceIndex = replaceFromMessageId
       ? history.findIndex((item) => item.id === replaceFromMessageId && item.role === "user")
       : -1;

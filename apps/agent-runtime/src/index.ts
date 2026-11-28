@@ -709,7 +709,11 @@ const mcp = new McpManager(async (serverId, token) => {
   },
   onToolsChanged: () => { void refreshCustomTools().catch(error => log.warn("MCP tool refresh failed", { err: String(error) })); },
 });
-async function releaseBrowserSession() {
+async function releaseBrowserSession(sessionId?: string) {
+  if (sessionId) {
+    try { await browserSync?.release(false, sessionId); }
+    catch (error) { log.warn("browser session release failed", { err: String(error) }); }
+  }
   if (adapter.getSessions().some(session => !session.isIdle)) return;
   try { await browserSync?.release(); }
   catch (error) { log.warn("browser session release failed", { err: String(error) }); }

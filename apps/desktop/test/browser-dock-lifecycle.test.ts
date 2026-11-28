@@ -228,3 +228,29 @@ test("dialogs sink dock views below a transparent UI and lift them back on close
   expect(transparency).toEqual([true, false]);
   dock.closeAll();
 });
+
+test("getCdpEndpoint matches the exact tab target and never falls back to the main window", async () => {
+  const win = {
+    ...windowStub(),
+    webContents: { send: () => {}, getURL: () => "app://localhost/" },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    json: async () => [
+      { id: "hub", type: "page", title: "Qone", url: "app://localhost/", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/hub" },
+      { id: "tab1", type: "page", title: "Login", url: "https://dash.cloudflare.com/login", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab1" },
+      { id: "tab2", type: "page", title: "Dashboard", url: "https://dash.cloudflare.com/5956", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab2" },
+    ],
+  })) as never;
+  const dock = new BrowserDockManager(() => win as never, async () => 9222);
+  try {
+    await dock.open("t1", "https://dash.cloudflare.com/login", 0, 0, 400, 300);
+    await dock.open("t2", "https://dash.cloudflare.com/5956", 0, 0, 400, 300);
+    await dock.open("t3", "https://missing.example/", 0, 0, 400, 300);
+    expect(await dock.getCdpEndpoint("t2")).toBe("ws://127.0.0.1:9222/devtools/page/tab2");
+    await expect(dock.getCdpEndpoint("t3")).rejects.toThrow("CDP target not found");
+  } finally {
+    globalThis.fetch = originalFetch;
+    dock.closeAll();
+  }
+});

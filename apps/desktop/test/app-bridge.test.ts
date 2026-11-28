@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { onCloseAgentBrowserInDock, onOpenBrowserInDock, type BrowserDockRequest } from "../src/lib/browser-dock";
 import {
   appOpenCliRequests,
+  attachDockBrowserTab,
   attachManagedBrowserHost,
   isManagedBrowserBusy,
   isManagedBrowserOpen,
@@ -9,6 +10,7 @@ import {
   openManagedBrowserInDock,
   releaseAppOpenCliRequest,
   serveAppOpenCliRequest,
+  setDockBrowserTabSelected,
   updateManagedBrowserUrl,
 } from "../src/store/app-bridge";
 import { useBrowserTasks } from "../src/lib/browser-tasks";
@@ -125,7 +127,7 @@ test("tab lists are read-only; page operations reuse live views and only explici
 
     const detach = attachManagedBrowserHost(browserId);
     updateManagedBrowserUrl(browserId, "https://www.spaceship.com/login/");
-    expect(await listTabs("session-a")).toEqual([{ id: browserId, url: "https://www.spaceship.com/login/" }]);
+    expect(await listTabs("session-a")).toEqual([{ id: browserId, url: "https://www.spaceship.com/login/", active: true }]);
     expect(await listTabs("session-other")).toEqual([]);
     expect(useBrowserTasks.getState().tasks.find((item) => item.id === browserId)?.url).toBe("https://www.spaceship.com/login/");
 
@@ -271,6 +273,130 @@ test("a passkey request the AI triggered mid-turn is reported once; one the user
     expect(responses[3]!.loginRequired).toBeUndefined();
     expect(passkeyViews.has(browserId)).toBe(false);
   } finally {
+    offOpen();
+    restoreWindow();
+  }
+});
+
+test("user-opened dock browser tabs are visible to AI, active tab is preferred by default, and tabId switches targets", async () => {
+  const restoreWindow = installMockWindow();
+  const openedInDock: BrowserDockRequest[] = [];
+  const liveViews = new Set<string>();
+  const responses: Array<Record<string, unknown>> = [];
+  const invoke = async <T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> => {
+    const browserId = String(args?.browserId ?? "");
+    if (command === "browser_open") liveViews.add(browserId);
+    if (command === "browser_close") liveViews.delete(browserId);
+    if (command === "opencli_cdp_endpoint") {
+      if (!liveViews.has(browserId)) throw new Error("browser session not found");
+      return `ws://127.0.0.1:9999/${browserId}` as T;
+    }
+    return undefined as T;
+  };
+  const send = async (command: Record<string, unknown>) => { responses.push(command); return true; };
+  const offOpen = onOpenBrowserInDock((req) => {
+    openedInDock.push(req);
+    req.onClaimed?.();
+  });
+
+  try {
+    useBrowserTasks.getState().clear();
+    // 1. AI 先打开第一个标签并结束本轮
+    await serveAppOpenCliRequest({
+      type: "apps.opencli.request",
+      requestId: "mt-1",
+      site: "browser",
+      url: "https://dash.cloudflare.com/login",
+      sessionId: "session-multi",
+    }, send as never, invoke);
+    const tab1Id = String(responses.pop()!.endpoint).split("/").pop()!;
+    const detachTab1 = attachDockBrowserTab({
+      browserId: tab1Id,
+      sessionId: "session-multi",
+      url: "https://dash.cloudflare.com/login",
+      agentManaged: true,
+      selected: true,
+    });
+    releaseAppOpenCliRequest("mt-1", false, invoke);
+
+    // 2. 用户手动打开第二个标签并切换到第二个标签（模拟惰性恢复：通过 ensureOpen 才真正 browser_open）
+    let lazyOpened = 0;
+    setDockBrowserTabSelected(tab1Id, false);
+    const detachTab2 = attachDockBrowserTab({
+      browserId: "user-tab-2",
+      sessionId: "session-multi",
+      url: "https://dash.cloudflare.com/account-1",
+      agentManaged: false,
+      selected: true,
+      ensureOpen: async () => {
+        lazyOpened += 1;
+        liveViews.add("user-tab-2");
+      },
+    });
+    updateManagedBrowserUrl("user-tab-2", "https://dash.cloudflare.com/59561002");
+
+    // listTabs 应同时看到两个标签，且标注第二个为 active
+    await serveAppOpenCliRequest({
+      type: "apps.opencli.request",
+      requestId: "mt-list",
+      site: "browser",
+      sessionId: "session-multi",
+      listTabs: true,
+    }, send as never, invoke);
+    expect(responses.pop()!.tabs).toEqual([
+      { id: tab1Id, url: "https://dash.cloudflare.com/login", active: false },
+      { id: "user-tab-2", url: "https://dash.cloudflare.com/59561002", active: true },
+    ]);
+
+    // 3. 新一轮未传 tabId 时默认命中当前选中的第二个标签，且不会把用户标签改写成 AI 托管标签
+    await serveAppOpenCliRequest({
+      type: "apps.opencli.request",
+      requestId: "mt-read",
+      site: "browser",
+      sessionId: "session-multi",
+    }, send as never, invoke);
+    expect(lazyOpened).toBe(1);
+    expect(openedInDock).toHaveLength(0);
+    expect(responses.pop()).toMatchObject({
+      ok: true,
+      endpoint: "ws://127.0.0.1:9999/user-tab-2",
+      url: "https://dash.cloudflare.com/59561002",
+    });
+
+    // 4. 同一轮内通过 tabId 显式切换到第一个标签，释放旧标签占用并绑定到新标签
+    await serveAppOpenCliRequest({
+      type: "apps.opencli.request",
+      requestId: "mt-switch",
+      reuseRequestId: "mt-read",
+      tabId: tab1Id,
+      site: "browser",
+      sessionId: "session-multi",
+    }, send as never, invoke);
+    expect(responses.pop()).toMatchObject({
+      ok: true,
+      endpoint: `ws://127.0.0.1:9999/${tab1Id}`,
+      url: "https://dash.cloudflare.com/login",
+    });
+    expect(isManagedBrowserBusy("user-tab-2")).toBe(false);
+    expect(isManagedBrowserBusy(tab1Id)).toBe(true);
+
+    // 5. 跨站站点适配器不得劫持用户手动打开的标签
+    await serveAppOpenCliRequest({
+      type: "apps.opencli.request",
+      requestId: "mt-twitter",
+      site: "twitter",
+      url: "https://x.com/home",
+      sessionId: "session-multi",
+    }, send as never, invoke);
+    const twitterEndpoint = String(responses.pop()!.endpoint);
+    expect(twitterEndpoint).not.toContain("user-tab-2");
+    releaseAppOpenCliRequest("mt-twitter", true, invoke);
+
+    releaseAppOpenCliRequest("mt-read", false, invoke);
+    detachTab2();
+    detachTab1();
+  } finally {
+    useBrowserTasks.getState().clear();
     offOpen();
     restoreWindow();
   }

@@ -372,18 +372,23 @@ export class BrowserDockManager {
     const port = await this.cdpPort();
     try {
       const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-      const list = await res.json() as Array<{ id: string; url: string; webSocketDebuggerUrl?: string }>;
-      const target = list.find((item) => item.url === session.url) || list[0];
-      if (target && target.webSocketDebuggerUrl) {
+      const list = await res.json() as Array<{ id: string; type?: string; title?: string; url: string; webSocketDebuggerUrl?: string }>;
+      const mainUrl = this.getMainWindow()?.webContents.getURL?.();
+      const pages = list.filter((item) => (!item.type || item.type === "page") && !item.url.startsWith("devtools://") && item.url !== mainUrl);
+      const liveUrl = session.view.webContents.getURL?.() || session.url;
+      const liveTitle = session.view.webContents.getTitle?.();
+      const byUrl = pages.filter((item) => item.url === liveUrl || item.url === session.url);
+      const target = (byUrl.length > 1 && liveTitle ? byUrl.find((item) => item.title === liveTitle) : undefined) ?? byUrl[0];
+      if (target?.webSocketDebuggerUrl) {
         return target.webSocketDebuggerUrl;
       }
-      if (target && target.id) {
+      if (target?.id) {
         return `ws://127.0.0.1:${port}/devtools/page/${target.id}`;
       }
     } catch {
       // 容错
     }
-    return `ws://127.0.0.1:${port}/devtools/browser`;
+    throw new Error(`CDP target not found for browser session: ${browserId}`);
   }
 
   public closeAll(): void {

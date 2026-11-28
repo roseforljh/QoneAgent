@@ -18,6 +18,12 @@ interface ManagedBrowserEntry {
   activeRequests: Set<string>;
   /** 当前是否由右侧 WorkspaceDock 的内置浏览器标签页承载显示。 */
   hosted: boolean;
+  /** 是否为用户在右侧栏手动打开的标签页。 */
+  userOpened?: boolean;
+  /** 当前是否为该会话右侧栏选中的浏览器标签页。 */
+  selected?: boolean;
+  /** 惰性恢复的右侧栏标签页尚未创建原生视图时，按需离屏唤醒。 */
+  ensureOpen?: () => Promise<void>;
 }
 
 export const douyinRequests = new Map<string, AbortController>();
@@ -34,7 +40,10 @@ function dropManagedBrowser(browserId: string): void {
   const entry = managedBrowsers.get(browserId);
   managedBrowsers.delete(browserId);
   if (entry && sessionPrimaryBrowser.get(entry.sessionKey) === browserId) {
-    sessionPrimaryBrowser.delete(entry.sessionKey);
+    const remaining = [...managedBrowsers.values()].filter((item) => item.sessionKey === entry.sessionKey);
+    const fallback = remaining.find((item) => item.selected) ?? remaining.at(-1);
+    if (fallback) sessionPrimaryBrowser.set(entry.sessionKey, fallback.browserId);
+    else sessionPrimaryBrowser.delete(entry.sessionKey);
   }
   for (const [requestId, mappedId] of appOpenCliRequests) {
     if (mappedId === browserId) appOpenCliRequests.delete(requestId);
@@ -53,6 +62,71 @@ export function updateManagedBrowserUrl(browserId: string, url: string): void {
   const entry = managedBrowsers.get(browserId);
   if (entry) entry.url = url;
   useBrowserTasks.getState().updateUrl(browserId, url);
+}
+
+/** 同步右侧栏浏览器标签页的选中态，选中时更新为当前会话优先操作的目标标签。 */
+export function setDockBrowserTabSelected(browserId: string, selected: boolean): void {
+  const entry = managedBrowsers.get(browserId);
+  if (!entry) return;
+  if (selected) {
+    for (const item of managedBrowsers.values()) {
+      if (item.sessionKey === entry.sessionKey && item.browserId !== browserId) {
+        item.selected = false;
+      }
+    }
+    entry.selected = true;
+    sessionPrimaryBrowser.set(entry.sessionKey, browserId);
+    return;
+  }
+  entry.selected = false;
+}
+
+export interface DockBrowserTabRegistration {
+  browserId: string;
+  sessionId?: string;
+  url: string;
+  agentManaged: boolean;
+  selected: boolean;
+  ensureOpen?: () => Promise<void>;
+}
+
+/** 将右侧栏内置浏览器标签页（无论 AI 打开或用户手动打开）登记到桥接表，供 AI 发现与操作。 */
+export function attachDockBrowserTab(registration: DockBrowserTabRegistration): () => void {
+  const { browserId, sessionId, url, agentManaged, selected, ensureOpen } = registration;
+  const sessionKey = sessionId || "__default__";
+  let entry = managedBrowsers.get(browserId);
+  if (entry) {
+    entry.hosted = true;
+    entry.ensureOpen = ensureOpen;
+    if (!entry.url && url) entry.url = url;
+  } else {
+    entry = {
+      browserId,
+      sessionKey,
+      site: "browser",
+      url,
+      activeRequests: new Set(),
+      hosted: true,
+      userOpened: !agentManaged,
+      selected: false,
+      ensureOpen,
+    };
+    managedBrowsers.set(browserId, entry);
+  }
+  if (selected || !sessionPrimaryBrowser.has(entry.sessionKey)) {
+    setDockBrowserTabSelected(browserId, selected);
+    if (!sessionPrimaryBrowser.has(entry.sessionKey)) {
+      sessionPrimaryBrowser.set(entry.sessionKey, browserId);
+    }
+  }
+  return () => {
+    const current = managedBrowsers.get(browserId);
+    if (!current) return;
+    current.hosted = false;
+    current.selected = false;
+    current.ensureOpen = undefined;
+    if (current.activeRequests.size === 0) dropManagedBrowser(browserId);
+  };
 }
 
 /** 绑定右侧内置浏览器组件为当前原生视图的宿主，卸载时在空闲态下释放索引。 */
@@ -88,14 +162,22 @@ export function openManagedBrowserInDock(browserId: string, fallbackUrl: string,
   if (fallbackUrl) openBrowserInDock(fallbackUrl, sessionId);
 }
 
-export function releaseAppOpenCliRequest(requestId: string, close = false, invokeFn: BridgeInvoke = invoke): void {
-  const browserId = appOpenCliRequests.get(requestId);
+export function releaseAppOpenCliRequest(requestId: string, close = false, invokeFn: BridgeInvoke = invoke, tabId?: string): void {
+  const mappedBrowserId = appOpenCliRequests.get(requestId);
   appOpenCliRequests.delete(requestId);
+  const browserId = tabId || mappedBrowserId;
   if (!browserId) return;
   const entry = managedBrowsers.get(browserId);
   if (!entry) {
     void invokeFn("browser_close", { browserId }).catch(() => undefined);
     return;
+  }
+  if (mappedBrowserId && mappedBrowserId !== browserId) {
+    const mappedEntry = managedBrowsers.get(mappedBrowserId);
+    mappedEntry?.activeRequests.delete(requestId);
+    if (mappedEntry && mappedEntry.activeRequests.size === 0) {
+      useBrowserTasks.getState().setActive(mappedBrowserId, false);
+    }
   }
   entry.activeRequests.delete(requestId);
   if (entry.activeRequests.size === 0) {
@@ -149,32 +231,73 @@ export async function serveAppOpenCliRequest(
   if (appOpenCliRequests.has(request.requestId)) return;
   const sessionKey = request.sessionId || "__default__";
   if (request.listTabs) {
-    const tabs = [...managedBrowsers.values()]
-      .filter((entry) => entry.sessionKey === sessionKey)
-      .map(({ browserId: id, url }) => ({ id, url }));
+    const sessionEntries = [...managedBrowsers.values()].filter((entry) => entry.sessionKey === sessionKey);
+    const activeId = sessionEntries.find((entry) => entry.selected)?.browserId ?? sessionPrimaryBrowser.get(sessionKey);
+    const tabs = sessionEntries.map(({ browserId: id, url }) => ({
+      id,
+      url,
+      active: id === activeId,
+    }));
     await send({ type: "apps.opencli.response", requestId: request.requestId, ok: true, tabs });
     return;
   }
 
-  // 优先复用当前会话活跃或空闲的右侧内置浏览器视图，避免重复创建并保持页面状态连续。
+  // 优先响应显式指定的 tabId；否则复用同一轮句柄，新一轮优先命中用户当前选中的右侧栏浏览器标签页。
   const ownerRequestId = request.reuseRequestId ?? request.requestId;
   const handleBrowserId = request.reuseRequestId ? appOpenCliRequests.get(request.reuseRequestId) : undefined;
   const handleEntry = handleBrowserId ? managedBrowsers.get(handleBrowserId) : undefined;
-  const primaryId = sessionPrimaryBrowser.get(sessionKey);
-  const primaryEntry = primaryId ? managedBrowsers.get(primaryId) : undefined;
-  const reusedHandle = handleEntry?.sessionKey === sessionKey;
-  const candidateEntry = reusedHandle ? handleEntry : (
-    primaryEntry && primaryEntry.activeRequests.size === 0 ? primaryEntry : undefined
+  const sessionEntries = [...managedBrowsers.values()].filter((entry) => entry.sessionKey === sessionKey);
+  const canUseForSite = (entry: ManagedBrowserEntry) => (
+    request.site === "browser"
+    || !entry.userOpened
+    || (Boolean(request.url) && sameOriginHost(entry.url, request.url!))
   );
+
+  let candidateEntry: ManagedBrowserEntry | undefined;
+  let reusedHandle = false;
+  if (request.tabId) {
+    const explicit = managedBrowsers.get(request.tabId);
+    if (!explicit || explicit.sessionKey !== sessionKey) {
+      await send({ type: "apps.opencli.response", requestId: request.requestId, ok: false,
+        message: `Built-in browser tab not found: ${request.tabId}. Call qone_browser_tabs to list available tabs.` });
+      return;
+    }
+    if (explicit.activeRequests.size > 0 && !explicit.activeRequests.has(ownerRequestId)) {
+      await send({ type: "apps.opencli.response", requestId: request.requestId, ok: false,
+        message: `Built-in browser tab is currently busy: ${request.tabId}.` });
+      return;
+    }
+    candidateEntry = explicit;
+    reusedHandle = handleEntry?.browserId === explicit.browserId && explicit.activeRequests.has(ownerRequestId);
+  } else if (handleEntry?.sessionKey === sessionKey && canUseForSite(handleEntry)) {
+    candidateEntry = handleEntry;
+    reusedHandle = true;
+  } else {
+    const selectedEntry = sessionEntries.find((entry) => entry.selected && entry.activeRequests.size === 0 && canUseForSite(entry));
+    const primaryId = sessionPrimaryBrowser.get(sessionKey);
+    const primaryEntry = primaryId ? managedBrowsers.get(primaryId) : undefined;
+    candidateEntry = selectedEntry
+      ?? (primaryEntry && primaryEntry.activeRequests.size === 0 && canUseForSite(primaryEntry) ? primaryEntry : undefined)
+      ?? [...sessionEntries].reverse().find((entry) => entry.activeRequests.size === 0 && canUseForSite(entry));
+  }
 
   if (candidateEntry) {
     const candidateId = candidateEntry.browserId;
     if (!reusedHandle) {
+      // 若同一轮通过 tabId 切换了目标标签，先释放原标签上的占位引用。
+      if (handleEntry && handleEntry.browserId !== candidateId) {
+        handleEntry.activeRequests.delete(ownerRequestId);
+        if (handleEntry.activeRequests.size === 0) useBrowserTasks.getState().setActive(handleEntry.browserId, false);
+      }
       // 在 await 前先占位，防止同微任务并发请求共享同一 DockCdp 通道。
       appOpenCliRequests.set(ownerRequestId, candidateId);
       candidateEntry.activeRequests.add(ownerRequestId);
     }
+    if (request.tabId) {
+      sessionPrimaryBrowser.set(sessionKey, candidateId);
+    }
     try {
+      await candidateEntry.ensureOpen?.();
       const endpoint = await invokeFn<string>("opencli_cdp_endpoint", { browserId: candidateId });
       // 标记总是取走清零；只有同一轮 AI 操作（复用句柄）里发生的才算 AI 触发，用户在两轮之间自己点的不算。
       const passkey = await invokeFn<boolean>("browser_take_passkey_request", { browserId: candidateId }).catch(() => false);
@@ -193,8 +316,8 @@ export async function serveAppOpenCliRequest(
           active: true,
         });
       }
-      // 仅在右侧栏已经展示该内置浏览器时同步 URL，不再强行自动展开右侧栏。
-      if (candidateEntry.hosted) {
+      // 仅对 AI 托管标签在右侧栏已承载时同步 URL，避免把用户手动打开的标签改写为 AI 托管标签。
+      if (candidateEntry.hosted && !candidateEntry.userOpened) {
         openAgentBrowserInDock({
           browserId: candidateId,
           url: candidateEntry.url,
@@ -205,8 +328,20 @@ export async function serveAppOpenCliRequest(
       await send({ type: "apps.opencli.response", requestId: request.requestId, ok: true, endpoint, url: candidateEntry.url,
         ...(passkey && reusedHandle ? { loginRequired: "passkey" as const } : {}) });
       return;
-    } catch {
-      dropManagedBrowser(candidateId);
+    } catch (error) {
+      if (candidateEntry.hosted) {
+        if (!reusedHandle) {
+          candidateEntry.activeRequests.delete(ownerRequestId);
+          if (appOpenCliRequests.get(ownerRequestId) === candidateId) appOpenCliRequests.delete(ownerRequestId);
+        }
+        if (request.tabId || !request.url) {
+          await send({ type: "apps.opencli.response", requestId: request.requestId, ok: false,
+            message: error instanceof Error ? error.message : String(error) });
+          return;
+        }
+      } else {
+        dropManagedBrowser(candidateId);
+      }
     }
   }
 
