@@ -124,15 +124,15 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
       return state.running && Boolean(previous && sameUserInput(previous, { content: extractComposerPrompt(message).text, attachments }));
     },
     editPending: (message) => {
-      const state = useStore.getState();
-      if (!state.editingQueueItem || state.currentSessionId !== currentSessionId) return false;
+      const owner = sessionStore(useStore, currentSessionId);
+      const editing = owner.getState().editingQueueItem;
+      if (!editing) return false;
       const activeQueue = getQoneMessageQueue(currentSessionId);
-      const localId = activeQueue?.getLocalId(state.editingQueueItem.id);
-      if (!activeQueue || !localId) { useStore.setState({ editingQueueItem: undefined }); return false; }
+      const localId = activeQueue?.getLocalId(editing.id);
+      if (!activeQueue || !localId) { owner.setState({ editingQueueItem: undefined }); return false; }
       void activeQueue.edit(localId, message).then((saved) => {
         if (!saved) return;
-        const owner = sessionStore(useStore, currentSessionId);
-        if (owner.getState().editingQueueItem?.id === state.editingQueueItem?.id) owner.setState({ editingQueueItem: undefined });
+        if (owner.getState().editingQueueItem?.id === editing.id) owner.setState({ editingQueueItem: undefined });
       }).catch((error) => {
         // Restore by conversation, including after its composer unmounts.
         if (!composerDrafts.get(currentSessionId)) composerDrafts.set(currentSessionId, queueMessageDraft(message));
