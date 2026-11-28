@@ -329,6 +329,23 @@ test("continuing after a failed reply keeps the previous turn and starts a follo
       expect(continuation.replaceFromMessageId).toBeUndefined();
       expect(continuation.continuation).toBe(true);
     }
+
+    // 续跑自身立即失败后再次点击继续，应合并尾部相同的“继续”气泡，不重复堆叠。
+    const firstContinueId = messages[1]?.id;
+    emit({ type: "agent.event", event: event("agent.started", { runId: "run-2" }) });
+    emit({ type: "agent.event", event: event("agent.failed", { message: "invalid schema" }) });
+
+    useStore.getState().runAgent("继续", undefined, undefined, undefined, undefined, undefined, undefined, true);
+    const secondContinuation = commands.filter((command) => command.type === "agent.run").at(-1);
+    const afterSecond = useStore.getState().messages;
+    expect(afterSecond).toHaveLength(2);
+    expect(afterSecond[0]).toMatchObject({ id: originalId, content: "原始任务" });
+    expect(afterSecond[1]).toMatchObject({ content: "继续" });
+    expect(afterSecond[1]?.id).not.toBe(firstContinueId);
+    if (secondContinuation?.type === "agent.run") {
+      expect(secondContinuation.replaceFromMessageId).toBe(firstContinueId);
+      expect(secondContinuation.continuation).toBe(true);
+    }
   } finally {
     useStore.setState(previous, true);
   }

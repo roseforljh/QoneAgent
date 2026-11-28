@@ -15,10 +15,11 @@ export interface SubagentToolCallProps {
   prepared?: boolean;
   showIcon?: boolean;
   messageRunning: boolean;
+  shimmer?: boolean;
 }
 
 /** Reuse the existing child-title link; child output belongs to its side conversation. */
-export function SubagentToolCall({ part, step, prepared = false, showIcon = false, messageRunning }: SubagentToolCallProps) {
+export function SubagentToolCall({ part, step, prepared = false, showIcon = false, messageRunning, shimmer = false }: SubagentToolCallProps) {
   const { locale, t } = useLocale();
   const call = useConversationStore((state) => toolCallById(state.toolCalls, part.toolCallId));
   const messageId = useAuiState((state) => state.message.id);
@@ -51,6 +52,6 @@ export function SubagentToolCall({ part, step, prepared = false, showIcon = fals
       onClick: () => openSubagent(childId, sessionId),
     } : undefined}
     result={null} canExpand={false} open={false} onOpenChange={() => {}}
-    running={childActive || status === "running" || status === "generating"} pending={!child && (status === "queued" || status === "generating")}
+    running={childActive || status === "running" || status === "generating"} shimmer={shimmer} pending={!child && (status === "queued" || status === "generating")}
     waiting={childWaiting || (!child && status === "waiting")} failed={child?.status === "failed" || (!child && status === "failed")} className="min-w-0 max-w-none flex-1" />;
 }

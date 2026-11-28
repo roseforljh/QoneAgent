@@ -33,6 +33,8 @@ export interface ToolCallProps {
   result: ReactNode;
   resultHasOwnFrame?: boolean;
   running: boolean;
+  /** 工具已完成但仍作为尾部活动等待模型下一步时，保持光波提示。 */
+  shimmer?: boolean;
   pending?: boolean;
   waiting?: boolean;
   failed?: boolean;
@@ -57,6 +59,7 @@ export function ToolCall({
   result,
   resultHasOwnFrame = false,
   running,
+  shimmer = false,
   pending = false,
   waiting = false,
   failed = false,
@@ -70,6 +73,7 @@ export function ToolCall({
   const panelId = useId();
   const target = fullTarget || query;
   const title = [running ? activeLabel : label, targetAction ? undefined : target].filter(Boolean).join(" ");
+  const glowing = running || shimmer;
   return (
     <Collapsible
       ref={disclosureRef}
@@ -86,9 +90,9 @@ export function ToolCall({
             <span className="inline-flex items-center gap-1.5">
               <SwapLabel active={running ? 0 : 1} className="shrink-0 text-start font-medium">
                 <ShimmerLabel active={running} className="relative inline-block">{activeLabel}</ShimmerLabel>
-                <>{label}</>
+                <ShimmerLabel active={!running && shimmer} className="relative inline-block">{label}</ShimmerLabel>
               </SwapLabel>
-              {!targetAction && query && <ShimmerLabel active={running} className={cn(mono, "text-current")}>{query}</ShimmerLabel>}
+              {!targetAction && query && <ShimmerLabel active={glowing} className={cn(mono, "text-current")}>{query}</ShimmerLabel>}
             </span>
           </OverflowFade>
           {stat && !targetAction && (
@@ -103,7 +107,7 @@ export function ToolCall({
             </span>
           )}
         </CollapsibleTrigger>
-        {targetAction && <button type="button" data-slot="tool-target-link" onClick={targetAction.onClick} aria-label={targetAction.ariaLabel} title={fullTarget || targetAction.label} className={cn(mono, "min-w-0 truncate rounded-sm text-[13px] text-foreground/70 underline decoration-dotted decoration-foreground/30 underline-offset-2 hover:text-foreground hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring")}><ShimmerLabel active={running} className="inline">{targetAction.label}</ShimmerLabel></button>}
+        {targetAction && <button type="button" data-slot="tool-target-link" onClick={targetAction.onClick} aria-label={targetAction.ariaLabel} title={fullTarget || targetAction.label} className={cn(mono, "min-w-0 truncate rounded-sm text-[13px] text-foreground/70 underline decoration-dotted decoration-foreground/30 underline-offset-2 hover:text-foreground hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring")}><ShimmerLabel active={glowing} className="inline">{targetAction.label}</ShimmerLabel></button>}
         {targetAction && stat && <span className={cn(mono, "flex shrink-0 items-center gap-1 text-xs tracking-tight")}>
           {stat.added > 0 && <span className="text-emerald-600 dark:text-emerald-400 font-medium">+{stat.added}</span>}
           {stat.removed > 0 && <span className="text-rose-600 dark:text-rose-400 font-medium">−{stat.removed}</span>}

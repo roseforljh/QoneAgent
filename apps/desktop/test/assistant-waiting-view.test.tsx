@@ -56,7 +56,7 @@ test("a model request preserves the same label and ignores a stale request from 
   });
 });
 
-test("provider media processing exposes the phase and the real invocation", () => {
+test("provider media processing exposes the phase and the real invocation on the tool row itself", () => {
   withState({
     activeRunId: "current",
     modelRequest: { runId: "current", startedAt: 1 },
@@ -64,11 +64,14 @@ test("provider media processing exposes the phase and the real invocation", () =
     toolCalls: [{ toolCallId: "media", runId: "current", toolName: "qone_video_use_file", status: "success", args: { path: "clip.mp4" } }],
   }, () => {
     const html = render([{ type: "tool-call", toolCallId: "media", toolName: "qone_video_use_file", args: { path: "clip.mp4" }, result: "done" }]);
-    // The target itself is the live detail; the phase noun alone carries no work.
+    // 目标文件名与光波直接复用在上方工具行，不再渲染下方重复等待行。
+    expect(html).toContain('data-slot="file-read-activity"');
+    expect(html).not.toContain('data-slot="assistant-waiting"');
+    expect(html).toContain("q-shine-text");
     expect(html).toMatch(/clip\.mp4/);
     expect(html).not.toMatch(/(?:最近工具：|Last tool: )/);
   });
-  // Without a target the phase label remains the only honest signal.
+  // 工具缺少目标参数时，在同一行用媒体解析阶段文案承接光波。
   withState({
     activeRunId: "current",
     modelRequest: { runId: "current", startedAt: 1 },
@@ -76,6 +79,9 @@ test("provider media processing exposes the phase and the real invocation", () =
     toolCalls: [{ toolCallId: "media", runId: "current", toolName: "qone_video_use_file", status: "success" }],
   }, () => {
     const html = render([{ type: "tool-call", toolCallId: "media", toolName: "qone_video_use_file", args: {}, result: "done" }]);
+    expect(html).toContain('data-slot="file-read-activity"');
+    expect(html).not.toContain('data-slot="assistant-waiting"');
+    expect(html).toContain("q-shine-text");
     expect(html).toMatch(/(?:正在解析媒体内容|Analyzing media)/);
   });
 });
@@ -110,11 +116,49 @@ test("ordinary pending, running and approval tools own feedback without a duplic
   }
 });
 
-test("model thinking returns after completed tools even when earlier commentary remains", () => {
-  const html = render([{ type: "text", text: "先检查文件" }, { ...read, result: "done" }]);
-  expect(html).toContain('data-phase="thinking"');
+test("completed trailing tool row owns the waiting shimmer instead of rendering a duplicate row below", () => {
+  const html = render([{ type: "text", text: "先检查文件" }, { ...read, args: { path: "src/inbound.go" }, result: "done" }]);
   expect(html).toContain("先检查文件");
-  expect(html.match(/data-slot="assistant-waiting"/g)).toHaveLength(1);
+  expect(html).toContain('data-slot="file-read-activity"');
+  expect(html).toContain('data-status="success"');
+  expect(html).toContain("inbound.go");
+  expect(html).toContain("q-shine-text");
+  expect(html).not.toContain('data-slot="assistant-waiting"');
+
+  // 对话结束后，工具行光波应关闭。
+  const settled = render(
+    [{ type: "text", text: "先检查文件" }, { ...read, args: { path: "src/inbound.go" }, result: "done" }],
+    { type: "complete", reason: "stop" },
+  );
+  expect(settled).not.toContain("q-shine-text");
+});
+
+test("completed trailing tool group and command row keep shimmer inline without assistant-waiting", () => {
+  const groupHtml = render([
+    { ...read, toolCallId: "read-1", args: { path: "src/a.go" }, result: "done" },
+    { ...read, toolCallId: "read-2", args: { path: "src/inbound.go" }, result: "done" },
+  ]);
+  expect(groupHtml).toContain('data-slot="tool-timeline"');
+  expect(groupHtml).toContain("inbound.go");
+  expect(groupHtml).toContain("q-shine-text");
+  expect(groupHtml).not.toContain('data-slot="assistant-waiting"');
+
+  const cmdHtml = render([
+    { type: "tool-call", toolName: "powershell", toolCallId: "cmd-1", args: { command: "bun test" }, result: "ok" },
+  ]);
+  expect(cmdHtml).toContain('data-slot="tool-call"');
+  expect(cmdHtml).toContain('data-status="success"');
+  expect(cmdHtml).toContain("bun test");
+  expect(cmdHtml).toContain("q-shine-text");
+  expect(cmdHtml).not.toContain('data-slot="assistant-waiting"');
+
+  // 尾部工具完成后紧跟空白思考块，光波仍稳定留在上方工具行。
+  const trailingEmptyReasoning = render([
+    { ...read, args: { path: "src/inbound.go" }, result: "done" },
+    { type: "reasoning", text: " ", status: { type: "running" } },
+  ]);
+  expect(trailingEmptyReasoning).toContain("q-shine-text");
+  expect(trailingEmptyReasoning).not.toContain('data-slot="assistant-waiting"');
 });
 
 test("visible reasoning, answer and media replace the fallback", () => {

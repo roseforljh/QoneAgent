@@ -16,11 +16,18 @@ export interface FileChangeActivityProps {
   activeLabel?: string;
   fallbackText?: string;
   showIcon?: boolean;
+  shimmer?: boolean;
   onOpenFile?: (path: string) => void;
 }
 
+function countTextLines(content: string): number {
+  if (!content) return 0;
+  const trimmed = content.endsWith("\n") ? content.slice(0, -1) : content;
+  return trimmed ? trimmed.split("\n").length : 1;
+}
+
 /** The disclosure owns the diff; its sibling filename owns file navigation. */
-export function FileChangeActivityRow({ activity, status = "success", operation, activeLabel, fallbackText, showIcon = true, onOpenFile }: FileChangeActivityProps) {
+export function FileChangeActivityRow({ activity, status = "success", operation, activeLabel, fallbackText, showIcon = true, shimmer = false, onOpenFile }: FileChangeActivityProps) {
   const { locale, t } = useLocale();
   const [open, setOpen] = useState(false);
   const sessionId = useConversationStore((state) => state.currentSessionId);
@@ -34,15 +41,28 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
   const fileRemoved = status === "success" && changeKind === "deleted";
   const navigate = fileRemoved ? undefined : onOpenFile ? () => onOpenFile(path) : sessionId && workspace && relativePath
     ? () => openWorkspaceFile({ sessionId, workspaceId: workspace.id, path: relativePath }) : undefined;
-  const visiblePresentation = status === "failed" ? undefined : presentation;
-  const stat = useMemo(() => visiblePresentation && status === "success" ? toolDiffStats(visiblePresentation) : undefined, [visiblePresentation, status]);
+  const running = status === "running" || status === "generating";
+  const liveStat = running || status === "queued" || status === "waiting";
+  const visiblePresentation = status === "failed" || status === "cancelled" ? undefined : presentation;
+  const stat = useMemo(() => {
+    if (!visiblePresentation) return undefined;
+    if (visiblePresentation.kind === "diff") {
+      const diffStat = toolDiffStats(visiblePresentation);
+      if (!diffStat) return undefined;
+      return status === "success" || diffStat.added > 0 || diffStat.removed > 0 ? diffStat : undefined;
+    }
+    if (liveStat && visiblePresentation.kind === "file") {
+      const added = countTextLines(visiblePresentation.content);
+      return added > 0 ? { file: name, added, removed: 0 } : undefined;
+    }
+    return undefined;
+  }, [liveStat, name, status, visiblePresentation]);
   const completedLabel = locale === "en"
     ? { created: "Created", edited: "Edited", deleted: "Deleted" }[changeKind ?? "edited"]
     : { created: "新建了", edited: "修改了", deleted: "删除了" }[changeKind ?? "edited"];
   const applyingLabel = locale === "en"
     ? { created: "Creating", edited: "Editing", deleted: "Deleting" }[changeKind ?? "edited"]
     : { created: "正在新建", edited: "正在修改", deleted: "正在删除" }[changeKind ?? "edited"];
-  const running = status === "running" || status === "generating";
   const label = status === "failed" ? t("chat.toolActionFailed", { operation: operation ?? completedLabel })
     : status === "queued" || status === "waiting" ? activeLabel ?? applyingLabel
       : !changeKind && operation === "write" ? locale === "en" ? "Written" : "写入了" : completedLabel;
@@ -56,7 +76,7 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
         menuPath={resolveFileReferencePath(path, workspace?.path)} fileRemoved={fileRemoved}
         diffLabel={locale === "en" ? `${open ? "Collapse" : "Show"} diff for ${name}` : `${open ? "收起" : "展开"}${name}的差异`}
         fileLabel={locale === "en" ? `Open file: ${path}` : `打开文件：${path}`} onOpenFile={navigate}
-        running={running} failed={status === "failed"} waiting={status === "waiting"} showIcon={showIcon} changeKind={changeKind} stat={stat} />}
+        running={running} shimmer={shimmer} liveStat={liveStat} failed={status === "failed"} waiting={status === "waiting"} showIcon={showIcon} changeKind={changeKind} stat={stat} />}
       resultHasOwnFrame={Boolean(visiblePresentation && visiblePresentation.kind !== "text")}
       result={<>
         {status !== "success" && status !== "failed" && visiblePresentation && <p className="mb-2 text-xs text-foreground/50">{t("chat.toolPreview")}</p>}
@@ -65,7 +85,7 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
           : <ToolResultView presentation={visiblePresentation} emptyText={emptyText} />
           : <p className="p-1 text-xs text-foreground/60">{emptyText}</p>}
       </>}
-      running={running} pending={status === "generating" || status === "queued"} waiting={status === "waiting"} failed={status === "failed"}
+      running={running} shimmer={shimmer} pending={status === "generating" || status === "queued"} waiting={status === "waiting"} failed={status === "failed"}
       open={open} onOpenChange={setOpen} />
   </div>;
 }

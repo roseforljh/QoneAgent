@@ -155,6 +155,7 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
         >
           <CodexIcon src={branchIcon} className="size-[18px]" />
         </TooltipIconButton>
+        {taskToggle}
         <TooltipIconButton
           tooltip={t("dock.togglePanel")}
           onClick={() => window.dispatchEvent(new Event("qone-toggle-dock-panel"))}
@@ -163,7 +164,6 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
         >
           <CodexIcon src={sidebarIcon} className="size-[18px]" style={{ scale: "-1 1" }} />
         </TooltipIconButton>
-        {taskToggle}
       </div>
     </header>
   );

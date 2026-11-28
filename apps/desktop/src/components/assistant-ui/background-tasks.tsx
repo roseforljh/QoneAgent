@@ -1,15 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
-import tasksIcon from "../../assets/codex-icons/tasks-light-20.svg";
 import { useStore, type AgentState, type ToolCall } from "../../store";
 import { useLocale } from "../../localization";
 import { backgroundJobLink, openBackgroundJob } from "../../lib/background-job-links";
 import { browserUrlFromTool, formatBrowserTarget, isBuiltInBrowserTool, openBuiltInBrowserTask } from "../../lib/browser-navigation";
 import { useBrowserTasks, type AgentBrowserTask } from "../../lib/browser-tasks";
-import { CLOSE_DOCK_PANEL_EVENT } from "../../lib/dock-state";
 import { cn } from "../../lib/utils";
-import { CodexIcon } from "../ui/CodexIcon";
-import { CodexBrowserIcon, CodexChevronRightIcon, CodexRobotIcon, CodexTerminalIcon } from "./execution-icons";
+import { CodexBrowserIcon, CodexChevronRightIcon, CodexRobotIcon, CodexTasksIcon, CodexTerminalIcon } from "./execution-icons";
 import { isActiveSubagent } from "../../lib/subagent-state";
 import { openSubagent } from "./subagent-navigation";
 import { TooltipIconButton } from "./tooltip-icon-button";
@@ -191,8 +188,7 @@ function mergeSessionTasks(
   return next;
 }
 
-export function BackgroundTasks({ dockOpen, renderHeader, children }: { dockOpen: boolean; renderHeader: (toggle: ReactNode) => ReactNode; children: ReactNode }) {
-  const sessionId = useStore((state) => state.currentSessionId);
+function useSessionBackgroundTasks(sessionId: string | undefined) {
   const { t } = useLocale();
   const selectStoreTasks = useMemo(() => createStoreTaskSelector(sessionId), [sessionId]);
   const { baseTasks, historyBrowsers } = useStore(selectStoreTasks);
@@ -202,6 +198,117 @@ export function BackgroundTasks({ dockOpen, renderHeader, children }: { dockOpen
     () => mergeSessionTasks(baseTasks, browserTasks, historyBrowsers, sessionId, browserFallback),
     [baseTasks, browserTasks, historyBrowsers, sessionId, browserFallback],
   );
+  const hasActive = tasks.some((task) => task.active);
+  return { tasks, hasActive };
+}
+
+function openBackgroundTask(task: Task, sessionId: string | undefined): void {
+  if (task.kind === "browser") {
+    openBuiltInBrowserTask(sessionId, task.liveBrowser ? { browserId: task.id, url: task.url } : { url: task.url });
+    return;
+  }
+  if (!sessionId) return;
+  (task.kind === "subagent" ? openSubagent : openBackgroundJob)(task.id, sessionId);
+}
+
+function BackgroundTasksCard({
+  tasks,
+  hasActive,
+  title,
+  emptyText,
+  onOpenTask,
+  className,
+}: {
+  tasks: readonly Task[];
+  hasActive: boolean;
+  title: string;
+  emptyText: string;
+  onOpenTask: (task: Task) => void;
+  className?: string;
+}) {
+  const { t } = useLocale();
+  const kindLabel = (kind: Task["kind"]) => t(kind === "subagent" ? "nav.subagents" : kind === "browser" ? "backgroundTasks.browser" : "backgroundTasks.command");
+  return (
+    <div className={cn("q-background-tasks-card", className)}>
+      <div className="q-background-tasks-head">
+        <span className="q-background-tasks-title">{title}</span>
+        <span className="q-background-tasks-count" data-active={hasActive ? "" : undefined} aria-hidden="true">
+          {tasks.length}
+        </span>
+      </div>
+      {tasks.length === 0 ? (
+        <p className="q-background-tasks-empty">{emptyText}</p>
+      ) : (
+        <ul className="q-background-tasks-list">
+          {tasks.map((task) => <li key={taskKey(task)} className="min-w-0">
+            <button
+              type="button"
+              title={task.title}
+              data-kind={task.kind}
+              data-active={task.active ? "" : undefined}
+              className="q-background-tasks-row group"
+              onClick={() => onOpenTask(task)}
+            >
+              <span aria-hidden="true" data-kind={task.kind} className="q-background-tasks-icon">
+                {task.kind === "browser" && <CodexBrowserIcon className="size-[15px]" />}
+                {task.kind === "command" && <CodexTerminalIcon className="size-[15px]" />}
+                {task.kind === "subagent" && <CodexRobotIcon className="size-[15px]" />}
+                {task.active && <span className="q-background-tasks-badge-dot" />}
+              </span>
+              <span className="q-background-tasks-info">
+                <span className={cn("q-background-tasks-name", (task.kind === "command" || task.kind === "browser") && "font-mono text-[12px]")}>
+                  {task.name}
+                </span>
+                <span className="q-background-tasks-meta">
+                  <span data-kind={task.kind} className="q-background-tasks-kind">{kindLabel(task.kind)}</span>
+                  <span aria-hidden="true" className="q-background-tasks-sep">·</span>
+                  <span data-active={task.active ? "" : undefined} className="q-background-tasks-status">
+                    {t(task.active ? "backgroundTasks.active" : "backgroundTasks.done")}
+                  </span>
+                </span>
+              </span>
+              <CodexChevronRightIcon
+                size={13}
+                aria-hidden="true"
+                className="q-background-tasks-arrow"
+              />
+            </button>
+          </li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** 右侧栏「后台任务」标签页，直接复用悬浮卡片的任务列表与跳转逻辑。 */
+export function BackgroundTasksPanel({ sessionId: explicitSessionId }: { sessionId?: string }) {
+  const storeSessionId = useStore((state) => state.currentSessionId);
+  const sessionId = explicitSessionId ?? storeSessionId;
+  const { t } = useLocale();
+  const { tasks, hasActive } = useSessionBackgroundTasks(sessionId);
+  return (
+    <div className="q-background-tasks-dock" data-slot="background-tasks-dock">
+      <BackgroundTasksCard
+        tasks={tasks}
+        hasActive={hasActive}
+        title={t("backgroundTasks.title")}
+        emptyText={t("backgroundTasks.empty")}
+        onOpenTask={(task) => openBackgroundTask(task, sessionId)}
+        className="q-background-tasks-dock-card"
+      />
+    </div>
+  );
+}
+
+export function BackgroundTasks({ dockOpen, dockView, renderHeader, children }: {
+  dockOpen: boolean;
+  dockView?: string;
+  renderHeader: (toggle: ReactNode) => ReactNode;
+  children: ReactNode;
+}) {
+  const sessionId = useStore((state) => state.currentSessionId);
+  const { t } = useLocale();
+  const { tasks, hasActive } = useSessionBackgroundTasks(sessionId);
   const [openSessionId, setOpenSessionId] = useState<string>();
   const [unseenSessionId, setUnseenSessionId] = useState<string>();
   const previous = useRef<{ sessionId?: string; viewedSince: number; statuses: Map<string, boolean> }>(undefined);
@@ -209,15 +316,17 @@ export function BackgroundTasks({ dockOpen, renderHeader, children }: { dockOpen
   const panelId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const activeCount = tasks.reduce((count, task) => count + (task.active ? 1 : 0), 0);
-  const hasActive = activeCount > 0;
+  const isDockTasksActive = dockOpen && dockView === "tasks";
   const open = !dockOpen && Boolean(sessionId && sessionId === openSessionId && tasks.length > 0);
-  const showIndicator = !open && Boolean(sessionId && (unseenSessionId === sessionId || hasActive));
-  openRef.current = open;
+  const showIndicator = !open && !isDockTasksActive && Boolean(sessionId && (unseenSessionId === sessionId || hasActive));
+  openRef.current = open || isDockTasksActive;
 
   useEffect(() => {
     if (dockOpen) setOpenSessionId(undefined);
-  }, [dockOpen]);
+    if (isDockTasksActive && sessionId) {
+      setUnseenSessionId((current) => (current === sessionId ? undefined : current));
+    }
+  }, [dockOpen, isDockTasksActive, sessionId]);
 
   // 新任务产生或重新激活时，仅在右上角按钮显示小点提示，绝不自动弹出悬浮卡片。
   useEffect(() => {
@@ -290,16 +399,10 @@ export function BackgroundTasks({ dockOpen, renderHeader, children }: { dockOpen
   }, [open, sessionId]);
 
   const title = t("backgroundTasks.title");
-  const kindLabel = (kind: Task["kind"]) => t(kind === "subagent" ? "nav.subagents" : kind === "browser" ? "backgroundTasks.browser" : "backgroundTasks.command");
   const openTask = (task: Task) => {
     setOpenSessionId(undefined);
     setUnseenSessionId((current) => (current === sessionId ? undefined : current));
-    if (task.kind === "browser") {
-      openBuiltInBrowserTask(sessionId, task.liveBrowser ? { browserId: task.id, url: task.url } : { url: task.url });
-      return;
-    }
-    if (!sessionId) return;
-    (task.kind === "subagent" ? openSubagent : openBackgroundJob)(task.id, sessionId);
+    openBackgroundTask(task, sessionId);
   };
 
   const toggle = tasks.length > 0 ? (
@@ -307,18 +410,24 @@ export function BackgroundTasks({ dockOpen, renderHeader, children }: { dockOpen
       ref={triggerRef}
       tooltip={title}
       aria-expanded={open}
+      aria-pressed={isDockTasksActive || undefined}
       aria-controls={dockOpen ? undefined : panelId}
       data-slot="background-tasks-toggle"
-      data-state={open ? "open" : "closed"}
+      data-state={open || isDockTasksActive ? "open" : "closed"}
       className="q-thread-header-action relative"
       onClick={() => {
-        if (dockOpen) window.dispatchEvent(new Event(CLOSE_DOCK_PANEL_EVENT));
+        if (dockOpen) {
+          setOpenSessionId(undefined);
+          setUnseenSessionId((current) => (current === sessionId ? undefined : current));
+          window.dispatchEvent(new CustomEvent("qone-toggle-dock-view", { detail: "tasks" }));
+          return;
+        }
         const nextOpen = !open;
         setOpenSessionId(nextOpen ? sessionId : undefined);
         if (nextOpen) setUnseenSessionId((current) => (current === sessionId ? undefined : current));
       }}
     >
-      <CodexIcon src={tasksIcon} className="size-[18px]" />
+      <CodexTasksIcon className="size-[18px]" />
       {showIndicator && (
         <span
           aria-hidden="true"
@@ -342,50 +451,13 @@ export function BackgroundTasks({ dockOpen, renderHeader, children }: { dockOpen
         data-open={open ? "" : undefined}
         className="q-background-tasks"
       >
-        <div className="q-background-tasks-card">
-          <div className="q-background-tasks-head">
-            <span className="q-background-tasks-title">{title}</span>
-            <span className="q-background-tasks-count" data-active={hasActive ? "" : undefined} aria-hidden="true">
-              {tasks.length}
-            </span>
-          </div>
-          <ul className="q-background-tasks-list">
-            {tasks.map((task) => <li key={taskKey(task)} className="min-w-0">
-              <button
-                type="button"
-                title={task.title}
-                data-kind={task.kind}
-                data-active={task.active ? "" : undefined}
-                className="q-background-tasks-row group"
-                onClick={() => openTask(task)}
-              >
-                <span aria-hidden="true" data-kind={task.kind} className="q-background-tasks-icon">
-                  {task.kind === "browser" && <CodexBrowserIcon className="size-[15px]" />}
-                  {task.kind === "command" && <CodexTerminalIcon className="size-[15px]" />}
-                  {task.kind === "subagent" && <CodexRobotIcon className="size-[15px]" />}
-                  {task.active && <span className="q-background-tasks-badge-dot" />}
-                </span>
-                <span className="q-background-tasks-info">
-                  <span className={cn("q-background-tasks-name", (task.kind === "command" || task.kind === "browser") && "font-mono text-[12px]")}>
-                    {task.name}
-                  </span>
-                  <span className="q-background-tasks-meta">
-                    <span data-kind={task.kind} className="q-background-tasks-kind">{kindLabel(task.kind)}</span>
-                    <span aria-hidden="true" className="q-background-tasks-sep">·</span>
-                    <span data-active={task.active ? "" : undefined} className="q-background-tasks-status">
-                      {t(task.active ? "backgroundTasks.active" : "backgroundTasks.done")}
-                    </span>
-                  </span>
-                </span>
-                <CodexChevronRightIcon
-                  size={13}
-                  aria-hidden="true"
-                  className="q-background-tasks-arrow"
-                />
-              </button>
-            </li>)}
-          </ul>
-        </div>
+        <BackgroundTasksCard
+          tasks={tasks}
+          hasActive={hasActive}
+          title={title}
+          emptyText={t("backgroundTasks.empty")}
+          onOpenTask={openTask}
+        />
       </aside>}
       {children}
     </div>

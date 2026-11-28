@@ -99,6 +99,8 @@ export interface FileReadActivityRowProps {
   prepared?: boolean;
   showIcon?: boolean;
   messageRunning: boolean;
+  shimmer?: boolean;
+  awaitingLabel?: string;
 }
 
 /** 读取文件/附件/文档时不再展开收起，改为单行展示并通过带类型图标的按钮单击打开右侧栏预览。 */
@@ -109,6 +111,8 @@ export function FileReadActivityRow({
   prepared = false,
   showIcon = false,
   messageRunning,
+  shimmer = false,
+  awaitingLabel,
 }: FileReadActivityRowProps) {
   const { locale, t } = useLocale();
   const [errorOpen, setErrorOpen] = useState(false);
@@ -143,6 +147,8 @@ export function FileReadActivityRow({
       : status === "queued" || waiting ? activeLabel
         : labels.completed;
   const statusLabel = running ? activeLabel : completedLabel;
+  const glowing = running || shimmer;
+  const displayStatusLabel = !running && shimmer && !target && awaitingLabel ? awaitingLabel : statusLabel;
 
   const navigate = canOpen && fullPath ? () => {
     openWorkspaceFile({
@@ -181,26 +187,26 @@ export function FileReadActivityRow({
           data-file-type-icon="true"
           className={`size-3.5 shrink-0 ${iconInfo.colorClass}`}
         />
-        <span className="min-w-0 truncate font-mono text-[12px]">{buttonText}</span>
+        <ShimmerLabel active={glowing} className="min-w-0 truncate font-mono text-[12px]">{buttonText}</ShimmerLabel>
       </button>
     </WorkspacePathContextMenu>
   ) : null;
 
   const actionNode = canExpandError ? (
     <CollapsibleTrigger
-      title={displayPath ? `${statusLabel} ${displayPath}` : statusLabel}
+      title={displayPath ? `${displayStatusLabel} ${displayPath}` : displayStatusLabel}
       className="inline-flex shrink-0 items-center gap-1.5 rounded-md py-0.5 text-[13px] font-medium text-foreground/60 transition-colors hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring bg-transparent"
     >
       {RowIcon && <RowIcon className="size-3.5 shrink-0 opacity-60" />}
-      <span>{statusLabel}</span>
+      <ShimmerLabel active={glowing} className="relative inline-block">{displayStatusLabel}</ShimmerLabel>
     </CollapsibleTrigger>
   ) : (
     <span
-      title={displayPath ? `${statusLabel} ${displayPath}` : statusLabel}
+      title={displayPath ? `${displayStatusLabel} ${displayPath}` : displayStatusLabel}
       className="inline-flex shrink-0 items-center gap-1.5 py-0.5 text-[13px] font-medium text-foreground/60"
     >
       {RowIcon && <RowIcon className="size-3.5 shrink-0 opacity-60" />}
-      <ShimmerLabel active={running} className="relative inline-block">{statusLabel}</ShimmerLabel>
+      <ShimmerLabel active={glowing} className="relative inline-block">{displayStatusLabel}</ShimmerLabel>
     </span>
   );
 

@@ -17,7 +17,7 @@ import { useLocale, type Locale } from "../../localization";
 import { latestSummaryStep, toolGroupSummary } from "./tool-group-summary";
 import type { ToolCall as StoreToolCall } from "../../store";
 import { toolActivityCategory } from "./tool-activity-category";
-import { ACTIVITY_TITLE_TOOL, toolFileChanges } from "@qone/protocol";
+import { ACTIVITY_TITLE_TOOL, toolFileChanges, type McpServerInfo, type SubagentRunInfo } from "@qone/protocol";
 import { selectActiveToolIndex } from "./tool-timeline-state";
 import { isSubagentTool, shouldRenderSubagentTool, subagentForTool } from "./subagent-navigation";
 import { SubagentToolCall } from "./subagent-tool-call";
@@ -25,7 +25,6 @@ import { toolFileActivities } from "./file-change-activity-data";
 import { FileChangeActivityRow } from "./file-change-activity";
 import { integrationIcon, toolIntegration, type ToolIntegration } from "./tool-integration";
 import { isIntegrationTool } from "./tool-activity-category";
-import type { McpServerInfo } from "@qone/protocol";
 import type { AssistantPartRange } from "./assistant-part-ranges";
 import { Reasoning } from "./reasoning";
 import { useReasoningPreview } from "./reasoning-preview";
@@ -126,7 +125,35 @@ function toStep(part: ToolPartState, locale: Locale, call: StoreToolCall | undef
   return { id: part.toolCallId, toolName: part.toolName, verb, target, chip: target, fullTarget, icon: integration ? integrationIcon(integration) : part.toolName === "codemode" ? BoltIcon : category === "file-change" ? PenLineIcon : meta?.icon ?? WrenchIcon, done, category, integration, filePaths, failed: toolCallStatus(part, call) === "failed" };
 }
 
-type ToolCallEntryProps = { part: ToolPartState; step: SessionTimelineStep; prepared?: boolean; showIcon?: boolean; messageRunning: boolean };
+/** 筛选出时间线中实际渲染的工具调用，供 SessionTimeline 与 AssistantParts 共用。 */
+export function visibleTimelineToolParts(
+  parts: readonly PartState[],
+  startIndex: number,
+  endIndex: number,
+  liveCallsById: ReadonlyMap<string, Pick<StoreToolCall, "status" | "args">>,
+  subagents: readonly SubagentRunInfo[],
+  conversationMessages: readonly { runId?: string; parts?: readonly { type: string; toolCallId?: string; toolName?: string }[] }[],
+  sessionId: string | undefined,
+  parentRunId: string | undefined,
+): ToolPartState[] {
+  const toolParts = parts.slice(startIndex, endIndex).filter(
+    (part): part is ToolPartState =>
+      part.type === "tool-call"
+      && part.toolName !== "finalize_response"
+      && (part.toolName !== "present" || Boolean(part.isError)),
+  );
+  return toolParts.filter((part) => {
+    if (part.toolName === ACTIVITY_TITLE_TOOL && toolCallStatus(part, liveCallsById.get(part.toolCallId)) !== "failed") {
+      return false;
+    }
+    if (!isSubagentTool(part.toolName)) return true;
+    const call = liveCallsById.get(part.toolCallId);
+    const child = subagentForTool(part, call?.args, subagents, sessionId, parentRunId);
+    return shouldRenderSubagentTool(part, child, conversationMessages, toolParts);
+  });
+}
+
+type ToolCallEntryProps = { part: ToolPartState; step: SessionTimelineStep; prepared?: boolean; showIcon?: boolean; messageRunning: boolean; shimmer?: boolean; awaitingLabel?: string };
 const ToolCallEntry: FC<ToolCallEntryProps> = (props) => {
   const { part, showIcon } = props;
   const call = useConversationStore((state) => toolCallById(state.toolCalls, part.toolCallId));
@@ -136,19 +163,20 @@ const ToolCallEntry: FC<ToolCallEntryProps> = (props) => {
   if (part.toolName === "finalize_response") return null;
   if (isSubagentTool(part.toolName)) return <SubagentToolCall {...props} />;
   if (isBuiltInBrowserTool(part.toolName)) return <BrowserToolCall {...props} />;
-  if (job) return <BackgroundJobRow jobId={job.id} command={job.command} showIcon={showIcon} />;
+  if (job) return <BackgroundJobRow jobId={job.id} command={job.command} showIcon={showIcon} shimmer={props.shimmer} />;
   if (isFileReadTool(part.toolName) || (part.toolName === "qone_media_extract_audio" && extractFileReadTarget(part.toolName, call?.args ?? part.args, call?.result ?? part.result))) {
     return <FileReadActivityRow {...props} call={call} />;
   }
   if (!nestedJobs?.length && !nestedBrowser) return <GenericToolCallEntry {...props} call={call} />;
+  const shimmerTarget = nestedBrowser ? "browser" : nestedJobs?.length ? "job" : "self";
   return <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-    <GenericToolCallEntry {...props} call={call} />
-    {nestedJobs?.map((item) => <BackgroundJobRow key={item.id} jobId={item.id} command={item.command} showIcon />)}
-    {nestedBrowser && <NestedBrowserRow activity={nestedBrowser} showIcon />}
+    <GenericToolCallEntry {...props} shimmer={shimmerTarget === "self" ? props.shimmer : false} call={call} />
+    {nestedJobs?.map((item, index) => <BackgroundJobRow key={item.id} jobId={item.id} command={item.command} showIcon shimmer={shimmerTarget === "job" && index === nestedJobs.length - 1 ? props.shimmer : false} />)}
+    {nestedBrowser && <NestedBrowserRow activity={nestedBrowser} showIcon shimmer={shimmerTarget === "browser" ? props.shimmer : false} />}
   </div>;
 };
 
-const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = ({ part, step, prepared = false, showIcon = false, messageRunning, call }) => {
+const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = ({ part, step, prepared = false, showIcon = false, messageRunning, shimmer = false, awaitingLabel, call }) => {
   const { locale, t } = useLocale();
   const [open, setOpen] = useState(false);
   const status = toolActivity(part, call, prepared, messageRunning);
@@ -186,14 +214,19 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
 
   if (fileActivities.length) return <div className="flex min-w-0 flex-1 flex-col gap-2">
     {fileActivities.map((activity, index) => <FileChangeActivityRow key={`${activity.path}-${index}`} activity={activity}
-      status={status} operation={part.toolName} activeLabel={activeLabel} fallbackText={resultText} showIcon={showIcon} />)}
+      status={status} operation={part.toolName} activeLabel={activeLabel} fallbackText={resultText} showIcon={showIcon}
+      shimmer={shimmer && index === fileActivities.length - 1} />)}
   </div>;
+
+  const running = status === "running" || status === "generating";
+  const baseLabel = status === "cancelled" ? t("servers.view.cancelled") : status === "queued" || status === "waiting" ? activeLabel : failed ? t("chat.toolActionFailed", { operation: step.integration?.name ?? step.verb })
+    : step.integration ? (step.integration.id === "web" ? t("chat.toolReadWeb") : t("chat.toolGroupSource", { sources: step.integration.name })) : operationLabels.completed;
+  const label = !running && shimmer && !step.chip && awaitingLabel ? awaitingLabel : baseLabel;
 
   return (
     <ToolCall
       icon={showIcon ? step.icon : undefined}
-      label={status === "cancelled" ? t("servers.view.cancelled") : status === "queued" || status === "waiting" ? activeLabel : failed ? t("chat.toolActionFailed", { operation: step.integration?.name ?? step.verb })
-        : step.integration ? (step.integration.id === "web" ? t("chat.toolReadWeb") : t("chat.toolGroupSource", { sources: step.integration.name })) : operationLabels.completed}
+      label={label}
       activeLabel={activeLabel}
       query={step.chip}
       fullTarget={step.fullTarget}
@@ -203,9 +236,10 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
       result={<>
         <MediaExecutionInfo toolName={part.toolName} result={result} call={call} locale={locale} />
         {preview && <p className="mb-2 text-xs text-foreground/50">{t("chat.toolPreview")}</p>}
-        {visiblePresentation ? <ToolResultView presentation={visiblePresentation} running={status === "running" || status === "generating"} emptyText={status === "success" ? t("chat.toolNoResult") : failed ? t("chat.toolFailed") : status === "waiting" ? t("chat.toolApprovalPending") : t("chat.toolResultPending")} /> : <span className="px-1 py-1 text-xs text-foreground/70">{status === "success" || failed ? visibleResultText : activeLabel}</span>}
+        {visiblePresentation ? <ToolResultView presentation={visiblePresentation} running={running} emptyText={status === "success" ? t("chat.toolNoResult") : failed ? t("chat.toolFailed") : status === "waiting" ? t("chat.toolApprovalPending") : t("chat.toolResultPending")} /> : <span className="px-1 py-1 text-xs text-foreground/70">{status === "success" || failed ? visibleResultText : activeLabel}</span>}
       </>}
-      running={status === "running" || status === "generating"}
+      running={running}
+      shimmer={shimmer}
       pending={status === "queued" || status === "generating"}
       waiting={status === "waiting"}
       cancelled={status === "cancelled"}
@@ -219,7 +253,7 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   );
 };
 
-export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activityRanges?: readonly AssistantPartRange[]; title?: string }> = ({ startIndex, endIndex, activityRanges, title }) => {
+export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activityRanges?: readonly AssistantPartRange[]; title?: string; awaitingNext?: boolean; awaitingLabel?: string }> = ({ startIndex, endIndex, activityRanges, title, awaitingNext = false, awaitingLabel }) => {
   const { locale, t } = useLocale();
   // Running and completed keep separate choices, but the lane must follow the
   // turn, not the momentary tool state. Switching lanes whenever one tool
@@ -233,10 +267,6 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
   const parts = useAuiState((state) => state.message.parts);
   const messageId = useAuiState((state) => state.message.id);
   const messageRunning = useAuiState((state) => state.message.status?.type === "running");
-  const toolParts = useMemo(
-    () => parts.slice(startIndex, endIndex).filter((part): part is ToolPartState => part.type === "tool-call" && (part.toolName !== "present" || Boolean(part.isError))),
-    [parts, startIndex, endIndex],
-  );
   const liveToolCalls = useConversationStore((state) => state.toolCalls);
   const conversationMessages = useConversationStore((state) => state.messages);
   const subagents = useConversationStore((state) => state.subagents);
@@ -249,16 +279,11 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
     () => new Map(liveToolCalls.map((call) => [call.toolCallId, call])),
     [liveToolCalls],
   );
-  const visibleToolParts = useMemo(() => toolParts.filter((part) => {
-    if (!isSubagentTool(part.toolName)) return true;
-    const call = liveCallsById.get(part.toolCallId);
-    const child = subagentForTool(part, call?.args, subagents, sessionId, parentRunId);
-    return shouldRenderSubagentTool(part, child, conversationMessages, toolParts);
-  }), [conversationMessages, liveCallsById, parentRunId, sessionId, subagents, toolParts]);
   // Show the row from block start, including while arguments are generated.
-  const executedToolParts = useMemo(() => visibleToolParts.filter((part) =>
-    part.toolName !== ACTIVITY_TITLE_TOOL || toolCallStatus(part, liveCallsById.get(part.toolCallId)) === "failed"
-  ), [liveCallsById, visibleToolParts]);
+  const executedToolParts = useMemo(
+    () => visibleTimelineToolParts(parts, startIndex, endIndex, liveCallsById, subagents, conversationMessages, sessionId, parentRunId),
+    [conversationMessages, endIndex, liveCallsById, parentRunId, parts, sessionId, startIndex, subagents],
+  );
   const steps = useMemo(
     () => executedToolParts.map((part) => toStep(part, locale, liveCallsById.get(part.toolCallId), mcpServers)),
     [executedToolParts, liveCallsById, locale, mcpServers],
@@ -275,7 +300,7 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
   const reasoningPreview = useReasoningPreview(thinking ? lastPart.text : "", thinking, reasoningIndex);
   const awaitingStageWork = Boolean(title) && messageRunning && endIndex === parts.length;
   const stageCompacting = Boolean(title) && activityRanges?.some((range) => range.type === "compaction" && range.marker.status === "running");
-  const working = toolWorking || thinking || awaitingStageWork || Boolean(stageCompacting);
+  const working = toolWorking || thinking || awaitingStageWork || awaitingNext || Boolean(stageCompacting);
   // Own the lane by turn state, not by the momentary tool state: a finished tool
   // followed by the next one must not reset what the user just expanded.
   const open = messageRunning ? runningOpen : completedOpen;
@@ -331,8 +356,12 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
 
   if (steps.length === 1 && !title) {
     const part = executedToolParts[0];
-    return <ToolCallEntry showIcon part={part} step={steps[0]} prepared={preparedIds.has(part.toolCallId)} messageRunning={messageRunning} />;
+    return <ToolCallEntry showIcon part={part} step={steps[0]} prepared={preparedIds.has(part.toolCallId)} messageRunning={messageRunning} shimmer={awaitingNext} awaitingLabel={awaitingNext ? awaitingLabel : undefined} />;
   }
+
+  const awaitingFallbackLabel = !activePart && !thinking && awaitingNext && awaitingLabel && !title && !summaryStep?.target && !summaryStep?.chip
+    ? awaitingLabel
+    : undefined;
 
   return (
     <ToolTimeline
@@ -349,8 +378,8 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
       renderStep={(_, index) => <ToolCallEntry part={executedToolParts[index]} step={steps[index]} prepared={preparedIds.has(executedToolParts[index]?.toolCallId ?? "")} messageRunning={messageRunning} />}
       children={details}
       className="q-tool-timeline max-w-2xl"
-      fullActiveLabel={fullActiveLabel || title || fullSummary}
-      activeLabel={activeLabel || title || restingLabel}
+      fullActiveLabel={fullActiveLabel || awaitingFallbackLabel || title || fullSummary}
+      activeLabel={activeLabel || awaitingFallbackLabel || title || restingLabel}
       reasoningPreview={thinking && reasoningPreview.text ? reasoningPreview : undefined}
       failureLabel={title && failedCount ? t(failedCount === 1 ? "chat.toolGroupFailedOne" : "chat.toolGroupFailedMany", { count: failedCount }) : undefined}
     />

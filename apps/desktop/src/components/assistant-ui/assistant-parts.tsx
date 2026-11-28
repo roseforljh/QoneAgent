@@ -2,7 +2,7 @@ import { useConversationStore, useConversationStoreApi } from "../../lib/convers
 import { Fragment, useMemo, type FC } from "react";
 import { MessagePrimitive, useAuiState, type PartState } from "@assistant-ui/react";
 import { MarkdownText } from "./markdown-text";
-import { GenerativeUIPresentation, SessionTimeline } from "./session-timeline";
+import { GenerativeUIPresentation, SessionTimeline, visibleTimelineToolParts } from "./session-timeline";
 import { assistantPartRanges, assistantRangeSections, executionDisplayBlocks, hasVisibleAnswer, type AssistantPartRange } from "./assistant-part-ranges";
 import { AssistantExecution } from "./assistant-execution";
 import { executionStatusAtStart } from "./execution-disclosure-state";
@@ -15,12 +15,15 @@ import { Reasoning } from "./reasoning";
 import { ContextCompactionMarker } from "./context-compaction-marker";
 import { compactionDisplayIndex, positionedAssistantRanges, type PositionedCompaction } from "./compaction-ranges";
 import { executionActivityItems } from "./execution-activity-items";
-import { toolTarget } from "./tool-action-summary";
 import { createPartToolsSelector, messageById, runById } from "../../lib/store-indexes";
 import { assistantWaitingPhase } from "./assistant-waiting-phase";
 import { AssistantWaiting } from "./assistant-waiting";
 import { useLocale } from "../../localization";
 import type { ExecutionPhase } from "../../store";
+import type { SubagentRunInfo } from "@qone/protocol";
+
+const EMPTY_SUBAGENTS: readonly SubagentRunInfo[] = [];
+const EMPTY_MESSAGES: readonly { runId?: string; parts?: readonly { type: string; toolCallId?: string; toolName?: string }[] }[] = [];
 
 function regenerateCurrentTurn(messageId: string, owner: ReturnType<typeof useConversationStoreApi>): void {
   const state = owner.getState();
@@ -88,11 +91,10 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
   }, [displayBlocks, parts, toolCallsById]);
   const requestStartedAt = useConversationStore((state) => state.modelRequest?.runId === runId ? state.modelRequest?.startedAt : undefined);
   const executionPhase = useConversationStore((state) => state.executionPhase?.runId === runId ? state.executionPhase?.phase : undefined);
-  // Show the work itself: the model's actual invocation, not its tool name.
-  const lastToolCall = toolCalls.filter((call) => call.runId === runId).at(-1);
-  const lastToolTarget = lastToolCall
-    ? toolTarget({ toolName: lastToolCall.toolName, args: lastToolCall.args, result: lastToolCall.result })
-    : "";
+  // 仅在流式运行期间订阅子代理与消息列表，避免已完成的历史消息产生多余重渲染。
+  const sessionId = useConversationStore((state) => messageRunning ? state.currentSessionId : undefined);
+  const subagents = useConversationStore((state) => messageRunning ? state.subagents : EMPTY_SUBAGENTS);
+  const conversationMessages = useConversationStore((state) => messageRunning ? state.messages : EMPTY_MESSAGES);
   const imageGeneration = useAuiState((state) => Boolean(state.message.metadata?.custom?.qoneImageGeneration));
   // Earlier commentary/reasoning must not hide the gap after a completed tool.
   let latestVisiblePart: PartState | undefined;
@@ -115,11 +117,36 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
     "model-generation": t("chat.executionModelGeneration"),
     "external-tool": t("chat.executionExternalTool"),
   } satisfies Record<ExecutionPhase, string>)[executionPhase] : undefined;
-  // The model's own invocation reads as live progress; a static phase noun does
-  // not. Commands and searches are what the turn is actually doing right now.
-  const waitingDetail = lastToolTarget || executionDetail;
+  // 若末尾已有可见工具行/工具组，直接把等待光波复用在上面那一行，不再在下方重复渲染等待行。
+  let awaitingActivityTarget: { blockIndex: number; itemIndex: number } | undefined;
+  if (waitingPhase && displayBlocks.length > 0) {
+    const lastBlockIndex = displayBlocks.length - 1;
+    const lastBlock = displayBlocks[lastBlockIndex];
+    if (lastBlock?.kind === "activity") {
+      const items = activityItems[lastBlockIndex] ?? [];
+      for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex--) {
+        const item = items[itemIndex]!;
+        if (item.kind === "part" && item.range.type === "reasoning") {
+          const part = parts[item.range.index];
+          if (part?.type === "reasoning" && !part.text.trim()) continue;
+          break;
+        }
+        if (item.kind === "tools") {
+          if (item.title || visibleTimelineToolParts(parts, item.startIndex, item.endIndex, toolCallsById, subagents, conversationMessages, sessionId, runId).length > 0) {
+            awaitingActivityTarget = { blockIndex: lastBlockIndex, itemIndex };
+          }
+        } else if (item.range.type === "tools") {
+          if (visibleTimelineToolParts(parts, item.range.startIndex, item.range.endIndex, toolCallsById, subagents, conversationMessages, sessionId, runId).length > 0) {
+            awaitingActivityTarget = { blockIndex: lastBlockIndex, itemIndex };
+          }
+        }
+        break;
+      }
+    }
+  }
+  const awaitingLabel = executionPhase === "provider-processing" ? executionDetail : undefined;
 
-  const renderRange = (range: AssistantPartRange) => {
+  const renderRange = (range: AssistantPartRange, awaitingNext = false) => {
     if (range.type === "reasoning") return <MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={{ Reasoning }} />;
     if (range.type === "text") return (
       <div className="q-assistant-text text-foreground" data-aui-quote-selectable="true" key={`text-${range.index}`}>
@@ -134,20 +161,23 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
     }
     if (range.type === "presentation") return <GenerativeUIPresentation key={`present-${range.index}`} index={range.index} />;
     if (range.type !== "tools") return null;
-    return <SessionTimeline key={`tools-${range.startIndex}`} startIndex={range.startIndex} endIndex={range.endIndex} />;
+    return <SessionTimeline key={`tools-${range.startIndex}`} startIndex={range.startIndex} endIndex={range.endIndex} awaitingNext={awaitingNext} awaitingLabel={awaitingNext ? awaitingLabel : undefined} />;
   };
 
   return <>
     {!hasImage && <PendingImageGeneration />}
-    {sections.leading.map(renderRange)}
+    {sections.leading.map((range) => renderRange(range))}
     {displayBlocks.map((block, index) => block.kind === "persistent"
-      ? <Fragment key={`persistent-${index}`}>{block.ranges.map(renderRange)}</Fragment>
+      ? <Fragment key={`persistent-${index}`}>{block.ranges.map((range) => renderRange(range))}</Fragment>
       : <AssistantExecution key={`activity-${index}`} ranges={block.ranges} statusRanges={sections.activity} finalAnswerStarted={finalAnswerStarted} disclosureStartIndex={disclosureStartIndex} showStatus={index === (statusAtStart ? 0 : lastActivityBlockIndex)} statusAtStart={statusAtStart}>
-          {activityItems[index]?.map((item) => item.kind === "part" ? renderRange(item.range)
-            : <SessionTimeline key={`activity-${item.startIndex}`} startIndex={item.startIndex} endIndex={item.endIndex} activityRanges={item.ranges} title={item.title} />)}
+          {activityItems[index]?.map((item, itemIndex) => {
+            const isAwaiting = awaitingActivityTarget?.blockIndex === index && awaitingActivityTarget.itemIndex === itemIndex;
+            return item.kind === "part" ? renderRange(item.range, isAwaiting)
+              : <SessionTimeline key={`activity-${item.startIndex}`} startIndex={item.startIndex} endIndex={item.endIndex} activityRanges={item.ranges} title={item.title} awaitingNext={isAwaiting} awaitingLabel={isAwaiting ? awaitingLabel : undefined} />;
+          })}
         </AssistantExecution>)}
-    {sections.answer.map(renderRange)}
-    {waitingPhase && <AssistantWaiting phase={waitingPhase} detail={waitingDetail} />}
+    {sections.answer.map((range) => renderRange(range))}
+    {waitingPhase && !awaitingActivityTarget && <AssistantWaiting phase={waitingPhase} detail={executionDetail} />}
     <SubagentMedia />
     <RunFileChangesAttachment messageId={messageId} runId={runId} />
   </>;

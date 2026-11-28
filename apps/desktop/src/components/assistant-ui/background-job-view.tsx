@@ -29,7 +29,7 @@ const StatusIcon: FC<{ job?: BackgroundShellJobInfo }> = ({ job }) =>
         : <TerminalIcon className="size-3.5 shrink-0 text-foreground/60" />;
 
 /** Use the same single-line dock link as a subagent invocation. */
-export function BackgroundJobRow({ jobId, command, showIcon = false }: { jobId: string; command?: string; showIcon?: boolean }) {
+export function BackgroundJobRow({ jobId, command, showIcon = false, shimmer = false }: { jobId: string; command?: string; showIcon?: boolean; shimmer?: boolean }) {
   const { t, locale } = useLocale();
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const job = useStore(useShallow((state) => {
@@ -47,7 +47,7 @@ export function BackgroundJobRow({ jobId, command, showIcon = false }: { jobId: 
     targetAction={sessionId ? { label: target || openLabel, ariaLabel: target ? `${openLabel}: ${target}` : openLabel,
       onClick: () => openBackgroundJob(jobId, sessionId) } : undefined}
     result={null} canExpand={false} open={false} onOpenChange={() => {}}
-    running={running} failed={job?.status === "ended" || (job?.status === "exited" && job.exitCode !== 0)} cancelled={job?.status === "stopped"}
+    running={running} shimmer={shimmer} failed={job?.status === "ended" || (job?.status === "exited" && job.exitCode !== 0)} cancelled={job?.status === "stopped"}
     className="min-w-0 max-w-none flex-1" />;
 }
 

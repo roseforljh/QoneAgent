@@ -30,7 +30,8 @@ test("the header button shows a badge dot on new tasks, opens the floating card 
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   const { createRoot } = await import("react-dom/client");
   const { useStore } = await import("../src/store");
-  const { BackgroundTasks } = await import("../src/components/assistant-ui/background-tasks");
+  const { BackgroundTasks, BackgroundTasksPanel } = await import("../src/components/assistant-ui/background-tasks");
+  const { ThreadHeader } = await import("../src/components/assistant-ui/thread-header");
   const { OPEN_BACKGROUND_JOB_EVENT } = await import("../src/lib/background-job-links");
   const { useBrowserTasks } = await import("../src/lib/browser-tasks");
   const { onOpenBrowserInDock } = await import("../src/lib/browser-dock");
@@ -43,27 +44,49 @@ test("the header button shows a badge dot on new tasks, opens the floating card 
   const toggleBtn = () => host.querySelector<HTMLButtonElement>('[data-slot="background-tasks-toggle"]');
   const indicator = () => host.querySelector<HTMLElement>('[data-slot="background-tasks-indicator"]');
   const panel = () => host.querySelector("aside");
+  const dockPanel = () => host.querySelector<HTMLElement>('[data-slot="background-tasks-dock"]');
   const rows = () => [...host.querySelectorAll<HTMLButtonElement>("aside li button")];
+  const dockRows = () => [...host.querySelectorAll<HTMLButtonElement>('[data-slot="background-tasks-dock"] li button')];
   const root = createRoot(host);
   const opened: unknown[] = [];
   const openedBrowsers: unknown[] = [];
+  const toggledDockViews: unknown[] = [];
+  let closedDockCount = 0;
   const open = (event: Event) => opened.push([event.type, (event as CustomEvent).detail]);
   const offBrowser = onOpenBrowserInDock((req) => openedBrowsers.push(req));
   let dockOpen = false;
-  const render = () => root.render(<BackgroundTasks dockOpen={dockOpen} renderHeader={(toggle) => <header>{toggle}</header>}>
+  let dockView: string | undefined;
+  const render = () => root.render(<BackgroundTasks
+    dockOpen={dockOpen}
+    dockView={dockView}
+    renderHeader={(toggle) => <ThreadHeader dockView={dockView} taskToggle={toggle} />}
+  >
     <div className="q-chat-content"><input id="composer" /></div>
+    {dockOpen && dockView === "tasks" ? <BackgroundTasksPanel /> : null}
   </BackgroundTasks>);
-  const setDockOpen = (value: boolean) => { dockOpen = value; render(); };
-  const closeDock = () => setDockOpen(false);
+  const setDockState = (nextOpen: boolean, nextView?: string) => { dockOpen = nextOpen; dockView = nextOpen ? nextView : undefined; render(); };
+  const closeDock = () => { closedDockCount += 1; setDockState(false); };
+  const onToggleDockView = (event: Event) => {
+    const view = (event as CustomEvent<string>).detail;
+    toggledDockViews.push(view);
+    setDockState(true, view);
+  };
   window.addEventListener(OPEN_BACKGROUND_JOB_EVENT, open);
   window.addEventListener(OPEN_SUBAGENT_EVENT, open);
   window.addEventListener(CLOSE_DOCK_PANEL_EVENT, closeDock);
+  window.addEventListener("qone-toggle-dock-view", onToggleDockView);
   try {
     // 1. 历史已完成任务：只显示按钮，不自动弹出卡片，无未读/活跃小点。
     useStore.setState({ currentSessionId: "main", subagents: [], backgroundJobs: [oldJob, foreignJob] });
     await act(async () => render());
     const composer = host.querySelector<HTMLInputElement>("#composer")!;
     expect(toggleBtn()).not.toBeNull();
+    // 后台任务按钮应位于右侧栏展开/收起按钮左侧。
+    const headerActions = [...host.querySelectorAll<HTMLButtonElement>(".q-thread-header-actions > button")];
+    const toggleIndex = headerActions.findIndex((button) => button.getAttribute("data-slot") === "background-tasks-toggle");
+    const dockToggleIndex = headerActions.findIndex((button) => button.getAttribute("aria-label") === t("dock.togglePanel"));
+    expect(toggleIndex).toBeGreaterThanOrEqual(0);
+    expect(dockToggleIndex).toBe(toggleIndex + 1);
     expect(indicator()).toBeNull();
     expect(toggleBtn()?.getAttribute("aria-expanded")).toBe("false");
     expect(panel()?.hasAttribute("inert")).toBe(true);
@@ -117,13 +140,21 @@ test("the header button shows a badge dot on new tasks, opens the floating card 
     expect(panel()?.hasAttribute("inert")).toBe(true);
     expect(document.activeElement).toBe(toggleBtn());
 
-    // 8. 右侧栏打开时卡片互斥关闭；点按钮时先关右侧栏再弹出卡片。
+    // 8. 右侧栏打开时卡片互斥关闭；点按钮不关闭右侧栏，而是在右侧栏打开「后台任务」标签并展示同一任务卡片。
     await act(async () => toggleBtn()!.click());
-    await act(async () => setDockOpen(true));
+    await act(async () => setDockState(true, "browser"));
     expect(panel()).toBeNull();
     await act(async () => toggleBtn()!.click());
-    expect(dockOpen).toBe(false);
-    expect(toggleBtn()?.getAttribute("aria-expanded")).toBe("true");
+    expect(closedDockCount).toBe(0);
+    expect(dockOpen).toBe(true);
+    expect(toggledDockViews.at(-1)).toBe("tasks");
+    expect(toggleBtn()?.getAttribute("aria-pressed")).toBe("true");
+    expect(indicator()).toBeNull();
+    expect(dockPanel()).not.toBeNull();
+    expect(dockRows().map((row) => row.title)).toEqual([command.command, subagent.title, oldJob.command]);
+    await act(async () => dockRows()[0]!.click());
+    expect(opened.at(-1)).toEqual([OPEN_BACKGROUND_JOB_EVENT, { jobId: command.id, sessionId: "main" }]);
+    await act(async () => setDockState(false));
 
     // 9. 新产生浏览器任务时仅点亮按钮小点，点开卡片展示「浏览器」标签，单击立即关闭并打开右侧栏浏览器。
     await act(async () => {
@@ -208,6 +239,7 @@ test("the header button shows a badge dot on new tasks, opens the floating card 
     window.removeEventListener(OPEN_BACKGROUND_JOB_EVENT, open);
     window.removeEventListener(OPEN_SUBAGENT_EVENT, open);
     window.removeEventListener(CLOSE_DOCK_PANEL_EVENT, closeDock);
+    window.removeEventListener("qone-toggle-dock-view", onToggleDockView);
     await act(async () => root.unmount());
     useStore.setState(state);
     dom.window.close();
