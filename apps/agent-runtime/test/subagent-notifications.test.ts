@@ -127,3 +127,17 @@ test("interrupted notifications preserve the restart reason", () => {
   expect(buildSubagentNotificationPrompt([notification])).toContain("已中断");
   expect(buildSubagentNotificationPrompt([notification])).toContain("运行时重启");
 });
+
+test("unconfirmed live subagent delivery returns to pending when the run ends early", () => {
+  const f = fixture(true);
+  f.coordinator.enqueue({ sessionId: "session", subagentRunId: "child", version: 1, kind: "completed", title: "检查配置", content: "已完成" });
+  expect(f.notices.get("child:1")?.status).toBe("delivered");
+  f.coordinator.releaseUnconfirmedLive("session");
+  expect(f.notices.get("child:1")?.status).toBe("pending");
+
+  f.coordinator.flush("session");
+  expect(f.notices.get("child:1")?.status).toBe("delivered");
+  f.coordinator.confirmLiveDelivery("session", f.sent.at(-1)!);
+  f.coordinator.releaseUnconfirmedLive("session");
+  expect(f.notices.get("child:1")?.status).toBe("delivered");
+});

@@ -49,6 +49,7 @@ const LEGACY_DEFAULT_HASHES: Record<string, readonly string[]> = {
   "06-verification.md": ["3fb488926e2e46611e9e6e6ad142e3dfaeffeecbfbdd265b304422389d662628"],
   "07-safety.md": ["2cd4b6819726c74c8bd8a5d8ed46ef6c6588793c4dd5242165843e6080352d0e"],
   "08-communication.md": ["ae07243a5c7e9665511560b9cf0af906cb8a54c6a04cde35d8e6b5aaaf485aa2"],
+  "10-command-execution.md": ["514e3f7283d3c1967d43869f77fef42c48baaaa998921f8a7178debd5f6ad92b"],
 };
 
 /** Bundled Markdown seeds missing modules. Existing files stay user-editable. */

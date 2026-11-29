@@ -17,13 +17,13 @@ function Fixture({ content, running = false }: { content: ThreadMessageLike["con
 const read = (id: string) => ({ type: "tool-call" as const, toolName: "read", toolCallId: id, args: { path: `src/${id}.ts` }, result: "done" });
 const stage = (id: string, title: string) => ({ type: "tool-call" as const, toolName: ACTIVITY_TITLE_TOOL, toolCallId: id, args: { title }, result: { title } });
 
-test("authored stages start collapsed and show their purpose", () => {
+test("authored stages start collapsed and keep the latest operation while running before settling on purpose", () => {
   const content: ThreadMessageLike["content"] = [stage("inspect", "排查生命周期为何被覆盖"), read("source"),
     { type: "tool-call", toolName: "powershell", toolCallId: "verify", args: { command: "bun test" }, result: "passed" }];
   const active = renderToStaticMarkup(<Fixture running content={content} />);
-  expect(active).toContain('title="排查生命周期为何被覆盖"');
+  expect(active).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+  expect(active).not.toContain('title="排查生命周期为何被覆盖"');
   expect(active).not.toContain("src/source.ts");
-  expect(active).not.toContain("bun test");
   expect(active).not.toContain(ACTIVITY_TITLE_TOOL);
   expect(active).toContain('aria-expanded="false"');
   const completed = renderToStaticMarkup(<Fixture content={content} />);
@@ -31,7 +31,7 @@ test("authored stages start collapsed and show their purpose", () => {
   expect(completed).not.toContain("已读取文件，运行了一个命令");
 });
 
-test("a running authored stage shows the latest operation and settles on its purpose", () => {
+test("a running authored stage shows the latest operation during and right after commands, then settles on its purpose", () => {
   const content: ThreadMessageLike["content"] = [
     stage("inspect", "排查命令执行安全"),
     read("source"),
@@ -45,7 +45,20 @@ test("a running authored stage shows the latest operation and settles on its pur
     expect(running).toMatch(/<button[^>]+title="[^"]*bun test/);
 
     serverState.toolCalls = [{ toolCallId: "verify", toolName: "powershell", runId: "run", status: "success", args: { command: "bun test" } }];
-    const completed = renderToStaticMarkup(<Fixture content={content} />);
+    const finishedContent: ThreadMessageLike["content"] = [...content.slice(0, 2), { ...content[2]!, result: "passed" }];
+    const betweenTools = renderToStaticMarkup(<Fixture running content={finishedContent} />);
+    expect(betweenTools).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+    expect(betweenTools).not.toContain('title="排查命令执行安全"');
+
+    const withBlankTrailingText = renderToStaticMarkup(<Fixture running content={[...finishedContent, { type: "text", text: " \n " }]} />);
+    expect(withBlankTrailingText).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+    expect(withBlankTrailingText).not.toContain('title="排查命令执行安全"');
+
+    const warmingReasoning = renderToStaticMarkup(<Fixture running content={[...finishedContent, { type: "reasoning", text: "我", status: { type: "running" } }]} />);
+    expect(warmingReasoning).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+    expect(warmingReasoning).not.toContain('title="排查命令执行安全"');
+
+    const completed = renderToStaticMarkup(<Fixture content={finishedContent} />);
     expect(completed).toContain('title="排查命令执行安全"');
   } finally {
     serverState.toolCalls = previous;

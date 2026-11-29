@@ -298,7 +298,8 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
   const lastPart = reasoningIndex === undefined ? undefined : parts[reasoningIndex];
   const thinking = !toolWorking && messageRunning && lastPart?.type === "reasoning" && Boolean(lastPart.text.trim()) && lastPart.status.type === "running";
   const reasoningPreview = useReasoningPreview(thinking ? lastPart.text : "", thinking, reasoningIndex);
-  const awaitingStageWork = Boolean(title) && messageRunning && endIndex === parts.length;
+  const hasVisiblePartAfterEnd = parts.slice(endIndex).some((part) => (part.type !== "text" && part.type !== "reasoning") || Boolean(part.text.trim()));
+  const awaitingStageWork = Boolean(title) && messageRunning && !hasVisiblePartAfterEnd;
   const stageCompacting = Boolean(title) && activityRanges?.some((range) => range.type === "compaction" && range.marker.status === "running");
   const working = toolWorking || thinking || awaitingStageWork || awaitingNext || Boolean(stageCompacting);
   // Own the lane by turn state, not by the momentary tool state: a finished tool
@@ -323,6 +324,7 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
   }, [activeCall?.startedAt, activeCall?.status, activeCall?.toolCallId]);
 
   const restingLabel = toolGroupSummary(steps, locale);
+  const fullSummary = toolGroupSummary(steps, locale, { fullTargets: true });
   const failedCount = steps.filter((step) => step.failed).length;
   const activity = activePart ? toolActivity(activePart, activeCall, preparedIds.has(activePart.toolCallId), messageRunning) : undefined;
   const describeActive = (part: ToolPartState, step: SessionTimelineStep) => activity === "generating"
@@ -330,12 +332,12 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
     : activity === "queued" ? [t("chat.toolQueued"), step.target].filter(Boolean).join(" · ")
       : activity === "waiting" ? [t("chat.toolApprovalPending"), step.target].filter(Boolean).join(" · ")
         : toolActionSummary(part, step, activeCall, true, now, locale);
+  // 进行中若已有已完成操作，在工具间隙与思考预热期保留最新操作，避免命令一结束就跳回初始阶段标题。
   const activeLabel = activePart && activeStep ? describeActive(activePart, activeStep)
-    : thinking ? title ?? t("chat.reasoningActive") : "";
-  const fullSummary = toolGroupSummary(steps, locale, { fullTargets: true });
+    : thinking ? (restingLabel || title || t("chat.reasoningActive")) : "";
   const fullActiveLabel = activePart && activeStep
     ? describeActive(activePart, { ...activeStep, target: activeStep.fullTarget ?? activeStep.target })
-    : activeLabel;
+    : thinking ? (fullSummary || title || t("chat.reasoningActive")) : "";
 
   const stepsById = useMemo(() => new Map(steps.map((step, index) => [step.id, index])), [steps]);
   const details = activityRanges?.flatMap((range) => {
@@ -359,9 +361,13 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
     return <ToolCallEntry showIcon part={part} step={steps[0]} prepared={preparedIds.has(part.toolCallId)} messageRunning={messageRunning} shimmer={awaitingNext} awaitingLabel={awaitingNext ? awaitingLabel : undefined} />;
   }
 
+  const showingReasoningPreview = thinking && Boolean(reasoningPreview.text);
   const awaitingFallbackLabel = !activePart && !thinking && awaitingNext && awaitingLabel && !title && !summaryStep?.target && !summaryStep?.chip
     ? awaitingLabel
     : undefined;
+  const liveActiveLabel = activeLabel || awaitingFallbackLabel || restingLabel || title || "";
+  const liveFullActiveLabel = fullActiveLabel || awaitingFallbackLabel || fullSummary || title || "";
+  const showSummaryIcon = working ? Boolean(restingLabel) : !title;
 
   return (
     <ToolTimeline
@@ -372,15 +378,15 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
       onOpenChange={setOpen}
       restingLabel={title ?? restingLabel}
       fullSummary={title ?? fullSummary}
-      headerIcon={thinking ? undefined : (toolWorking ? activeStep : undefined)?.icon ?? (title ? undefined : summaryStep?.icon)}
+      headerIcon={showingReasoningPreview ? undefined : (toolWorking ? activeStep : undefined)?.icon ?? (showSummaryIcon ? summaryStep?.icon : undefined)}
       canExpand={steps.length > 0 || Boolean(details?.length)}
       stats={[]}
       renderStep={(_, index) => <ToolCallEntry part={executedToolParts[index]} step={steps[index]} prepared={preparedIds.has(executedToolParts[index]?.toolCallId ?? "")} messageRunning={messageRunning} />}
       children={details}
       className="q-tool-timeline max-w-2xl"
-      fullActiveLabel={fullActiveLabel || awaitingFallbackLabel || title || fullSummary}
-      activeLabel={activeLabel || awaitingFallbackLabel || title || restingLabel}
-      reasoningPreview={thinking && reasoningPreview.text ? reasoningPreview : undefined}
+      fullActiveLabel={liveFullActiveLabel}
+      activeLabel={liveActiveLabel}
+      reasoningPreview={showingReasoningPreview ? reasoningPreview : undefined}
       failureLabel={title && failedCount ? t(failedCount === 1 ? "chat.toolGroupFailedOne" : "chat.toolGroupFailedMany", { count: failedCount }) : undefined}
     />
   );

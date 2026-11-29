@@ -91,9 +91,14 @@ test("empty text and reasoning blocks cannot suppress waiting feedback", () => {
     .toContain('data-slot="assistant-waiting"');
 });
 
-test("the screenshot stage replaces the fallback immediately and keeps one shimmer after its tool completes", () => {
+test("the screenshot stage replaces the fallback immediately and keeps one shimmer on the latest operation after its tool completes", () => {
+  const pendingStage = render([stage]);
+  expect(pendingStage).toContain('title="对照诊断日志与源码定位清理超时原因"');
+  expect(pendingStage).not.toContain('data-slot="assistant-waiting"');
+  expect(pendingStage.match(/class="q-shine-text /g)).toHaveLength(1);
+
   const html = render([stage, { ...read, result: "done" }]);
-  expect(html).toContain('title="对照诊断日志与源码定位清理超时原因"');
+  expect(html).toMatch(/<button[^>]+title="(?:读取了 file\.ts|Read file\.ts)"/);
   expect(html).not.toContain('data-slot="assistant-waiting"');
   expect(html.match(/class="q-shine-text /g)).toHaveLength(1);
 });

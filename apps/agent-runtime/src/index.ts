@@ -302,6 +302,7 @@ eventBus.subscribe((busEvent) => {
     subagentConfig: () => subagentConfig,
     subagentController: () => subagentController,
     subagentNotificationCoordinator: () => subagentNotificationCoordinator,
+    confirmBackgroundShellDelivery: (sessionId, text) => backgroundShell.confirmDeliveredFromText(sessionId, text),
     subagentPublisher,
   }, busEvent, agentEvent, childExecution);
   runCheckpoints.observe(agentEvent);
@@ -573,14 +574,18 @@ const backgroundShell = new BackgroundShellJobs({
     return Boolean(runId && adapter.queueSubagentUpdateNow(sessionId, prompt, runId));
   },
   publish: (job) => send({ type: "background-shell.job", job }),
-  wake: (sessionId, notice, options) => {
+  wake: async (sessionId, notice, options) => {
     if (!sessionRepo.get(sessionId)) return true;
     if (sessionHasActiveRun(runtimeCommandServices(), sessionId)) return false;
-    void handle({
+    const error = await runInternal({
       type: "agent.run", requestId: crypto.randomUUID(), sessionId, message: notice.prompt, continuation: true, ...options,
       notice: { content: notice.content, communication: backgroundCommunication(sessionId, notice) },
-    }).catch((error) => log.error("background command turn failed", { sessionId, err: String(error) }));
-    return true;
+    });
+    if (!error) return true;
+    // 会话已删除时不再重试；其余繁忙或瞬时冲突返回 false 交由后台调度器重试。
+    if (!sessionRepo.get(sessionId)) return true;
+    log.warn("background command wake deferred", { sessionId, jobId: notice.jobId, error });
+    return false;
   },
 });
 adapter.setBackgroundShell(backgroundShell);

@@ -5,7 +5,8 @@ import { isAssistantMessageActivity } from "./session-activity.js";
 import { updateLiveAssistant, type LiveAssistantState } from "./live-assistant.js";
 import type { CompactionPositions } from "./compaction-position.js";
 import { finalSubagentSummary } from "./subagent-result.js";
-import { isSubagentUpdatePrompt, SUBAGENT_AGENT_MESSAGE_MARKER } from "./subagent-notifications.js";
+import { isSubagentUpdatePrompt, SUBAGENT_AGENT_MESSAGE_MARKER, SUBAGENT_NOTIFICATION_MARKER } from "./subagent-notifications.js";
+import { BACKGROUND_SHELL_MARKER } from "./background-shell.js";
 import { extractTextContent } from "./pi-message-utils.js";
 import type { SubagentNotificationCoordinator } from "./subagent-notifications.js";
 import type { registerSubagentDispatcher } from "./subagent-runner.js";
@@ -76,6 +77,7 @@ export interface RuntimeEventContext {
   subagentConfig(): SubagentConfigInfo;
   subagentController(): ReturnType<typeof registerSubagentDispatcher> | undefined;
   subagentNotificationCoordinator(): SubagentNotificationCoordinator | undefined;
+  confirmBackgroundShellDelivery?: (sessionId: string, text: string) => void;
   subagentPublisher: SubagentPublisher;
 }
 
@@ -322,23 +324,31 @@ export function handleRuntimeEvent(
     && (!ctx.subagentRunRepo.get(agentEvent.runId) || ctx.subagentRunRepo.getByExecutionSession(agentEvent.sessionId))) {
     ctx.subagentNotificationCoordinator()?.scheduleLedger(agentEvent.sessionId);
   }
-  if (agentEvent.type === "message.completed" && (agentEvent.payload as { message?: { role?: string } }).message?.role === "user" && agentEvent.sessionId && agentEvent.runId && !ctx.subagentRunRepo.get(agentEvent.runId)) {
+  if (agentEvent.type === "message.completed" && (agentEvent.payload as { message?: { role?: string } }).message?.role === "user" && agentEvent.sessionId && agentEvent.runId) {
     const rawUser = (agentEvent.payload as { message?: unknown }).message;
     const agentMessage = extractTextContent(rawUser);
-    if (agentMessage.startsWith(SUBAGENT_AGENT_MESSAGE_MARKER)) {
-      // The visible bubble was recorded on send. applyRunParts keeps this
-      // delivered input in the ordered raw transcript, without a second copy.
-    } else if (ctx.initialUserMessageSeen.has(agentEvent.runId)) {
-      if (!isSubagentUpdatePrompt(agentEvent.payload)) ctx.deliverSteer(agentEvent.sessionId, agentEvent.runId, rawUser);
-    } else {
-      ctx.initialUserMessageSeen.add(agentEvent.runId);
-      // The initial user row was written before the run started; attach the
-      // native Pi message so a restart rebuilds the exact provider turn.
-      // A child's message to this run shares the run id but is not the prompt.
-      const row = rawUser && typeof rawUser === "object"
-        ? ctx.messageRepo.listMetaBySession(agentEvent.sessionId).filter((message) => message.role === "user" && message.runId === agentEvent.runId && !message.communication).at(-1)
-        : undefined;
-      if (row) ctx.messageRepo.setRawMessage(row.id, rawUser);
+    if (agentMessage.includes(SUBAGENT_NOTIFICATION_MARKER)) {
+      ctx.subagentNotificationCoordinator()?.confirmLiveDelivery(agentEvent.sessionId, agentMessage);
+    }
+    if (!ctx.subagentRunRepo.get(agentEvent.runId)) {
+      if (agentMessage.includes(BACKGROUND_SHELL_MARKER)) {
+        ctx.confirmBackgroundShellDelivery?.(agentEvent.sessionId, agentMessage);
+      }
+      if (agentMessage.startsWith(SUBAGENT_AGENT_MESSAGE_MARKER)) {
+        // The visible bubble was recorded on send. applyRunParts keeps this
+        // delivered input in the ordered raw transcript, without a second copy.
+      } else if (ctx.initialUserMessageSeen.has(agentEvent.runId)) {
+        if (!isSubagentUpdatePrompt(agentEvent.payload)) ctx.deliverSteer(agentEvent.sessionId, agentEvent.runId, rawUser);
+      } else {
+        ctx.initialUserMessageSeen.add(agentEvent.runId);
+        // The initial user row was written before the run started; attach the
+        // native Pi message so a restart rebuilds the exact provider turn.
+        // A child's message to this run shares the run id but is not the prompt.
+        const row = rawUser && typeof rawUser === "object"
+          ? ctx.messageRepo.listMetaBySession(agentEvent.sessionId).filter((message) => message.role === "user" && message.runId === agentEvent.runId && !message.communication).at(-1)
+          : undefined;
+        if (row) ctx.messageRepo.setRawMessage(row.id, rawUser);
+      }
     }
   }
   if ((agentEvent.type === "compaction_start" || agentEvent.type === "compaction_end") && agentEvent.sessionId && agentEvent.runId && !ctx.subagentRunRepo.get(agentEvent.runId)) {

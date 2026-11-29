@@ -678,10 +678,15 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       services.assistantPartsByRun.set(run.id, []);
       services.liveAssistantByRun.set(run.id, { content: "", parts: [], sequence: 0 });
       const turn = services.turnRepo.create(run.id);
+      const mcpCommand = cmd.mcpServerId ? parseMcpCommand(cmd.message) : undefined;
+      const routedMessage = mcpCommand && mcpCommand.serverId === cmd.mcpServerId ? mcpCommand.text : cmd.message;
+      const notificationDelivery = services.subagentNotificationCoordinator?.pendingPrompt(cmd.sessionId) ?? { ids: [] as string[], prompt: undefined };
+      const backgroundDelivery = services.backgroundShell?.pendingPrompt?.(cmd.sessionId) ?? { jobIds: [] as string[], prompt: undefined };
+      const modelMessage = [notificationDelivery.prompt, backgroundDelivery.prompt, routedMessage].filter(Boolean).join("\n\n");
       if (cmd.notice) {
         // The person sees the card; the native message replays the model input after a restart.
         services.messageRepo.add(cmd.sessionId, "user", cmd.notice.content, run.id, undefined, undefined, undefined, undefined, undefined, undefined,
-          { role: "user", content: [{ type: "text", text: cmd.message }], timestamp: Date.now() }, cmd.notice.communication);
+          { role: "user", content: [{ type: "text", text: modelMessage }], timestamp: Date.now() }, cmd.notice.communication);
         services.sendMessages(cmd.sessionId);
       } else if (!cmd.goalContinuation) {
         const userMessage = services.messageRepo.add(cmd.sessionId, "user", cmd.message, run.id, undefined, cmd.messageId, cmd.attachments, undefined, goal?.id, cmd.quote);
@@ -693,14 +698,11 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       }
       services.emit("agent.started", { runId: run.id }, cmd.sessionId, run.id);
 
-      const mcpCommand = cmd.mcpServerId ? parseMcpCommand(cmd.message) : undefined;
-      const routedMessage = mcpCommand && mcpCommand.serverId === cmd.mcpServerId ? mcpCommand.text : cmd.message;
-      const notificationDelivery = services.subagentNotificationCoordinator?.pendingPrompt(cmd.sessionId) ?? { ids: [] as string[], prompt: undefined };
-      const modelMessage = [notificationDelivery.prompt, routedMessage].filter(Boolean).join("\n\n");
       Promise.resolve()
         .then(() => {
           if (services.runRepo.get(run.id)?.status === "cancelled") return;
           services.subagentNotificationCoordinator?.markDelivered(notificationDelivery.ids);
+          services.backgroundShell?.markDelivered?.(backgroundDelivery.jobIds);
           if (notificationDelivery.ids.length) services.sendSubagentNotifications(cmd.sessionId);
           return services.adapter.run(cmd.sessionId, modelMessage, { model: cmd.model, cwd: workspaceCwd, runId: run.id, eventSessionId: cmd.sessionId, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds, attachments: cmd.attachments, mcpServerId: cmd.mcpServerId, goalId: goal?.id, goalEpoch: goal?.epoch,
             memoryUserMessage: cmd.notice || cmd.goalContinuation ? undefined : cmd.message }, (type, payload) =>
@@ -748,6 +750,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
             const current = services.goalRepo.getBySession(cmd.sessionId);
             if (current?.status === "active" && !current.waitingReason) services.scheduleGoalContinuation(cmd.sessionId, current.id, current.epoch);
           }
+          services.subagentNotificationCoordinator?.releaseUnconfirmedLive?.(cmd.sessionId);
+          services.backgroundShell?.onRunEnded?.(cmd.sessionId, cancelled ? "cancelled" : "completed");
         })
         .catch(async (err) => {
           if (services.runRepo.get(run.id)?.status === "cancelled") return;
@@ -755,6 +759,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
             services.subagentNotificationCoordinator?.markPending(notificationDelivery.ids);
             services.sendSubagentNotifications(cmd.sessionId);
           }
+          if (backgroundDelivery.jobIds.length) services.backgroundShell?.markPending?.(backgroundDelivery.jobIds);
           const cancelled = services.cancelledRuns.delete(run.id);
           if (cancelled) {
             await services.subagentController.stopChildren(cmd.sessionId, run.id);
@@ -788,6 +793,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
               services.publishGoal(updated);
             }
           }
+          services.subagentNotificationCoordinator?.releaseUnconfirmedLive?.(cmd.sessionId);
+          services.backgroundShell?.onRunEnded?.(cmd.sessionId, cancelled ? "cancelled" : "failed");
         }).catch((error) => {
           services.log.error("run finalization failed", { sessionId: cmd.sessionId, runId: run.id, err: String(error) });
           services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
@@ -878,6 +885,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.cancelledRuns.delete(cmd.runId);
         services.runRepo.finish(cmd.runId, "cancelled");
         services.emit("agent.cancelled", message ? { message: { ...message, parts } } : {}, stoppedRun.sessionId, cmd.runId);
+        services.subagentNotificationCoordinator?.releaseUnconfirmedLive?.(stoppedRun.sessionId);
+        services.backgroundShell?.onRunEnded?.(stoppedRun.sessionId, "cancelled");
       }
       services.send({ type: "pong", requestId: cmd.requestId });
       return true;

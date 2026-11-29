@@ -22,7 +22,7 @@ export interface BackgroundShellHost {
   /** Queue the prompt into the session's running turn; true when accepted. */
   queueLive(sessionId: string, prompt: string): boolean;
   /** Start a turn for an idle session; false while the session is busy. */
-  wake(sessionId: string, notice: BackgroundNotice, options: BackgroundRunOptions): boolean;
+  wake(sessionId: string, notice: BackgroundNotice, options: BackgroundRunOptions): boolean | Promise<boolean>;
   /** Start and terminal state, before the UI and model see them. Not output ticks. */
   lifecycle?(job: BackgroundShellJobInfo, toolName: string): void;
   /** The command's state changed. */
@@ -43,6 +43,8 @@ interface Job {
   output: string;
   result?: { text: string; exitCode?: number; seconds: number };
   stopped?: boolean;
+  /** 后台结果通知的投递状态，仅在确认进入模型上下文或由模型主动读取后才视为已送达。 */
+  delivery?: "pending" | "queued_live" | "waking" | "delivered";
   finished?: Promise<void>;
   retry?: ReturnType<typeof setTimeout>;
   publishTimer?: ReturnType<typeof setTimeout>;
@@ -76,8 +78,11 @@ export class BackgroundShellJobs {
   async stop(jobId: string, sessionId?: string): Promise<Job> {
     const job = this.jobs.get(jobId);
     if (!job || (sessionId && job.sessionId !== sessionId)) throw new Error(`Unknown background command ${jobId}`);
+    clearTimeout(job.retry);
+    job.retry = undefined;
     if (!job.result) {
       job.stopped = true;
+      job.delivery = undefined;
       job.controller.abort();
       await job.finished;
     }
@@ -92,16 +97,16 @@ export class BackgroundShellJobs {
       ...tool,
       parameters: Type.Object({
         ...parameters.properties,
-        background: Type.Optional(Type.Boolean({ description: "Run without waiting. Returns a jobId at once; the result is delivered to you automatically when the command ends." })),
+        background: Type.Optional(Type.Boolean({ description: "Run without waiting. Returns a jobId at once. Do not sleep or poll for it; continue independent work or end your turn and the result will wake this conversation automatically when it finishes." })),
       }) as never,
       promptGuidelines: [...guidelines,
-        "For a command that may run longer than about a minute (builds, installs, long tests, downloads, servers), set background: true and continue with other work or end your turn. Its result is delivered to you automatically when it ends, even after your turn ended; do not poll or sleep waiting for it. Use shell_job to check progress or stop it.",
+        "For a command that may run longer than about a minute (builds, installs, long tests, downloads, servers), set background: true. Never run Start-Sleep, sleep, timeout, or polling loops waiting for a background command; doing so blocks automatic delivery. Continue unrelated work, or end your turn immediately so the finished result can wake this conversation automatically.",
       ],
       execute: async (toolCallId, params, signal, onUpdate, ctx) => {
         const { background, ...input } = params as ShellInput & { background?: boolean };
         if (!background) return tool.execute(toolCallId, input as never, signal, onUpdate, ctx);
         const job = this.start(tool, sessionId, toolCallId, input, ctx);
-        const text = `Started in background as jobId=${job.id}. Its result will be delivered to you automatically when it ends. Use shell_job to check output or stop it.`;
+        const text = `Started in background as jobId=${job.id}. Do NOT sleep, wait, or poll for it (sleeping blocks automatic delivery). Continue independent work, or end your turn now — when this command finishes, its result will be delivered automatically and wake this conversation. Use shell_job only to inspect progress or stop it.`;
         return { content: [{ type: "text", text }], details: { jobId: job.id }, structuredContent: { output: text, truncated: false, exit_code: 0, wall_time_seconds: 0 } } as never;
       },
     } as ToolDefinition;
@@ -126,9 +131,64 @@ export class BackgroundShellJobs {
         }
         const job = action === "stop" ? await this.stop(jobId, sessionId) : this.jobs.get(jobId);
         if (!job || job.sessionId !== sessionId) throw new Error(`Unknown background command ${jobId}`);
-        return text(`${this.status(job)}\n\n${job.result?.text ?? (job.output || "(no output yet)")}`);
+        if (job.result && !job.stopped) this.acknowledge(job);
+        const hint = !job.result
+          ? " (still running — do not sleep or poll; end your turn if you have no other work and its result will wake this conversation automatically)"
+          : "";
+        return text(`${this.status(job)}${hint}\n\n${job.result?.text ?? (job.output || "(no output yet)")}`);
       },
     } as ToolDefinition;
+  }
+
+  /** 确认文本中携带的后台命令通知已真正进入模型上下文，避免重复投递。 */
+  confirmDeliveredFromText(sessionId: string, text: string): void {
+    if (!text.includes(BACKGROUND_SHELL_MARKER)) return;
+    for (const match of text.matchAll(/Background command jobId=([a-zA-Z0-9_-]+)/g)) {
+      const job = this.jobs.get(match[1]!);
+      if (job && job.sessionId === sessionId && job.result && !job.stopped) this.acknowledge(job);
+    }
+  }
+
+  /** 汇总该会话所有尚未送达模型的已完成后台命令，供下一回合直接注入上下文。 */
+  pendingPrompt(sessionId: string): { jobIds: string[]; prompt?: string } {
+    const pending = [...this.jobs.values()].filter((job) => job.sessionId === sessionId && job.result && !job.stopped && job.delivery === "pending");
+    if (!pending.length) return { jobIds: [] };
+    return {
+      jobIds: pending.map((job) => job.id),
+      prompt: pending.map((job) => this.notice(job).prompt).join("\n\n"),
+    };
+  }
+
+  markDelivered(jobIds: readonly string[]): void {
+    for (const id of jobIds) {
+      const job = this.jobs.get(id);
+      if (job && job.result && !job.stopped) this.acknowledge(job);
+    }
+  }
+
+  markPending(jobIds: readonly string[]): void {
+    for (const id of jobIds) {
+      const job = this.jobs.get(id);
+      if (job && job.result && !job.stopped && job.delivery !== "pending") job.delivery = "pending";
+    }
+  }
+
+  /**
+   * 回合结束时处理未确认消费的实时队列通知：
+   * - 曾通过 queueLive 写入但未收到模型消费确认的通知全部回退为 pending；
+   * - 用户手动取消时不强行再次自动唤醒，保留给下一条用户消息自动注入；
+   * - 正常结束或失败后立即重投，覆盖回合收尾竞态窗口。
+   */
+  onRunEnded(sessionId: string, outcome: "completed" | "failed" | "cancelled"): void {
+    for (const job of this.jobs.values()) {
+      if (job.sessionId !== sessionId || !job.result || job.stopped) continue;
+      if (job.delivery === "queued_live") job.delivery = "pending";
+      if (outcome === "cancelled") {
+        clearTimeout(job.retry);
+        job.retry = undefined;
+      }
+    }
+    if (outcome !== "cancelled") this.flushPending(sessionId);
   }
 
   /** Stops a deleted conversation's commands; nothing is delivered for them. */
@@ -164,7 +224,10 @@ export class BackgroundShellJobs {
           this.host.lifecycle?.(this.info(job), tool.name);
           this.publish(job);
         }
-        if (!job.stopped) this.deliver(job, this.notice(job));
+        if (!job.stopped && this.jobs.has(job.id)) {
+          job.delivery = "pending";
+          this.deliver(job);
+        }
       });
     return job;
   }
@@ -209,6 +272,12 @@ export class BackgroundShellJobs {
     const status = result.exitCode === undefined
       ? runtimeText("background-shell.ended", { seconds: result.seconds })
       : runtimeText("background-shell.exited", { code: result.exitCode, seconds: result.seconds });
+    const stillRunning = [...this.jobs.values()].filter((other) => other.sessionId === job.sessionId && other.id !== job.id && !other.result && !other.stopped);
+    const runningLines = stillRunning.length ? [
+      "Other background commands still running in this conversation:",
+      ...stillRunning.map((other) => `- ${other.id} (${this.status(other)}): ${other.command}`),
+      "If the next step depends on them, briefly state this update and end your turn without sleeping or polling; each will wake this conversation automatically when it finishes.",
+    ] : [];
     return {
       jobId: job.id,
       title: runtimeText("background-shell.title"),
@@ -218,16 +287,75 @@ export class BackgroundShellJobs {
         `Background command jobId=${job.id} ${this.status(job)} after ${result.seconds}s.`,
         "Command:", job.command,
         "Result:", result.text,
+        ...runningLines,
         "This is the result of a command you started with background=true. Briefly state the outcome, then continue the work it was part of.",
       ].join("\n"),
     };
   }
 
-  private deliver(job: Job, notice: BackgroundNotice): void {
+  private acknowledge(job: Job): void {
+    clearTimeout(job.retry);
     job.retry = undefined;
-    if (!this.jobs.has(job.id) || job.stopped) return;
-    // A running turn takes the result in place; the invocation shows its status.
-    if (this.host.queueLive(job.sessionId, notice.prompt)) return;
-    if (!this.host.wake(job.sessionId, notice, job.options)) job.retry = setTimeout(() => this.deliver(job, notice), DELIVERY_RETRY_MS);
+    job.delivery = "delivered";
+  }
+
+  private hasWakingJob(sessionId: string): boolean {
+    for (const job of this.jobs.values()) {
+      if (job.sessionId === sessionId && job.delivery === "waking") return true;
+    }
+    return false;
+  }
+
+  private scheduleDeliver(job: Job): void {
+    if (job.retry || !this.jobs.has(job.id) || job.stopped || job.delivery !== "pending") return;
+    job.retry = setTimeout(() => {
+      job.retry = undefined;
+      this.deliver(job);
+    }, DELIVERY_RETRY_MS);
+  }
+
+  private flushPending(sessionId: string): void {
+    for (const job of this.jobs.values()) {
+      if (job.sessionId !== sessionId || !job.result || job.stopped || job.delivery !== "pending") continue;
+      this.deliver(job);
+      if (this.hasWakingJob(sessionId)) return;
+    }
+  }
+
+  private deliver(job: Job): void {
+    clearTimeout(job.retry);
+    job.retry = undefined;
+    if (!this.jobs.has(job.id) || job.stopped || !job.result || job.delivery === "delivered" || job.delivery === "waking") return;
+    if (this.hasWakingJob(job.sessionId)) {
+      this.scheduleDeliver(job);
+      return;
+    }
+    const notice = this.notice(job);
+    // A running turn takes the result in place; stay queued_live until the model loop actually consumes it.
+    if (this.host.queueLive(job.sessionId, notice.prompt)) {
+      job.delivery = "queued_live";
+      return;
+    }
+    job.delivery = "waking";
+    const finishWake = (accepted: boolean) => {
+      if (!this.jobs.has(job.id) || job.stopped || job.delivery !== "waking") return;
+      if (accepted) {
+        this.acknowledge(job);
+        this.flushPending(job.sessionId);
+        return;
+      }
+      job.delivery = "pending";
+      this.scheduleDeliver(job);
+    };
+    try {
+      const outcome = this.host.wake(job.sessionId, notice, job.options);
+      if (outcome && typeof (outcome as Promise<boolean>).then === "function") {
+        void (outcome as Promise<boolean>).then(finishWake, () => finishWake(false));
+      } else {
+        finishWake(Boolean(outcome));
+      }
+    } catch {
+      finishWake(false);
+    }
   }
 }

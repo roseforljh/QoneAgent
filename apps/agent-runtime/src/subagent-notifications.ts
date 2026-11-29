@@ -84,6 +84,8 @@ export class SubagentNotificationCoordinator {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly inFlight = new Set<string>();
   private readonly ledgerRequested = new Set<string>();
+  /** 实时写入 steering 队列但尚未确认被模型循环消费的通知 ID。 */
+  private readonly liveQueued = new Map<string, Set<string>>();
 
   constructor(
     private readonly repo: SubagentNotificationRepo,
@@ -184,6 +186,22 @@ export class SubagentNotificationCoordinator {
     if (timer) clearTimeout(timer);
     this.timers.delete(sessionId);
     this.ledgerRequested.delete(sessionId);
+    this.liveQueued.delete(sessionId);
+  }
+
+  /** 模型循环实际消费实时子代理通知后清除未确认记录。 */
+  confirmLiveDelivery(sessionId: string, text: string): void {
+    if (!text.includes(SUBAGENT_NOTIFICATION_MARKER)) return;
+    this.liveQueued.delete(sessionId);
+  }
+
+  /** 回合结束时若仍有未消费的实时子代理通知，将其恢复为 pending 供下一回合完整投递。 */
+  releaseUnconfirmedLive(sessionId: string): void {
+    const pending = this.liveQueued.get(sessionId);
+    if (!pending?.size) return;
+    this.liveQueued.delete(sessionId);
+    this.markPending([...pending]);
+    this.publish(sessionId);
   }
 
   scheduleLedger(sessionId: string): void {
@@ -206,6 +224,11 @@ export class SubagentNotificationCoordinator {
       // This path must remain synchronous through the actual Pi queue write.
       const accepted = this.adapter.queueSubagentUpdateNow(sessionId, prompt, activeRunId);
       if (!accepted) return false;
+      if (delivery.ids.length) {
+        const tracked = this.liveQueued.get(sessionId) ?? new Set<string>();
+        for (const id of delivery.ids) tracked.add(id);
+        this.liveQueued.set(sessionId, tracked);
+      }
       this.markDelivered(delivery.ids);
       this.ledgerRequested.delete(sessionId);
       this.publish(sessionId);
