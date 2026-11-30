@@ -656,7 +656,7 @@ export class PiAdapter {
     const existing = this.sessions.get(sessionId);
     if (existing) {
       if ((mcpServerId || freshContext) && !existing.isIdle) throw new Error("session is busy");
-      if ((mcpServerId || freshContext || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.serverScopes.get(existing) !== scopeKey)) && existing.isIdle) {
+      if ((mcpServerId || freshContext || Boolean(goalId) || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.serverScopes.get(existing) !== scopeKey)) && existing.isIdle) {
         await this.disposeSession(sessionId);
       } else {
       if (modelName) {

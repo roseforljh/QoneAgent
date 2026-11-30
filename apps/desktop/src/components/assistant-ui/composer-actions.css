@@ -1,7 +1,106 @@
-/* Both groups must shrink inside their own composer, including dock panels. */
-.aui-composer-action-wrapper { min-width: 0; }
-.q-composer-actions-leading { flex: 0 1 auto; }
-.q-composer-actions-trailing { flex: 1 1 auto; }
-.q-composer-actions-leading > :not(.q-run-options-trigger-zone),
-.q-composer-actions-trailing > :not(.q-model-picker-trigger) { flex-shrink: 0; }
-.q-run-options-trigger-zone { min-width: 0; flex-shrink: 1; }
+/* 两侧操作组需在窄输入框（含右侧栏/分屏与团队输入框）内安全缩放，禁止互相挤压重叠。 */
+.q-composer-shell,
+.team-composer-box {
+  container-type: inline-size;
+  container-name: composer-shell;
+}
+.aui-composer-action-wrapper {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.q-composer-actions-leading {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.q-composer-actions-trailing {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.q-composer-actions-leading > :not(.q-run-options-trigger-zone, .q-composer-servers, .q-composer-server-pill),
+.q-composer-actions-trailing > :not(.q-model-picker-trigger) {
+  flex-shrink: 0;
+}
+.q-run-options-trigger-zone {
+  min-width: 33px;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+.q-composer-servers,
+.q-composer-server-pill {
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+
+/* 中等宽度下将权限按钮收敛为纯图标，优先保留服务器胶囊与模型名在同一行可读。 */
+@container composer-shell (min-width: 380px) and (max-width: 440px) {
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) .q-run-options-trigger-zone {
+    min-width: 28px;
+    flex-shrink: 0;
+  }
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) .q-run-options-trigger {
+    width: 28px;
+    min-width: 28px;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+  }
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) .q-run-options-trigger > span:not([data-slot="codex-icon"]) {
+    display: none;
+  }
+}
+
+@container composer-shell (min-width: 276px) and (max-width: 339px) {
+  .aui-composer-action-wrapper:not(:has(.q-composer-servers, .q-composer-server-pill)) .q-run-options-trigger-zone {
+    min-width: 28px;
+    flex-shrink: 0;
+  }
+  .aui-composer-action-wrapper:not(:has(.q-composer-servers, .q-composer-server-pill)) .q-run-options-trigger {
+    width: 28px;
+    min-width: 28px;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+  }
+  .aui-composer-action-wrapper:not(:has(.q-composer-servers, .q-composer-server-pill)) .q-run-options-trigger > span:not([data-slot="codex-icon"]) {
+    display: none;
+  }
+}
+
+/* 窄宽度下分两行展示（上行工具/权限/服务器，下行上下文/模型/发送），彻底避免碰撞与截断。 */
+@container composer-shell (max-width: 379px) {
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) > .q-composer-actions-leading,
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) > .q-composer-actions-trailing {
+    flex: 1 0 100%;
+  }
+}
+
+@container composer-shell (max-width: 275px) {
+  .aui-composer-action-wrapper {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .aui-composer-action-wrapper > .q-composer-actions-leading,
+  .aui-composer-action-wrapper > .q-composer-actions-trailing {
+    flex: 1 0 100%;
+  }
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) .q-run-options-trigger-zone {
+    min-width: 28px;
+    flex-shrink: 0;
+  }
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) .q-run-options-trigger {
+    width: 28px;
+    min-width: 28px;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+  }
+  .aui-composer-action-wrapper:has(.q-composer-servers, .q-composer-server-pill) .q-run-options-trigger > span:not([data-slot="codex-icon"]) {
+    display: none;
+  }
+}

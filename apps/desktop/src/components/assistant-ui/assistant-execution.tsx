@@ -182,9 +182,9 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ ranges, status
   }, [visibleOpen, reduceMotion, handoffHeight]);
   const statusLabel = <ExecutionStatus run={run} messageRunning={messageRunning} waitingSubagents={waitingSubagents} startedAt={startedAt} completedAt={completedAt} activeToolIndex={activeToolIndex} reasoningRunning={reasoningRunning} toolCount={toolParts.length} />;
   const statusOnTop = canCollapse || statusAtStart;
-  // On top, the status row pins first and nested titles pin right beneath it.
+  // 顶部状态行贴齐视口顶部并保留上留白，避免滚过的内容从上方缝隙露出或被嵌套标题遮挡。
   const statusRow = showStatus && <div className={statusOnTop
-    ? "q-disclosure-sticky flex h-[var(--q-execution-status-height)] items-start border-b border-border/50"
+    ? "q-disclosure-sticky q-execution-status-row flex h-[var(--q-execution-status-height)] items-end border-b border-border/50 pb-2"
     : "border-b border-border/50 pb-2"}>
     {canCollapse ? <CollapsibleTrigger
       aria-label={t("chat.executionToggle")}
@@ -198,7 +198,7 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ ranges, status
   </div>;
 
   return (
-    <div data-slot="assistant-execution" className="q-assistant-execution w-full py-1">
+    <div data-slot="assistant-execution" className="q-assistant-execution w-full pb-1">
       <Collapsible ref={disclosureRef} open={visibleOpen} onOpenChange={(nextOpen) => { setCollapsed(disclosureKey, !nextOpen); }} className="w-full">
         {statusOnTop && statusRow}
         <AnimatePresence

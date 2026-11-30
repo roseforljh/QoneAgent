@@ -25,8 +25,11 @@
   .q-execution-dots > span { animation: none; will-change: auto; }
 }
 
-/* Fixed so titles inside the run can pin flush beneath the pinned status row. */
-:root { --q-execution-status-height: 2rem; }
+/* 状态行高度包含顶部遮罩留白，贴顶时不漏出滚过内容，嵌套标题严丝合缝吸顶在其下沿。 */
+:root { --q-execution-status-height: 2.75rem; }
+.q-execution-status-row {
+  --q-sticky-z: 12;
+}
 .q-execution-sticky-status {
-  --q-sticky-top: calc(var(--q-thread-edge-fade) + var(--q-execution-status-height));
+  --q-sticky-top: var(--q-execution-status-height);
 }

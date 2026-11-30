@@ -44,10 +44,8 @@ export const Reasoning: ReasoningMessagePartComponent = () => {
 
   if (!canExpand) {
     return <div className="q-reasoning" data-slot="reasoning" data-running={false} data-expandable="false">
-      <div className="q-disclosure-sticky">
-        <div title={label} className="q-reasoning-static">
-          {preview.text ? <ReasoningPreviewLabel preview={preview} running={false} onOverflowChange={setOverflow} /> : label}
-        </div>
+      <div title={label} className="q-reasoning-static">
+        {preview.text ? <ReasoningPreviewLabel preview={preview} running={false} onOverflowChange={setOverflow} /> : label}
       </div>
     </div>;
   }

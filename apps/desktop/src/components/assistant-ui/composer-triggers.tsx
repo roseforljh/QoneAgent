@@ -29,11 +29,13 @@ const TriggerPopoverState: FC<{ onStateChange: (open: boolean) => void }> = ({ o
 export const ComposerTriggers: FC<{
   tools: readonly ComposerTool[];
   suspended?: boolean;
-  onToolSelect: (tool: ComposerTool) => void;
+  onToolSelect: (tool: ComposerTool, options?: { atOffset?: number }) => void;
+  readTriggerOffset?: (char: string) => number | undefined;
+  restoreCursorOffset?: (offset: number) => void;
   onCommandSelect: (command: ComposerCommand) => void;
   onMentionStateChange: (open: boolean) => void;
   onSlashStateChange: (open: boolean) => void;
-}> = ({ tools, suspended, onToolSelect, onCommandSelect, onMentionStateChange, onSlashStateChange }) => {
+}> = ({ tools, suspended, onToolSelect, readTriggerOffset, restoreCursorOffset, onCommandSelect, onMentionStateChange, onSlashStateChange }) => {
   const { t } = useLocale();
   const send = useConversationStore((state) => state.send);
   const connected = useConversationStore((state) => state.connected);
@@ -105,8 +107,14 @@ export const ComposerTriggers: FC<{
         onExecute={(item) => {
           const tool = tools.find((entry) => entry.id === item.id);
           if (!tool) return;
-          if (tool.id === "attachment" || tool.id === "folder") onToolSelect(tool);
-          else setTimeout(() => onToolSelect(tool), 0);
+          // removeOnExecute 会通过 SyncPlugin 重建文本并把光标移到末尾，先同步记录 `@` 原位偏移再原地插入。
+          const atOffset = readTriggerOffset?.("@");
+          if (tool.id === "attachment" || tool.id === "folder") {
+            onToolSelect(tool);
+            if (atOffset !== undefined) setTimeout(() => restoreCursorOffset?.(atOffset), 0);
+          } else {
+            setTimeout(() => onToolSelect(tool, atOffset !== undefined ? { atOffset } : undefined), 0);
+          }
         }}
       />
       <div className={composerSuggestionsListClass}>
@@ -146,7 +154,7 @@ export const ComposerTriggers: FC<{
           {(items) => items.map((item) => {
             const entry = slashEntries.find((candidate) => candidate.id === item.id);
             return entry && <ComposerPrimitive.Unstable_TriggerPopoverItem key={item.id} item={item} asChild>
-              <ComposerMenuItem className="q-composer-tool-option">
+              <ComposerMenuItem className="q-composer-tool-option" onMouseDown={(event) => event.preventDefault()}>
                 <ComposerSlashRow entry={entry} />
               </ComposerMenuItem>
             </ComposerPrimitive.Unstable_TriggerPopoverItem>;

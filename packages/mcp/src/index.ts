@@ -659,7 +659,7 @@ export class McpManager {
       outputSchema: t.outputSchema && typeof t.outputSchema === "object"
         ? Type.Unsafe(t.outputSchema as Record<string, unknown>) : undefined,
       execute: async (_id, params, signal) => {
-        const res = await this.invoke(registration, t.name, params as Record<string, unknown>, signal, t);
+        const res = await this.invoke(registration, t.name, params as Record<string, unknown>, signal);
         const text = Array.isArray(res.content)
           ? res.content
               .map((c: { type: string; text?: string }) => (c.type === "text" ? c.text ?? "" : `[${c.type}]`))
@@ -699,7 +699,7 @@ export class McpManager {
   isConnected(id: string): boolean { return this.conns.has(id); }
   toolCount(id: string): number { return this.registrations.get(id)?.metadata?.length ?? 0; }
 
-  private async invoke(registration: Registration, name: string, args: Record<string, unknown>, signal?: AbortSignal, advertised?: McpToolMetadata) {
+  private async invoke(registration: Registration, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     const { config } = registration;
     const check = () => {
       signal?.throwIfAborted();
@@ -714,7 +714,8 @@ export class McpManager {
       const connection = await waitForConnection(this.ensureConnection(registration), signal);
       check();
       const current = currentTool();
-      if (!current || (advertised && !isDeepStrictEqual(current.inputSchema, advertised.inputSchema))) throw new Error(`MCP tool ${name} changed; use the refreshed tool definition`);
+      // A schema refreshed mid-run cannot reach the active turn; the server validates the arguments itself.
+      if (!current) throw new Error(`MCP server ${config.name} no longer provides tool ${name}`);
       if (current.annotations?.readOnlyHint !== true) return await call(connection);
       const first = await call(connection).then(result => ({ result }), error => ({ error: error as unknown }));
       const original = () => { if ("error" in first) throw first.error; return first.result; };

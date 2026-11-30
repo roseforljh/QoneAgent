@@ -273,3 +273,103 @@ test("the conversation shows a drop overlay only for file drags and attaches onc
   const shell = host.querySelector('[data-slot="aui_composer-shell"]')!;
   expect(shell.textContent?.match(/transcript\.txt/g)).toHaveLength(1);
 });
+
+test("plus menu, @ trigger, and selected-text quote insert chips at the caret instead of the end", async () => {
+  useStore.setState({
+    connected: true,
+    workspaces: [{ id: "project", name: "Project", path: "C:/Project", createdAt: 0, updatedAt: 0 }],
+    currentSessionId: undefined,
+    draftWorkspaceId: "project",
+    sessionsLoaded: true,
+    workspacesLoaded: true,
+  });
+  let threadRuntime!: ReturnType<typeof useExternalStoreRuntime>;
+  function ThreadHost() {
+    threadRuntime = useExternalStoreRuntime({
+      messages: [{ id: "user", role: "user", content: "Draft message" }] as const,
+      convertMessage: (message) => message,
+      isRunning: false,
+      onNew: async () => {},
+    });
+    return <AssistantRuntimeProvider runtime={threadRuntime}><Thread><div /></Thread></AssistantRuntimeProvider>;
+  }
+  const host = document.createElement("div"); document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<ThreadHost />));
+  const input = host.querySelector<HTMLElement>(".aui-lexical-input")!;
+  const plus = host.querySelector<HTMLButtonElement>(".q-composer-tools-trigger")!;
+
+  const placeCaret = async (offset: number) => {
+    const textNode = input.querySelector("p")!.firstChild!.firstChild!;
+    await act(async () => {
+      // 模拟浏览器真实点击落标流程：pointerdown -> mousedown -> focus -> selectionchange -> mouseup -> click。
+      input.dispatchEvent(new dom.window.MouseEvent("pointerdown", { button: 0, bubbles: true }));
+      input.dispatchEvent(new dom.window.MouseEvent("mousedown", { button: 0, bubbles: true }));
+      input.focus();
+      dom.window.getSelection()!.setBaseAndExtent(textNode, offset, textNode, offset);
+      document.dispatchEvent(new dom.window.Event("selectionchange"));
+      document.dispatchEvent(new dom.window.MouseEvent("pointerup", { button: 0, bubbles: true }));
+      input.dispatchEvent(new dom.window.MouseEvent("mouseup", { button: 0, bubbles: true }));
+      input.click();
+    });
+    await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
+  };
+
+  const pickPlusGoal = async () => {
+    await act(async () => {
+      plus.dispatchEvent(new dom.window.MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
+      plus.dispatchEvent(new dom.window.MouseEvent("mouseup", { button: 0, bubbles: true, cancelable: true }));
+      plus.click();
+    });
+    const goalItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((item) => item.textContent?.includes("Goal") || item.textContent?.includes("目标"))!;
+    await act(async () => { goalItem.click(); });
+    await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
+  };
+
+  // 1. `+` 菜单在开头插入，且关闭菜单后焦点留在输入框内。
+  await act(async () => threadRuntime.thread.composer.setText("你好世界"));
+  await placeCaret(0);
+  await pickPlusGoal();
+  expect(threadRuntime.thread.composer.getState().text).toMatch(/^:qone-tool\[[^\]]+\]\{name=qone-goal\} 你好世界$/);
+  expect(document.activeElement).toBe(input);
+
+  // 2. `+` 菜单在文本中间插入（即便此前是非指针聚焦，光标也不应被拽回末尾）。
+  await act(async () => threadRuntime.thread.composer.setText("你好世界"));
+  await placeCaret(2);
+  await pickPlusGoal();
+  expect(threadRuntime.thread.composer.getState().text).toMatch(/^你好:qone-tool\[[^\]]+\]\{name=qone-goal\} 世界$/);
+  expect(document.activeElement).toBe(input);
+
+  // 3. `@` 在开头与中间触发工具时，删除 `@query` 后芯片应原地插入而非跳到文本末尾。
+  for (const [draft, caret, pattern] of [
+    ["@ 你好世界", 1, /^:qone-tool\[[^\]]+\]\{name=qone-goal\} 你好世界$/],
+    ["你好 @ 世界", 4, /^你好 :qone-tool\[[^\]]+\]\{name=qone-goal\} 世界$/],
+  ] as const) {
+    await act(async () => threadRuntime.thread.composer.setText(draft));
+    await placeCaret(caret);
+    const mentionGoal = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((item) => item.textContent?.includes("Goal") || item.textContent?.includes("目标"))!;
+    expect(mentionGoal).toBeDefined();
+    await act(async () => { mentionGoal.click(); });
+    await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 10)); });
+    expect(threadRuntime.thread.composer.getState().text).toMatch(pattern);
+  }
+
+  // 4. 选中会话文本插入到输入框（开头与中间），失焦划选后仍跟随原光标位置。
+  for (const [caret, expected] of [
+    [0, `${serializeInlineQuote("引用片段")} 你好世界`],
+    [2, `你好${serializeInlineQuote("引用片段")} 世界`],
+  ] as const) {
+    await act(async () => threadRuntime.thread.composer.setText("你好世界"));
+    await placeCaret(caret);
+    await act(async () => {
+      input.blur();
+      input.dispatchEvent(new dom.window.FocusEvent("blur"));
+      dom.window.getSelection()!.removeAllRanges();
+      threadRuntime.thread.composer.setQuote({ text: "引用片段", messageId: "user" });
+    });
+    await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
+    expect(threadRuntime.thread.composer.getState().text).toBe(expected);
+  }
+});

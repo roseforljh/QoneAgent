@@ -4,6 +4,7 @@
   --q-composer-rail-tuck: var(--spacing);
   --q-composer-rail-inline-inset: calc(var(--spacing) * 3.25);
   position: relative;
+  z-index: 5;
   display: flex;
   min-width: 0;
   align-self: stretch;
@@ -67,8 +68,95 @@
   display: none;
 }
 
-.q-composer-queue-actions > button {
+.q-composer-queue-actions > button,
+.q-composer-goal-actions > button {
   flex: none;
+}
+
+/* Goal 状态托盘：沿用队列贴合抽屉结构，按状态赋予克制的强调色与阶梯叠层层次。 */
+.q-composer-goal-rail {
+  --q-goal-accent: #facc15;
+  z-index: 2;
+  border-color: color-mix(in oklab, var(--q-goal-accent) 26%, var(--color-border));
+}
+
+.q-composer-goal-rail:has(+ .q-composer-rail) {
+  --q-composer-rail-inline-inset: calc(var(--spacing) * 5.25);
+}
+
+.q-composer-goal-rail[data-goal-status="waiting"] {
+  --q-goal-accent: #60a5fa;
+}
+
+.q-composer-goal-rail[data-goal-status="paused"] {
+  --q-goal-accent: #a1a1aa;
+}
+
+.q-composer-goal-rail[data-goal-status="blocked"] {
+  --q-goal-accent: #f87171;
+}
+
+.q-composer-goal-rail[data-goal-status="complete"] {
+  --q-goal-accent: #34d399;
+}
+
+:root:not([data-theme="dark"]) .q-composer-goal-rail[data-goal-status="active"] {
+  --q-goal-accent: #b45309;
+}
+
+:root:not([data-theme="dark"]) .q-composer-goal-rail[data-goal-status="waiting"] {
+  --q-goal-accent: #1d4ed8;
+}
+
+:root:not([data-theme="dark"]) .q-composer-goal-rail[data-goal-status="paused"] {
+  --q-goal-accent: #71717a;
+}
+
+:root:not([data-theme="dark"]) .q-composer-goal-rail[data-goal-status="blocked"] {
+  --q-goal-accent: #dc2626;
+}
+
+:root:not([data-theme="dark"]) .q-composer-goal-rail[data-goal-status="complete"] {
+  --q-goal-accent: #059669;
+}
+
+.q-composer-goal-rail-item {
+  background: color-mix(in oklab, var(--q-goal-accent) 7%, var(--muted));
+}
+
+.q-composer-goal-icon {
+  color: var(--q-goal-accent);
+}
+
+.q-composer-goal-badge {
+  border: 1px solid color-mix(in oklab, var(--q-goal-accent) 28%, transparent);
+  background: color-mix(in oklab, var(--q-goal-accent) 13%, transparent);
+  color: var(--q-goal-accent);
+}
+
+.q-composer-goal-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--q-goal-accent);
+}
+
+.q-composer-goal-rail[data-goal-status="active"] .q-composer-goal-dot {
+  box-shadow: 0 0 0 0 color-mix(in oklab, var(--q-goal-accent) 45%, transparent);
+  animation: q-goal-dot-pulse 2s ease-out infinite;
+}
+
+@keyframes q-goal-dot-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--q-goal-accent) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 .q-composer-shell {
@@ -99,7 +187,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .q-composer-queue-item {
+  .q-composer-queue-item,
+  .q-composer-goal-action {
     transition: none;
+  }
+
+  .q-composer-goal-rail[data-goal-status="active"] .q-composer-goal-dot {
+    animation: none;
   }
 }

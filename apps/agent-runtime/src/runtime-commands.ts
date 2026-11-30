@@ -615,16 +615,6 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
 
     case "agent.run": {
       await services.ensureModelsReady();
-      if (!cmd.goal) {
-        const timer = services.goalContinuationTimers.get(cmd.sessionId);
-        if (timer) { clearTimeout(timer); services.goalContinuationTimers.delete(cmd.sessionId); }
-        const waitingGoal = services.goalRepo.getBySession(cmd.sessionId);
-        if (waitingGoal?.status === "active" && waitingGoal.waitingReason) {
-          const resumed = services.goalRepo.update(waitingGoal.id, { waitingReason: null, waitingUntil: null, stopReason: null, bumpEpoch: true });
-          services.goalRepo.event(waitingGoal.id, cmd.sessionId, "resumed", { source: "user_input" });
-          services.publishGoal(resumed);
-        }
-      }
       const s = services.sessionRepo.get(cmd.sessionId);
       if (!s) {
         services.send({ type: "error", requestId: cmd.requestId, message: `unknown session ${cmd.sessionId}` });
@@ -639,7 +629,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "error", requestId: cmd.requestId, message: "session workspace no longer exists" });
         return true;
       }
-      const goal = cmd.goal ? services.goalRepo.getBySession(cmd.sessionId) : undefined;
+      let goal = cmd.goal ? services.goalRepo.getBySession(cmd.sessionId) : undefined;
       if (cmd.goal && (!goal || goal.status !== "active")) {
         services.send({ type: "error", requestId: cmd.requestId, message: "goal is not active" });
         return true;
@@ -653,6 +643,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         return true;
       }
       const scheduledRun = cmd.origin === "schedule";
+      const userInput = !cmd.goal && !cmd.notice && !cmd.origin;
       if (!scheduledRun) services.backgroundShell.noteRun(cmd.sessionId, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
       if (!cmd.notice && !cmd.goalContinuation && !cmd.replaceFromMessageId) {
         cmd.replaceFromMessageId = repeatedUserMessageId(services.messageRepo.listMetaBySession(cmd.sessionId).map(message => ({
@@ -671,8 +662,25 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.startingRunSessions.delete(cmd.sessionId);
         }
       }
+      if (!cmd.goal && !scheduledRun) {
+        const timer = services.goalContinuationTimers.get(cmd.sessionId);
+        if (timer) { clearTimeout(timer); services.goalContinuationTimers.delete(cmd.sessionId); }
+        const existingGoal = services.goalRepo.getBySession(cmd.sessionId);
+        if (existingGoal?.status === "blocked" && userInput) {
+          // 目标处于阻塞状态时，用户发消息协助推进应自动恢复为进行中并把本轮纳入目标上下文。
+          goal = services.goalRepo.update(existingGoal.id, { status: "active", waitingReason: null, waitingUntil: null, stopReason: null, bumpEpoch: true });
+          services.goalRepo.event(existingGoal.id, cmd.sessionId, "resumed", { source: "user_input" });
+          services.publishGoal(goal);
+        } else if (existingGoal?.status === "active" && existingGoal.waitingReason && cmd.origin !== "recovery") {
+          goal = services.goalRepo.update(existingGoal.id, { waitingReason: null, waitingUntil: null, stopReason: null, bumpEpoch: true });
+          services.goalRepo.event(existingGoal.id, cmd.sessionId, "resumed", { source: cmd.notice ? "notice" : "user_input" });
+          services.publishGoal(goal);
+        } else if (existingGoal?.status === "active" && !existingGoal.waitingReason && cmd.origin !== "recovery") {
+          goal = existingGoal;
+        }
+      }
       const run = services.runRepo.create(cmd.sessionId, {
-        origin: goal ? (cmd.goalContinuation ? "goal_continuation" : "goal_kickoff") : cmd.origin ?? "manual",
+        origin: cmd.goal ? (cmd.goalContinuation ? "goal_continuation" : "goal_kickoff") : cmd.origin ?? "manual",
         goalId: goal?.id,
         goalEpoch: goal?.epoch,
       });
@@ -698,7 +706,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           scheduledRun ? undefined : { role: "user", content: [{ type: "text", text: modelMessage }], timestamp: Date.now() }, cmd.notice.communication);
         services.sendMessages(cmd.sessionId);
       } else if (!cmd.goalContinuation) {
-        const userMessage = services.messageRepo.add(cmd.sessionId, "user", cmd.message, run.id, undefined, cmd.messageId, cmd.attachments, undefined, goal?.id, cmd.quote);
+        // 仅 goal.start 首条消息写入 goalId，避免后续协助消息被前端当作目标起手消息。
+        const userMessage = services.messageRepo.add(cmd.sessionId, "user", cmd.message, run.id, undefined, cmd.messageId, cmd.attachments, undefined, cmd.goal ? goal?.id : undefined, cmd.quote);
         services.touchSession(cmd.sessionId, userMessage.createdAt);
       }
       if (cmd.queueItemId) {
@@ -754,10 +763,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
               createdAt: assistantMessage.createdAt,
             },
           } : {}, cmd.sessionId, run.id);
-          if (goal && !cancelled) {
-            const current = services.goalRepo.get(goal.id);
-            if (current?.status === "active" && !current.waitingReason && current.epoch === goal.epoch) services.scheduleGoalContinuation(cmd.sessionId, goal.id, goal.epoch);
-          } else if (!goal && !cancelled && !scheduledRun) {
+          if (!cancelled && !scheduledRun) {
             const current = services.goalRepo.getBySession(cmd.sessionId);
             if (current?.status === "active" && !current.waitingReason) services.scheduleGoalContinuation(cmd.sessionId, current.id, current.epoch);
           }
@@ -853,6 +859,18 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       }
       // Acceptance only queues the steer inside Pi. The user turn enters the
       // transcript when Pi emits its message_end event.
+      const steeredGoal = services.goalRepo.getBySession(cmd.sessionId);
+      if (steeredGoal && (steeredGoal.status === "blocked" || (steeredGoal.status === "active" && steeredGoal.waitingReason))) {
+        const timer = services.goalContinuationTimers.get(cmd.sessionId);
+        if (timer) { clearTimeout(timer); services.goalContinuationTimers.delete(cmd.sessionId); }
+        const sameGoalRun = activeRun.goalId === steeredGoal.id && activeRun.goalEpoch === steeredGoal.epoch;
+        const resumed = services.goalRepo.update(steeredGoal.id, {
+          status: "active", waitingReason: null, waitingUntil: null, stopReason: null,
+          ...(sameGoalRun ? {} : { bumpEpoch: true }),
+        });
+        services.goalRepo.event(steeredGoal.id, cmd.sessionId, "resumed", { source: "user_steer" });
+        services.publishGoal(resumed);
+      }
       services.send({ type: "pong", requestId: cmd.requestId });
       return true;
     }

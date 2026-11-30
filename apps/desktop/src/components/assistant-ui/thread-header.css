@@ -21,7 +21,8 @@
 .q-chat-content::before {
   content: "";
   position: absolute;
-  z-index: 20;
+  /* 高于普通消息流以淡出顶边，但低于吸顶标题与底部输入区。 */
+  z-index: 5;
   top: 0;
   inset-inline: 0;
   height: var(--q-thread-edge-fade);

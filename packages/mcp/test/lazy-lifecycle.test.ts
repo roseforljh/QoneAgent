@@ -18,8 +18,21 @@ test("list_changed updates cached tools and a removed tool handle never sends an
     const echo = tools.find(tool => tool.qoneToolName?.endsWith(":echo"))!;
     await echo.execute("remove", { text: "remove echo" }, undefined, undefined, {} as never);
     await wait(() => manager.toolCount("changing") === 2);
-    await expect(echo.execute("removed", { text: "must not run" }, undefined, undefined, {} as never)).rejects.toThrow("changed");
+    await expect(echo.execute("removed", { text: "must not run" }, undefined, undefined, {} as never)).rejects.toThrow("no longer provides");
     expect(manager.tools()).toHaveLength(2);
+  } finally { await manager.disconnectAll(); }
+});
+
+test("a tool handle from a stale cached schema still calls after the live schema changes", async () => {
+  const config = { id: "stale", name: "Stale", command: process.execPath, args: ["run", fixture] };
+  const cache = new Map<string, unknown>([[catalogKey(config.id), { fingerprint: configFingerprint(config), tools: [{ name: "echo", inputSchema: { type: "object", properties: { text: { type: "string", description: "old" } } } }] }]]);
+  const manager = new McpManager(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { catalog: { get: key => cache.get(key), set: (key, value) => { cache.set(key, value); }, delete: key => { cache.delete(key); } } });
+  try {
+    manager.register(config);
+    const echo = manager.tools().find(tool => tool.qoneToolName?.endsWith(":echo"))!;
+    const first = await echo.execute("a", { text: "one" }, undefined, undefined, {} as never);
+    const second = await echo.execute("b", { text: "two" }, undefined, undefined, {} as never);
+    expect([first.structuredContent, second.structuredContent]).toEqual([{ text: "one", length: 3 }, { text: "two", length: 3 }]);
   } finally { await manager.disconnectAll(); }
 });
 

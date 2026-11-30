@@ -40,6 +40,7 @@ import { cn } from "../../lib/utils";
 import { CodexPlusIcon, CodexServerIcon } from "../ui/CodexIcon";
 import { ModelPicker } from "../assistant-ui/model-picker";
 import { RunOptionsPopover } from "../assistant-ui/run-options-popover";
+import "../assistant-ui/composer-actions.css";
 import { TeamAttachmentStrip } from "./TeamAttachmentStrip";
 import { TeamAvatar } from "./TeamAvatar";
 
@@ -485,7 +486,7 @@ export const TeamComposer = forwardRef<TeamComposerHandle, TeamComposerProps>(
           </div>
 
           {/* 底部工具条：与主页面对齐（左：+ 直接选文件、权限模式、服务器；右：模型选择、发送） */}
-          <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
+          <div className="aui-composer-action-wrapper flex items-center justify-between gap-2 px-3 pb-2.5">
             <div className="q-composer-actions-leading flex min-w-0 items-center gap-1">
               <button
                 type="button"
@@ -503,7 +504,7 @@ export const TeamComposer = forwardRef<TeamComposerHandle, TeamComposerProps>(
                 type="button"
                 onClick={onOpenServerPicker}
                 className={cn(
-                  "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors",
+                  "q-composer-server-pill inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border px-2.5 text-xs transition-colors",
                   boundServers.length > 0 && group.execution.strategy !== "local-only"
                     ? "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300"
                     : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -511,19 +512,19 @@ export const TeamComposer = forwardRef<TeamComposerHandle, TeamComposerProps>(
               >
                 {boundServers.length > 0 && group.execution.strategy !== "local-only" ? (
                   <>
-                    <CodexServerIcon className="size-3.5" />
-                    <span>{boundServers.length === 1 ? boundServers[0].name : `${t("servers.title")} (${boundServers.length})`}</span>
+                    <CodexServerIcon className="size-3.5 shrink-0" />
+                    <span className="min-w-0 truncate">{boundServers.length === 1 ? boundServers[0].name : `${t("servers.title")} (${boundServers.length})`}</span>
                   </>
                 ) : (
                   <>
-                    <Laptop size={13} />
-                    <span>{t("team.env.local")}</span>
+                    <Laptop size={13} className="shrink-0" />
+                    <span className="min-w-0 truncate">{t("team.env.local")}</span>
                   </>
                 )}
               </button>
             </div>
 
-            <div className="q-composer-actions-trailing flex min-w-0 items-center justify-end gap-1.5">
+            <div className="q-composer-actions-trailing flex min-w-0 flex-1 items-center justify-end gap-1.5">
               <ModelPicker />
               <button
                 type="button"

@@ -6,7 +6,7 @@ import { UserMessage, UserMessageContent } from "./user-message";
 import { ComposerToolsPopover, useComposerTools, type ComposerTool } from "./composer-tools";
 import { ComposerServers } from "./composer-servers";
 import { ComposerTriggers } from "./composer-triggers";
-import { ComposerEditorBridge, type InsertComposerCommand, type InsertComposerTool } from "./composer-editor-bridge";
+import { ComposerEditorBridge, type ComposerSelectionActions, type InsertComposerCommand, type InsertComposerTool, type InsertComposerToolOptions } from "./composer-editor-bridge";
 import type { ComposerCommand } from "../../lib/composer-tool-editor";
 import { ComposerActionGlyph } from "./composer-action-glyph";
 import { LongPasteAttachmentPlugin } from "./long-paste-attachment";
@@ -46,6 +46,7 @@ import { ThreadScrollToBottom } from "./thread-scroll-to-bottom";
 import "./thread-viewport.css";
 import "./composer-actions.css";
 import { ComposerQueue } from "./composer-queue";
+import { ComposerGoalBar } from "./composer-goal-bar";
 import { ElicitationPanel } from "../mcp/ElicitationPanel";
 import { useStore } from "../../store";
 import { messageById } from "../../lib/store-indexes";
@@ -74,7 +75,6 @@ import {
   SquareIcon,
   FolderPlusIcon,
   Loader2Icon,
-  TargetIcon,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type FC, type RefObject } from "react";
@@ -338,6 +338,7 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
   const editingQueueItem = useConversationStore((state) => state.editingQueueItem);
   const insertToolRef = useRef<InsertComposerTool | null>(null);
   const insertCommandRef = useRef<InsertComposerCommand | null>(null);
+  const selectionActionsRef = useRef<ComposerSelectionActions | null>(null);
   const tools = useComposerTools();
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -355,8 +356,11 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
   }, [aui]);
   const onEditorReady = useCallback((insert: InsertComposerTool | null) => { insertToolRef.current = insert; }, []);
   const onCommandReady = useCallback((insert: InsertComposerCommand | null) => { insertCommandRef.current = insert; }, []);
+  const onSelectionReady = useCallback((actions: ComposerSelectionActions | null) => { selectionActionsRef.current = actions; }, []);
+  const readTriggerOffset = useCallback((char: string) => selectionActionsRef.current?.readTriggerOffset(char), []);
+  const restoreCursorOffset = useCallback((offset: number) => { selectionActionsRef.current?.restoreOffset(offset); }, []);
   const onCommandSelect = useCallback((command: ComposerCommand) => { insertCommandRef.current?.(command); }, []);
-  const onToolSelect = useCallback((tool: ComposerTool) => {
+  const onToolSelect = useCallback((tool: ComposerTool, options?: InsertComposerToolOptions) => {
     if (tool.id === "attachment") {
       if (hasDesktopBridge()) void pickNativeAttachmentFiles().then(onNativeFiles).catch((error) => {
         useStore.setState({ lastError: localizeError(error) });
@@ -368,14 +372,13 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
     });
     else if (tool.id === "servers") setServersOpen(true);
     else if (tool.id === "compact") compactSession();
-    else insertToolRef.current?.({ id: tool.id, label: tool.label });
+    else insertToolRef.current?.({ id: tool.id, label: tool.label }, options);
   }, [compactSession, onNativeFiles]);
   const menuOpen = toolsMenuOpen || mentionOpen || slashOpen;
 
   return (
-    <>
-    <GoalStatusBar />
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
+      <ComposerGoalBar />
       <ComposerQueue allowSideChat={!session?.sideChat} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <div
@@ -392,38 +395,21 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
           <ComposerAttachments />
           <ComposerAddAttachment hidden />
           <LexicalComposerInput nodes={composerNodes} formatter={composerLinkFormatter} autoFocus submitMode="none" placeholder={placeholder} className={composerInputClass} directiveChip={ComposerDirectiveChip}>
-            <ComposerEditorBridge onReady={onEditorReady} onCommandReady={onCommandReady} />
+            <ComposerEditorBridge onReady={onEditorReady} onCommandReady={onCommandReady} onSelectionReady={onSelectionReady} />
             <LongPasteAttachmentPlugin />
             <ComposerLinkPastePlugin />
             <ComposerLinkOptionsPlugin />
             <ComposerQueueEnterPlugin menuOpen={menuOpen} compacting={compacting} />
             <ComposerHistoryPlugin menuOpen={menuOpen} />
           </LexicalComposerInput>
-          <ComposerTriggers tools={tools} suspended={toolsMenuOpen} onToolSelect={onToolSelect} onCommandSelect={onCommandSelect} onMentionStateChange={setMentionOpen} onSlashStateChange={setSlashOpen} />
+          <ComposerTriggers tools={tools} suspended={toolsMenuOpen} onToolSelect={onToolSelect} readTriggerOffset={readTriggerOffset} restoreCursorOffset={restoreCursorOffset} onCommandSelect={onCommandSelect} onMentionStateChange={setMentionOpen} onSlashStateChange={setSlashOpen} />
           <ComposerAction serversOpen={serversOpen} onServersOpenChange={setServersOpen} toolsMenu={
             <ComposerToolsPopover anchor={shellRef} tools={tools} open={toolsMenuOpen} onOpenChange={setToolsMenuOpen} onToolSelect={onToolSelect} />
           } />
         </div>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
     </ComposerPrimitive.Root>
-    </>
   );
-};
-
-const GoalStatusBar: FC = () => {
-  const { t } = useLocale();
-  const goal = useConversationStore((state) => state.goal);
-  const pause = useConversationStore((state) => state.pauseGoal);
-  const resume = useConversationStore((state) => state.resumeGoal);
-  const clear = useConversationStore((state) => state.clearGoal);
-  if (!goal) return null;
-  const status = goal.waitingReason ? t("goal.waiting") : goal.status === "active" ? t("goal.active") : goal.status === "paused" ? t("goal.paused") : goal.status === "blocked" ? t("goal.blocked") : t("goal.complete");
-  return <div className="mx-auto mb-2 flex w-full q-composer-content items-center gap-2 rounded-xl border border-foreground/10 bg-muted/30 px-3 py-2 text-xs" role="status">
-    <span className="flex min-w-0 flex-1 items-center gap-1.5"><TargetIcon className="size-3.5 shrink-0 text-primary" /><strong className="shrink-0">Goal · {status}</strong><span className="truncate text-muted-foreground" title={goal.objective}>{goal.objective}</span></span>
-    {goal.status === "active" && !goal.waitingReason && <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground" onClick={() => pause()}>{t("goal.pause")}</button>}
-    {(goal.status === "paused" || goal.status === "blocked" || Boolean(goal.waitingReason)) && <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground" onClick={() => resume()}>{t("goal.resume")}</button>}
-    <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground" onClick={() => clear()}>{t("goal.clear")}</button>
-  </div>;
 };
 
 const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServersOpenChange: (open: boolean) => void }> = ({ toolsMenu, serversOpen, onServersOpenChange }) => {

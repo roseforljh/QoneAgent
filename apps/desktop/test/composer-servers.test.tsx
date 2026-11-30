@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -39,6 +40,9 @@ test("selected servers use one colored capsule with a count and clear all togeth
     expect(host.textContent).toContain("2");
     expect(host.querySelectorAll("button")).toHaveLength(2);
     expect(host.firstElementChild?.className).toContain("rounded-full");
+    expect(host.firstElementChild?.className).toContain("q-composer-servers");
+    expect(host.firstElementChild?.className).toContain("min-w-0");
+    expect(host.firstElementChild?.className).toContain("overflow-hidden");
     await act(async () => host.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
     expect(useStore.getState().runOptionsBySession.a?.serverIds).toEqual([]);
     expect(loadRunOptions().a?.serverIds).toEqual([]);
@@ -109,4 +113,27 @@ test("queued server scope is frozen at enqueue and survives durable restoration"
   restored.restore(snapshot);
   const localId = restored.getLocalId(snapshot[0]!.id)!;
   expect(messageServerIds(restored.getMessage(localId)!)).toEqual(["a"]);
+});
+
+test("narrow composer toolbar keeps permission trigger bounded and wraps cleanly with servers", async () => {
+  const { RunOptionsPopover } = await import("../src/components/assistant-ui/run-options-popover");
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<RunOptionsPopover />));
+    const zone = host.querySelector<HTMLElement>(".q-run-options-trigger-zone");
+    const trigger = host.querySelector<HTMLButtonElement>(".q-run-options-trigger");
+    expect(zone).not.toBeNull();
+    expect(zone?.className).not.toContain("-m-1");
+    expect(trigger?.getAttribute("title")).toBe(trigger?.getAttribute("aria-label"));
+  } finally { await act(async () => root.unmount()); host.remove(); }
+  const actionsCss = readFileSync(new URL("../src/components/assistant-ui/composer-actions.css", import.meta.url), "utf8");
+  const runOptionsCss = readFileSync(new URL("../src/components/assistant-ui/run-options-popover.css", import.meta.url), "utf8");
+  const modelPickerCss = readFileSync(new URL("../src/components/assistant-ui/model-picker.css", import.meta.url), "utf8");
+  expect(actionsCss).toContain("container-name: composer-shell;");
+  expect(actionsCss).toContain("@container composer-shell (max-width: 379px)");
+  expect(actionsCss).toContain("flex-wrap: wrap;");
+  expect(runOptionsCss).toContain("min-width: 33px;");
+  expect(runOptionsCss).toContain("overflow: hidden;");
+  expect(modelPickerCss).toContain("overflow: hidden;");
 });

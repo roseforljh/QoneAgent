@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { ACTIVITY_TITLE_TOOL } from "@qone/protocol";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -299,4 +301,22 @@ test.each([false, true])("live reasoning samples only the latest text (stage: %s
   } finally {
     jest.useRealTimers();
   }
+});
+
+test("sticky execution status pins flush to viewport top above nested headers and top edge fade", () => {
+  const assistantUiDir = resolve(import.meta.dir, "../src/components/assistant-ui");
+  const viewportCss = readFileSync(resolve(assistantUiDir, "thread-viewport.css"), "utf8");
+  const headerCss = readFileSync(resolve(assistantUiDir, "thread-header.css"), "utf8");
+  const executionCss = readFileSync(resolve(assistantUiDir, "assistant-execution.css"), "utf8");
+
+  // 吸顶标题默认贴紧顶部 0px，避免上方留出渐隐缝隙透出滚动过去的内容。
+  expect(viewportCss).toContain("top: var(--q-sticky-top, 0px);");
+  expect(viewportCss).toContain("z-index: var(--q-sticky-z, 10);");
+  // 状态行层级高于默认嵌套标题，且嵌套标题紧贴状态行底边吸顶。
+  expect(executionCss).toContain(".q-execution-status-row");
+  expect(executionCss).toContain("--q-sticky-z: 12;");
+  expect(executionCss).toContain("--q-sticky-top: var(--q-execution-status-height);");
+  // 顶部渐隐层低于吸顶标题（z-index < 10），不淡出吸顶文字。
+  const fadeZ = headerCss.match(/\.q-chat-content::before\s*\{[^}]*z-index:\s*(\d+)/)?.[1];
+  expect(Number(fadeZ)).toBeLessThan(10);
 });

@@ -42,7 +42,7 @@ function MarkdownTable({ className, children, ...props }: ComponentProps<"table"
   };
 
   return (
-    <div className="group/table relative my-3.5 overflow-hidden rounded-lg border border-border/60 dark:border-border/40 bg-card/20 shadow-2xs">
+    <div className="group/table relative isolate my-3.5 overflow-hidden rounded-lg border border-border/60 dark:border-border/40 bg-card/20 shadow-2xs">
       <button
         type="button"
         onClick={copy}

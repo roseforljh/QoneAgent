@@ -233,7 +233,8 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       services.send({ type: "goal.current", sessionId: cmd.sessionId, ...(goal ? { goal: goal } : {}) });
       if (goal?.status === "active") {
         if (goal.waitingUntil && goal.waitingReason) services.scheduleGoalWakeup(cmd.sessionId, goal.id, goal.waitingReason, goal.waitingUntil);
-        else if (!goal.waitingReason && !services.runRepo.listBySession(cmd.sessionId).some((run) => run.goalId === goal.id && ["created", "running", "waiting_approval", "paused"].includes(run.status))) {
+        // 只要会话存在任意活跃运行（含普通消息、后台唤醒、压缩等），不得再次触发 Goal 自动续跑。
+        else if (!goal.waitingReason && !sessionHasActiveRun(services, cmd.sessionId)) {
           services.scheduleGoalContinuation(cmd.sessionId, goal.id, goal.epoch);
         }
       }
@@ -285,8 +286,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       const goal = services.goalRepo.getBySession(cmd.sessionId);
       if (!goal) throw new Error("no goal in this session");
       if (goal.status !== "active") throw new Error("only an active goal can be paused");
-      const active = services.runRepo.listBySession(cmd.sessionId).find((run) => run.goalId === goal.id && ["created", "running", "waiting_approval", "paused"].includes(run.status));
-      if (active) { services.adapter.stop(active.id); services.cancelledRuns.add(active.id); }
+      // 暂停目标只停止后续自动续跑并更新目标状态，不中断当前正在执行的会话轮次。
       const timer = services.goalContinuationTimers.get(cmd.sessionId);
       if (timer) { clearTimeout(timer); services.goalContinuationTimers.delete(cmd.sessionId); }
       const updated = services.goalRepo.update(goal.id, { status: "paused", waitingReason: null, waitingUntil: null, stopReason: cmd.reason ?? "Paused by user", bumpEpoch: true });
@@ -300,13 +300,15 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       if (!goal) throw new Error("no goal in this session");
       if (goal.status === "complete") throw new Error("completed goal cannot be resumed");
       if (goal.status === "active" && !goal.waitingReason) throw new Error("goal is already active");
-      const active = services.runRepo.listBySession(cmd.sessionId).find((run) => run.goalId === goal.id && ["created", "running", "waiting_approval", "paused"].includes(run.status));
-      if (active) { services.adapter.stop(active.id); services.cancelledRuns.add(active.id); await services.adapter.waitForRun(active.id); }
       const resumeTimer = services.goalContinuationTimers.get(cmd.sessionId);
       if (resumeTimer) { clearTimeout(resumeTimer); services.goalContinuationTimers.delete(cmd.sessionId); }
       const updated = services.goalRepo.update(goal.id, { status: "active", waitingReason: null, waitingUntil: null, stopReason: null, bumpEpoch: true });
       services.goalRepo.event(goal.id, cmd.sessionId, "resumed", {});
       services.publishGoal(updated);
+      if (sessionHasActiveRun(services, cmd.sessionId)) {
+        services.send({ type: "pong", requestId: cmd.requestId });
+        return true;
+      }
       const options = services.goalRepo.getOptions(goal.id);
       await services.handle({ type: "agent.run", requestId: cmd.requestId, sessionId: cmd.sessionId, message: `Continue working toward the goal. Re-check the current state, make the next useful changes, and call goal_complete when the goal is fully verified.\n\nGoal: ${updated.objective}`, goal: true, goalContinuation: true, ...options });
       return true;

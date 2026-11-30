@@ -1,4 +1,4 @@
-import { useMemo, type ComponentType, type FC, type ReactNode, type RefObject } from "react";
+import { useMemo, useRef, type ComponentType, type FC, type ReactNode, type RefObject } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
 import { PlugZapIcon } from "lucide-react";
@@ -98,18 +98,31 @@ export const ComposerToolsPopover: FC<{
   const { t } = useLocale();
   const disabled = useAuiState((s) => s.thread.isDisabled || !!s.composer.dictation?.inputDisabled);
   const label = t("composer.openTools");
+  const selectedToolRef = useRef<ComposerTool["id"] | null>(null);
 
-  return <Menu.Root open={open} onOpenChange={onOpenChange} modal={false}>
+  return <Menu.Root open={open} onOpenChange={(nextOpen) => {
+    if (nextOpen) selectedToolRef.current = null;
+    onOpenChange(nextOpen);
+  }} modal={false}>
     <Menu.Trigger type="button" disabled={disabled} aria-label={label} title={label}
+      onMouseDown={(event) => event.preventDefault()}
       className="q-composer-tools-trigger text-muted-foreground hover:text-foreground size-7 rounded-full">
       <CodexPlusIcon className="size-4" />
     </Menu.Trigger>
     <Menu.Portal>
       <Menu.Positioner anchor={anchor} side="top" sideOffset={8} className="z-50 w-(--anchor-width)">
-        <Menu.Popup aria-label={label} className={`${composerSuggestionsClass} max-h-[min(15rem,50dvh,var(--available-height))]`}>
+        <Menu.Popup aria-label={label} finalFocus={() => {
+          const selected = selectedToolRef.current;
+          if (!selected) return true;
+          if (selected === "goal") return anchor.current?.querySelector<HTMLElement>(".aui-lexical-input") ?? false;
+          return false;
+        }} className={`${composerSuggestionsClass} max-h-[min(15rem,50dvh,var(--available-height))]`}>
           <div className={composerSuggestionsListClass}>
             {tools.map((tool) => <Menu.Item key={tool.id} label={tool.label} nativeButton
-              render={<ComposerMenuItem className="q-composer-tool-option" />} onClick={() => onToolSelect(tool)}>
+              render={<ComposerMenuItem className="q-composer-tool-option" onMouseDown={(event) => event.preventDefault()} />} onClick={() => {
+                selectedToolRef.current = tool.id;
+                onToolSelect(tool);
+              }}>
               <ComposerToolRow tool={tool} />
             </Menu.Item>)}
           </div>

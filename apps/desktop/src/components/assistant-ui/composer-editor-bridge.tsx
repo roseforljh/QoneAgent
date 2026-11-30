@@ -3,19 +3,163 @@ import { useAui, useAuiState } from "@assistant-ui/react";
 import { $isDirectiveNode, type DirectiveNode } from "@assistant-ui/react-lexical";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import {
-  $getNodeByKey, $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, $setSelection,
+  $createRangeSelectionFromDom, $getNodeByKey, $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, $setSelection,
   CLICK_COMMAND, COMMAND_PRIORITY_HIGH, COMMAND_PRIORITY_LOW, DELETE_CHARACTER_COMMAND, HISTORY_PUSH_TAG,
   KEY_BACKSPACE_COMMAND, SELECTION_CHANGE_COMMAND,
-  type LexicalEditor, type RangeSelection,
+  type LexicalEditor, type PointType, type RangeSelection,
 } from "lexical";
 import { $deleteComposerToolBackward, $insertComposerCommand, $insertComposerQuote, $insertComposerTool, type ComposerCommand, type ComposerToolId } from "../../lib/composer-tool-editor";
 
-export type InsertComposerTool = (tool: { id: ComposerToolId; label: string }) => void;
+export type InsertComposerToolOptions = { atOffset?: number };
+export type InsertComposerTool = (tool: { id: ComposerToolId; label: string }, options?: InsertComposerToolOptions) => void;
 export type InsertComposerCommand = (command: ComposerCommand) => void;
+export type ComposerSelectionActions = {
+  /** 读取当前光标之前指定触发符（如 `@`）在纯文本中的起始偏移，用于删除触发符后原地插入。 */
+  readTriggerOffset: (char: string) => number | undefined;
+  /** 在外部同步重建文本后将光标恢复到指定逻辑偏移。 */
+  restoreOffset: (offset: number) => void;
+};
 
-function $restoreOrSelectEnd(saved: RangeSelection | null) {
-  if (saved && $getNodeByKey(saved.anchor.key)?.isAttached() && $getNodeByKey(saved.focus.key)?.isAttached()) {
-    $setSelection(saved.clone());
+type SavedCaret = { selection: RangeSelection; offset?: number };
+
+function $getPointRuntimeOffset(point: PointType): number | undefined {
+  let offset = 0;
+  const paragraphs = $getRoot().getChildren();
+  for (let i = 0; i < paragraphs.length; i++) {
+    const paragraph = paragraphs[i];
+    if (!$isElementNode(paragraph)) continue;
+    if (point.type === "element" && point.key === paragraph.getKey()) {
+      const children = paragraph.getChildren();
+      const childIndex = Math.min(point.offset, children.length);
+      for (let c = 0; c < childIndex; c++) {
+        offset += children[c]!.getTextContent().length;
+      }
+      return offset;
+    }
+    for (const child of paragraph.getChildren()) {
+      if (point.key === child.getKey()) {
+        return offset + (point.type === "text" ? point.offset : 0);
+      }
+      offset += child.getTextContent().length;
+    }
+    if (i < paragraphs.length - 1) offset += 1;
+  }
+  return undefined;
+}
+
+function $getSelectionEndOffset(selection: RangeSelection): number | undefined {
+  const end = selection.isCollapsed()
+    ? selection.anchor
+    : selection.isBackward() ? selection.anchor : selection.focus;
+  return $getPointRuntimeOffset(end);
+}
+
+function $selectRuntimeOffset(offset: number) {
+  let remaining = Math.max(0, offset);
+  const paragraphs = $getRoot().getChildren();
+  for (let i = 0; i < paragraphs.length; i++) {
+    const paragraph = paragraphs[i];
+    if (!$isElementNode(paragraph)) continue;
+    const children = paragraph.getChildren();
+    if (children.length === 0 && remaining === 0) {
+      paragraph.select(0, 0);
+      return;
+    }
+    for (const child of children) {
+      const length = child.getTextContent().length;
+      if ($isDirectiveNode(child)) {
+        if (remaining === 0) {
+          paragraph.select(child.getIndexWithinParent(), child.getIndexWithinParent());
+          return;
+        }
+        if (remaining < length) {
+          const index = child.getIndexWithinParent();
+          paragraph.select(remaining * 2 <= length ? index : index + 1, remaining * 2 <= length ? index : index + 1);
+          return;
+        }
+        remaining -= length;
+        continue;
+      }
+      if ($isTextNode(child)) {
+        if (remaining <= length) {
+          child.select(remaining, remaining);
+          return;
+        }
+        remaining -= length;
+        continue;
+      }
+      if (remaining === 0 || remaining < length) {
+        const index = child.getIndexWithinParent();
+        paragraph.select(index, index);
+        return;
+      }
+      remaining -= length;
+    }
+    if (i < paragraphs.length - 1) {
+      if (remaining === 0) {
+        paragraph.selectEnd();
+        return;
+      }
+      remaining -= 1;
+    } else if (remaining === 0) {
+      paragraph.selectEnd();
+      return;
+    }
+  }
+  $getRoot().selectEnd();
+}
+
+function $getRuntimeText(): string {
+  let fullText = "";
+  let lineIndex = 0;
+  for (const paragraph of $getRoot().getChildren()) {
+    if (!$isElementNode(paragraph)) continue;
+    if (lineIndex > 0) fullText += "\n";
+    lineIndex++;
+    for (const child of paragraph.getChildren()) fullText += child.getTextContent();
+  }
+  return fullText;
+}
+
+function findTriggerOffsetBeforeCaret(text: string, caret: number, trigger: string): number | undefined {
+  const before = text.slice(0, Math.min(caret, text.length));
+  for (let i = before.length - 1; i >= 0; i--) {
+    const char = before[i]!;
+    if (/\s/u.test(char)) return undefined;
+    if (before.startsWith(trigger, i)) {
+      if (i > 0 && !/\s/u.test(before[i - 1]!)) continue;
+      return i;
+    }
+  }
+  return undefined;
+}
+
+function $captureLiveSelection(editor: LexicalEditor, readDom = false): SavedCaret | null {
+  const root = editor.getRootElement();
+  if (readDom && root) {
+    const domSelection = root.ownerDocument.defaultView?.getSelection() ?? null;
+    if (domSelection && domSelection.anchorNode && domSelection.focusNode &&
+        root.contains(domSelection.anchorNode) && root.contains(domSelection.focusNode)) {
+      const fromDom = $createRangeSelectionFromDom(domSelection, editor);
+      if ($isRangeSelection(fromDom)) {
+        return { selection: fromDom.clone(), offset: $getSelectionEndOffset(fromDom) };
+      }
+    }
+    if (root.ownerDocument.activeElement !== root) return null;
+  }
+  const current = $getSelection();
+  if ($isRangeSelection(current)) {
+    return { selection: current.clone(), offset: $getSelectionEndOffset(current) };
+  }
+  return null;
+}
+
+function $restoreOrSelectEnd(saved: SavedCaret | null) {
+  if (saved && $getNodeByKey(saved.selection.anchor.key)?.isAttached() && $getNodeByKey(saved.selection.focus.key)?.isAttached()) {
+    $setSelection(saved.selection.clone());
+  } else if (saved?.offset !== undefined) {
+    // 节点被 SyncPlugin 或 transform 重建后 key 会失效，按逻辑偏移恢复而非回退到文本末尾。
+    $selectRuntimeOffset(saved.offset);
   } else {
     $getRoot().selectEnd();
   }
@@ -64,26 +208,36 @@ function $moveSelectionAfterClickedDirective(editor: LexicalEditor, click: { x: 
 export function ComposerEditorBridge({
   onReady,
   onCommandReady,
+  onSelectionReady,
 }: {
   onReady?: (insert: InsertComposerTool | null) => void;
   onCommandReady?: (insert: InsertComposerCommand | null) => void;
+  onSelectionReady?: (actions: ComposerSelectionActions | null) => void;
 }) {
   const [editor] = useLexicalComposerContext();
   const aui = useAui();
   const quote = useAuiState((state) => state.composer.quote);
-  const savedSelection = useRef<RangeSelection | null>(null);
+  const savedSelection = useRef<SavedCaret | null>(null);
+  const selectionVersion = useRef(0);
   const focusingFromBridge = useRef(false);
   const pendingClick = useRef<{ x: number; y: number } | null>(null);
-  useEffect(() => editor.registerUpdateListener(({ editorState }) => {
+  useEffect(() => editor.registerUpdateListener(({ editorState, tags }) => {
     if (focusingFromBridge.current) return;
     editorState.read(() => {
       const selection = $getSelection();
-      if ($isRangeSelection(selection)) savedSelection.current = selection.clone();
+      if (!$isRangeSelection(selection)) return;
+      const offset = $getSelectionEndOffset(selection);
+      // SyncPlugin 的纯解析器重建不应把用户已保存的逻辑光标冲掉。
+      if (tags.has("aui-sync") && tags.has("history-merge") && savedSelection.current?.offset !== undefined) {
+        return;
+      }
+      savedSelection.current = { selection: selection.clone(), offset };
+      selectionVersion.current += 1;
     });
   }), [editor]);
 
   /** 聚焦输入框并同步恢复目标选区，避免原生 contenteditable.focus() 把光标重置到行首标签左侧。 */
-  const focusWithSelection = useCallback((target: RangeSelection | null) => {
+  const focusWithSelection = useCallback((target: SavedCaret | null) => {
     const root = editor.getRootElement();
     if (!root || !editor.isEditable()) return;
     if (root.ownerDocument.activeElement !== root) {
@@ -98,16 +252,21 @@ export function ComposerEditorBridge({
   }, [editor]);
 
   /** Menus and selection actions steal focus; insert at the caret the user left, after any selected text. */
-  const insertAtCaret = useCallback((insert: () => void) => {
+  const insertAtCaret = useCallback((insert: () => void, options?: InsertComposerToolOptions) => {
     if (!editor.isEditable()) return;
-    const saved = savedSelection.current;
-    let nextSelection: RangeSelection | null = null;
+    let nextSelection: SavedCaret | null = null;
     // Chromium 在 setBaseAndExtent 写入新选区时会同步触发 root 的 focus（早于 updateListener），
     // 需在插入提交期间屏蔽 onRootFocus，并直接记录插入后的目标选区。
     focusingFromBridge.current = true;
     try {
       editor.update(() => {
-        $restoreOrSelectEnd(saved);
+        if (options?.atOffset !== undefined) {
+          $selectRuntimeOffset(options.atOffset);
+        } else {
+          // 优先使用编辑器当前存活的实时选区，避免异步 selectionchange 尚未落入缓存时回退到旧位置。
+          const target = $captureLiveSelection(editor, true) ?? savedSelection.current;
+          $restoreOrSelectEnd(target);
+        }
         const selection = $getSelection();
         if ($isRangeSelection(selection) && !selection.isCollapsed()) {
           const [start, end] = selection.isBackward() ? [selection.focus, selection.anchor] : [selection.anchor, selection.focus];
@@ -115,16 +274,47 @@ export function ComposerEditorBridge({
         }
         insert();
         const after = $getSelection();
-        if ($isRangeSelection(after)) nextSelection = after.clone();
+        if ($isRangeSelection(after)) nextSelection = { selection: after.clone(), offset: $getSelectionEndOffset(after) };
       }, { discrete: true, tag: HISTORY_PUSH_TAG });
-      if (nextSelection) savedSelection.current = nextSelection;
+      if (nextSelection) {
+        savedSelection.current = nextSelection;
+        selectionVersion.current += 1;
+      }
     } finally {
       focusingFromBridge.current = false;
     }
     focusWithSelection(nextSelection ?? savedSelection.current);
   }, [editor, focusWithSelection]);
 
-  const insertTool = useCallback<InsertComposerTool>((tool) => insertAtCaret(() => $insertComposerTool(tool)), [insertAtCaret]);
+  const insertTool = useCallback<InsertComposerTool>((tool, options) => insertAtCaret(() => $insertComposerTool(tool), options), [insertAtCaret]);
+
+  const selectionActions = useCallback((): ComposerSelectionActions => ({
+    readTriggerOffset: (char: string) => editor.getEditorState().read(() => {
+      const live = $captureLiveSelection(editor) ?? savedSelection.current;
+      const offset = live?.offset;
+      if (offset === undefined) return undefined;
+      return findTriggerOffsetBeforeCaret($getRuntimeText(), offset, char);
+    }),
+    restoreOffset: (offset: number) => {
+      if (!editor.isEditable()) return;
+      let nextSelection: SavedCaret | null = null;
+      focusingFromBridge.current = true;
+      try {
+        editor.update(() => {
+          $selectRuntimeOffset(offset);
+          const after = $getSelection();
+          if ($isRangeSelection(after)) nextSelection = { selection: after.clone(), offset: $getSelectionEndOffset(after) };
+        }, { discrete: true });
+        if (nextSelection) {
+          savedSelection.current = nextSelection;
+          selectionVersion.current += 1;
+        }
+      } finally {
+        focusingFromBridge.current = false;
+      }
+      focusWithSelection(nextSelection ?? savedSelection.current);
+    },
+  }), [editor, focusWithSelection]);
 
   // "Add to chat" sets assistant-ui's composer quote; it becomes a chip where the caret was.
   useEffect(() => {
@@ -135,15 +325,18 @@ export function ComposerEditorBridge({
 
   const insertCommand = useCallback<InsertComposerCommand>((command) => {
     if (!editor.isEditable()) return;
-    let nextSelection: RangeSelection | null = null;
+    let nextSelection: SavedCaret | null = null;
     focusingFromBridge.current = true;
     try {
       editor.update(() => {
         $insertComposerCommand(command);
         const after = $getSelection();
-        if ($isRangeSelection(after)) nextSelection = after.clone();
+        if ($isRangeSelection(after)) nextSelection = { selection: after.clone(), offset: $getSelectionEndOffset(after) };
       }, { discrete: true, tag: HISTORY_PUSH_TAG });
-      if (nextSelection) savedSelection.current = nextSelection;
+      if (nextSelection) {
+        savedSelection.current = nextSelection;
+        selectionVersion.current += 1;
+      }
     } finally {
       focusingFromBridge.current = false;
     }
@@ -174,6 +367,7 @@ export function ComposerEditorBridge({
     }, COMMAND_PRIORITY_LOW);
     onReady?.(insertTool);
     onCommandReady?.(insertCommand);
+    onSelectionReady?.(selectionActions());
     return () => {
       unregisterKey();
       unregisterDelete();
@@ -181,8 +375,9 @@ export function ComposerEditorBridge({
       unregisterClick();
       onReady?.(null);
       onCommandReady?.(null);
+      onSelectionReady?.(null);
     };
-  }, [editor, insertTool, insertCommand, onReady, onCommandReady]);
+  }, [editor, insertTool, insertCommand, selectionActions, onReady, onCommandReady, onSelectionReady]);
 
   // assistant-ui's composer root focuses the input with a plain DOM focus when
   // its blank area (padding, the space below a short draft, gaps between
@@ -204,14 +399,25 @@ export function ComposerEditorBridge({
       pendingClick.current = { x: event.clientX, y: event.clientY };
     };
     const clearPendingClick = () => { pendingClick.current = null; };
+    const onRootBlur = () => {
+      clearPendingClick();
+      if (focusingFromBridge.current) return;
+      // 失焦前同步捕获仍残留在 root 内的 DOM 选区，防止异步 selectionchange 丢光标。
+      editor.getEditorState().read(() => {
+        const live = $captureLiveSelection(editor);
+        if (live) savedSelection.current = live;
+      });
+    };
     const onRootFocus = () => {
       if (!editor.isEditable() || focusingFromBridge.current || pointerInsideRoot) return;
+      const versionAtFocus = selectionVersion.current;
       const target = editor.getEditorState().read(() => {
         const current = $getSelection();
-        return $isRangeSelection(current) ? current.clone() : null;
+        return $isRangeSelection(current) ? { selection: current.clone(), offset: $getSelectionEndOffset(current) } : null;
       }) ?? savedSelection.current;
       queueMicrotask(() => {
-        if (!editor.isEditable() || pointerInsideRoot || ownerDoc.activeElement !== root) return;
+        // 若 focus 之后用户或代码已主动更新选区，不再用旧选区覆盖。
+        if (!editor.isEditable() || pointerInsideRoot || ownerDoc.activeElement !== root || selectionVersion.current !== versionAtFocus) return;
         editor.update(() => $restoreOrSelectEnd(target), { discrete: true });
       });
     };
@@ -222,6 +428,13 @@ export function ComposerEditorBridge({
       if (interactive && composer.contains(interactive)) return;
       // Cancel the default focus, but let popovers observe the outside press.
       event.preventDefault();
+      // 点击输入框文本区左侧内边距时应定位到开头，点击下方或外围空白区则保持上次光标。
+      const rootRect = root.getBoundingClientRect();
+      if (target.classList.contains("aui-composer-input") && rootRect.width > 0 &&
+          event.clientX <= rootRect.left && event.clientY >= rootRect.top && event.clientY <= rootRect.bottom) {
+        selectionActions().restoreOffset(0);
+        return;
+      }
       focusWithSelection(savedSelection.current);
     };
     composer.addEventListener("mousedown", onMouseDown);
@@ -229,7 +442,7 @@ export function ComposerEditorBridge({
     root.addEventListener("mousedown", onRootMouseDown);
     root.addEventListener("focus", onRootFocus);
     root.addEventListener("keydown", clearPendingClick);
-    root.addEventListener("blur", clearPendingClick);
+    root.addEventListener("blur", onRootBlur);
     ownerDoc.addEventListener("pointerup", clearPointerInsideRoot, true);
     ownerDoc.addEventListener("pointercancel", clearPointerInsideRoot, true);
     return () => {
@@ -238,11 +451,11 @@ export function ComposerEditorBridge({
       root.removeEventListener("mousedown", onRootMouseDown);
       root.removeEventListener("focus", onRootFocus);
       root.removeEventListener("keydown", clearPendingClick);
-      root.removeEventListener("blur", clearPendingClick);
+      root.removeEventListener("blur", onRootBlur);
       ownerDoc.removeEventListener("pointerup", clearPointerInsideRoot, true);
       ownerDoc.removeEventListener("pointercancel", clearPointerInsideRoot, true);
     };
-  }), [editor, focusWithSelection]);
+  }), [editor, focusWithSelection, selectionActions]);
   return null;
 }
 

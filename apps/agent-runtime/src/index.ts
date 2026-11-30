@@ -909,15 +909,22 @@ function scheduleGoalTask(sessionId: string, goalId: string, delay: number, task
 }
 
 function scheduleGoalContinuation(sessionId: string, goalId: string, epoch: number) {
-  scheduleGoalTask(sessionId, goalId, 0, () => {
+  scheduleGoalTask(sessionId, goalId, 0, async () => {
     const goal = goalRepo.get(goalId);
-    if (!goal || goal.sessionId !== sessionId || goal.status !== "active" || goal.epoch !== epoch || goal.waitingReason || queueRepo.list(sessionId).length > 0) return;
+    if (!goal || goal.sessionId !== sessionId || goal.status !== "active" || goal.epoch !== epoch || goal.waitingReason || queueRepo.list(sessionId).length > 0 || sessionHasActiveRun(runtimeCommandServices(), sessionId)) return;
     const options = goalRepo.getOptions(goalId);
-    return handle({
+    // 走内部调用以拦截并发竞态产生的 active run 冲突，避免向前端弹出无主错误横幅；真实错误仍抛出上报。
+    const error = await runInternal({
       type: "agent.run", requestId: crypto.randomUUID(), sessionId,
       message: `Continue working toward the goal. Inspect the current state, make the next useful changes, and call goal_complete only when the goal is fully verified. If a real blocker prevents progress, call goal_blocked with evidence.\n\nGoal: ${goal.objective}`,
       goal: true, goalContinuation: true, ...options,
     });
+    if (!error) return;
+    if (error === "session already has an active run") {
+      log.warn("goal continuation deferred because session already has an active run", { sessionId, goalId });
+      return;
+    }
+    throw new Error(error);
   });
 }
 

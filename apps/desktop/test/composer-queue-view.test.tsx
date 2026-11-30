@@ -3,6 +3,7 @@ import { AssistantRuntimeProvider, ComposerPrimitive, useExternalStoreRuntime, t
 import type { QueueItemInfo } from "@qone/protocol";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ComposerQueue } from "../src/components/assistant-ui/composer-queue";
+import { ComposerGoalBar } from "../src/components/assistant-ui/composer-goal-bar";
 import { ComposerAttachments } from "../src/components/assistant-ui/elements/attachment.aui";
 import { createQoneMessageQueue, setQoneMessageQueue, type QueueBundle } from "../src/lib/qone-message-queue";
 import { useMessageQueueAdapter } from "../src/lib/use-message-queue-adapter";
@@ -202,4 +203,35 @@ test("queued items keep command, tool, and inline quote chip rendering without e
   expect(markup).toContain('title="My MCP 查询状态"');
   expect(markup).not.toContain(":qone-command[");
   expect(markup).not.toContain(":qone-tool[");
+});
+
+test("goal bar uses the attached composer rail structure with distinct per-status attributes and controls", () => {
+  for (const [status, waitingReason, expectedAttr, expectPause, expectResume] of [
+    ["active", undefined, "active", true, false],
+    ["active", "waiting for CI", "waiting", false, true],
+    ["paused", undefined, "paused", false, true],
+    ["blocked", undefined, "blocked", false, true],
+    ["complete", undefined, "complete", false, false],
+  ] as const) {
+    Object.assign(serverState, {
+      goal: {
+        id: "g-1",
+        sessionId,
+        objective: "保持前端不变并对齐全部功能",
+        status,
+        waitingReason,
+        epoch: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    });
+    const markup = renderToStaticMarkup(<ComposerGoalBar />);
+    expect(markup).toContain("q-composer-rail q-composer-goal-rail");
+    expect(markup).toContain(`data-goal-status="${expectedAttr}"`);
+    expect(markup).toContain("保持前端不变并对齐全部功能");
+    expect(markup).toContain("q-composer-goal-badge");
+    expect(markup.includes('aria-label="暂停"') || markup.includes('aria-label="Pause"')).toBe(expectPause);
+    expect(markup.includes('aria-label="恢复"') || markup.includes('aria-label="Resume"')).toBe(expectResume);
+    expect(markup).not.toContain('type="submit"');
+  }
 });

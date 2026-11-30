@@ -37,14 +37,12 @@
   contain-intrinsic-size: auto 280px;
 }
 
-/* An expanded disclosure title scrolls with its content until it reaches the
-   top edge, then stays there fully visible (below the edge fade) so it can be
-   collapsed without scrolling back. Inside a nested scroll region it pins to
-   that region's own top. */
+/* 吸顶标题贴齐滚动容器顶部，避免在上方留出缝隙导致滚过的内容重新露出；
+   通过 --q-sticky-z 区分外层状态行与嵌套标题层级，避免子标题滚动时覆盖状态行。 */
 .q-disclosure-sticky {
   position: sticky;
-  top: var(--q-sticky-top, var(--q-thread-edge-fade));
-  z-index: 10;
+  top: var(--q-sticky-top, 0px);
+  z-index: var(--q-sticky-z, 10);
   background: var(--q-chat-bg, var(--background));
 }
 [data-scroll-region] { --q-sticky-top: 0px; }

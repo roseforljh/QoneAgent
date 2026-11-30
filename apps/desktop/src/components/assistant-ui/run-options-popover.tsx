@@ -225,9 +225,9 @@ export const RunOptionsPopover: FC = () => {
   return (
     <>
       <Popover.Root open={open} onOpenChange={setOpen}>
-        <span className="q-run-options-trigger-zone q-reveal-zone -m-1 inline-flex p-1">
+        <span className="q-run-options-trigger-zone inline-flex min-w-0 max-w-full">
           <Popover.Trigger asChild>
-            <button type="button" className="q-run-options-trigger" data-state={open ? "open" : "closed"} data-open={open} data-permission-mode={permissionMode} aria-label={`${t("composer.permissions")}：${modeLabel}`} aria-expanded={open}>
+            <button type="button" className="q-run-options-trigger" data-state={open ? "open" : "closed"} data-open={open} data-permission-mode={permissionMode} aria-label={`${t("composer.permissions")}：${modeLabel}`} title={`${t("composer.permissions")}：${modeLabel}`} aria-expanded={open}>
               <CodexIcon src={modeIcon} className="size-[15px] shrink-0" />
               <span>{modeLabel}</span>
             </button>
