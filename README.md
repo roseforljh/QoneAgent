@@ -1,6 +1,6 @@
 # QoneAgent
 
-基于 Pi 1.5.2（`@earendil-works/pi-*`）、Bun、React/Vite 和 Electron 45 的 Windows Desktop Agent。
+基于 [Pi 1.7.0](https://github.com/earendil-works/pi/releases/tag/v1.7.0)（`@earendil-works/pi-*`）、Bun、React/Vite 和 Electron 45 的 Windows Desktop Agent。
 
 ## 开发与验证
 
@@ -49,6 +49,14 @@ bun run apps/agent-runtime/test/smoke.ts
 新的 `Qone.md` 默认包含 Ponytail 全局规则，默认内容维护在 `apps/agent-runtime/src/default-global-instructions.md` 并随运行时打包，后续默认规则可继续追加到该文件。初始化只创建缺失文件，已有文字和主动清空的文件都不会被覆盖，也不会在每次启动时重复追加。Ponytail 小节受内置技能开关约束；关闭时运行时会在全局指导后明确要求忽略该小节，其他全局规则继续适用。技能更新按钮只更新技能文件，不覆盖用户维护的 `Qone.md`。修改全局提示词、在 `skills/installed/` 安装或删除技能后自动刷新，无需重启。
 
 固定 System Prompt 与 `Qone.md` 分开。运行时按 Identity → Behavior → Execution → Web Access → Coding → Verification → Safety → Communication 的显式顺序读取八个 Markdown 文件，统一换行并以两个换行拼接，作为 Pi 自定义 System Prompt 的首段；用户指导、项目规则、技能及工具上下文仍由现有机制放在后续部分。安装时从随运行时打包的 Markdown 创建缺失模块，保留已有内容；空白或不可读的模块会报错，额外文件不参与加载。相同版本和模块内容产生相同的固定前缀；完整请求仍会随任务上下文改变，实际缓存命中由模型服务决定。修改模块后重启开发运行时以刷新已存在的会话。
+
+## 模型与 Pi 运行时
+
+- Codex 通道使用 Pi 的缓存与连接恢复策略：GPT‑6.2 的系统提示词走可缓存前缀，支持的模型切换思考强度时保留前缀；Codex WebSocket 到期可重新连接。默认模型不变。实际缓存命中由供应商决定。
+- 「模型参数 → 获取配置」读取模型支持的思考档位。保存后，模型设置和聊天模型选择器使用这些档位；例如 Codex GPT‑6.2 不提供关闭思考，支持的 Gemini 4 Hydrogen / Neon 可用 `xhigh`。
+- 会话等待状态显示模型 HTTP 错误（如 429）；Pi 确认重试时显示次数。状态随请求恢复或结束清除，不把响应头写入聊天记录。
+- 生图继续走现有模型入口：给模型启用图片输出，然后将「图片 API 格式」选为 **OpenRouter Image**（基址 `https://openrouter.ai/api/v1`）或 **Radius / Pi Image**（Radius 基址 `https://radius.pi.dev/v1`）。填供应商提供的模型 ID 和 API Key；可设宽高比和分辨率，选 `auto` 由供应商决定。支持参考图的模型需启用图片输入。现有四种生图格式不变。
+- 取消读取和批量工具由 Pi 处理，无需 Qone 的旧读取补丁。`find` 的 `src/*.ts` 按搜索目录相对匹配，跨目录查找用 `**/src/*.ts`。Qone 继续使用自己的会话恢复和 MCP 客户端；Pi 的终端恢复和原生 Copilot 缓存功能不进入桌面流程。
 
 ## MCP 服务
 

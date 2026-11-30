@@ -82,11 +82,12 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
   const activeModel = selected ?? models[0];
   const activeConfig = modelConfigs.find((model) => model.id === activeModel?.id);
   const apiType = (activeConfig?.config.apiType as ProviderApiType | undefined) ?? "openai-compatible";
-  const thinkingOptions = thinkingLevelOptionsForApi(apiType);
+  const supportedThinkingLevels = activeConfig?.config.supportedThinkingLevels;
+  const thinkingOptions = thinkingLevelOptionsForApi(apiType, supportedThinkingLevels);
   const storedThinking = activeModel?.id ? runOptions?.thinkingByModel?.[activeModel.id] : undefined;
   const thinking = storedThinking === undefined
     ? defaultThinkingForModel(activeConfig?.config, apiType)
-    : normalizeThinkingLevel(storedThinking, apiType);
+    : normalizeThinkingLevel(storedThinking, apiType, supportedThinkingLevels);
   const thinkingIndex = Math.max(0, thinkingOptions.findIndex((option) => option.value === thinking));
   const displayLabel = activeModel?.label ?? t("chat.configureModel");
   const thinkingLabel = activeModel ? t(thinkingOptions[thinkingIndex]?.labelKey ?? "") : "";

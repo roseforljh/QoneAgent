@@ -39,6 +39,7 @@ export type ModelSettings = {
   maxOutput: number;
   maxContext: number;
   thinking: ThinkingLevel;
+  supportedThinkingLevels?: ThinkingLevel[];
   input: Capability[];
   output: Capability[];
   autoMetadata?: boolean;
@@ -83,23 +84,25 @@ export function thinkingLevelsForApi(apiType: ProviderApiType = "openai-compatib
   return [...protocolThinkingLevelsForApi(apiType)];
 }
 
-export function thinkingLevelOptionsForApi(apiType?: ProviderApiType) {
+export function thinkingLevelOptionsForApi(apiType?: ProviderApiType, supported?: unknown) {
   const allowed = new Set(thinkingLevelsForApi(apiType));
-  return thinkingLevelOptions.filter((option) => allowed.has(option.value));
+  const declared = Array.isArray(supported) && supported.length ? new Set(supported) : undefined;
+  const google = apiType === "google" || apiType === "google-vertex";
+  return thinkingLevelOptions.filter(({ value }) => allowed.has(value) && (declared ? declared.has(value) : !google || value !== "xhigh"));
 }
 
-export function normalizeThinkingLevel(value: unknown, apiType?: ProviderApiType): ThinkingLevel {
-  return normalizeThinkingLevelForApi(value, apiType);
+export function normalizeThinkingLevel(value: unknown, apiType?: ProviderApiType, supported?: unknown): ThinkingLevel {
+  return normalizeThinkingLevelForApi(value, apiType, thinkingLevelOptionsForApi(apiType, supported).map((option) => option.value));
 }
 
 /** The composer fallback when a model has no explicit thinking preference. */
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 
-export function defaultThinkingForModel(settings: { thinking?: unknown; metadataOverrides?: unknown } | undefined, apiType?: ProviderApiType): ThinkingLevel {
+export function defaultThinkingForModel(settings: { thinking?: unknown; metadataOverrides?: unknown; supportedThinkingLevels?: unknown } | undefined, apiType?: ProviderApiType): ThinkingLevel {
   const configured = settings?.thinking;
   const overrides = settings?.metadataOverrides;
   const explicit = Boolean(overrides && typeof overrides === "object" && !Array.isArray(overrides) && (overrides as Record<string, unknown>).thinking === true);
-  return normalizeThinkingLevel(explicit || (configured && configured !== "none") ? configured : DEFAULT_THINKING_LEVEL, apiType);
+  return normalizeThinkingLevel(explicit || (configured && configured !== "none") ? configured : DEFAULT_THINKING_LEVEL, apiType, settings?.supportedThinkingLevels);
 }
 
 function isGeminiProvider(apiType?: ProviderApiType): boolean {
@@ -148,8 +151,11 @@ export function parseModelsResponse(data: unknown): ProviderModel[] {
   }));
 }
 
-export function withResolvedModelSettings(model: ProviderModel, metadata: ModelMetadata, sources: ModelMetadataSources): ProviderModel {
-  return { ...model, settings: { ...modelSettingsFromMetadata(metadata, sources), ...(model.settings?.apiType ? { apiType: model.settings.apiType } : {}), ...(model.settings?.imageApiFormat ? { imageApiFormat: model.settings.imageApiFormat } : {}), ...(model.settings?.imageGeneration ? { imageGeneration: model.settings.imageGeneration } : {}), ...(model.settings?.speechGeneration ? { speechGeneration: model.settings.speechGeneration } : {}), ...(model.settings?.videoGeneration ? { videoGeneration: model.settings.videoGeneration } : {}), modelMetadata: model.settings?.modelMetadata } };
+export function withResolvedModelSettings(model: ProviderModel, metadata: ModelMetadata, sources: ModelMetadataSources, thinkingLevels?: string[]): ProviderModel {
+  const supportedThinkingLevels = thinkingLevels
+    ? thinkingLevelOptions.filter(({ value }) => thinkingLevels.includes(value)).map(({ value }) => value)
+    : model.settings?.supportedThinkingLevels;
+  return { ...model, settings: { ...modelSettingsFromMetadata(metadata, sources), supportedThinkingLevels, ...(model.settings?.apiType ? { apiType: model.settings.apiType } : {}), ...(model.settings?.imageApiFormat ? { imageApiFormat: model.settings.imageApiFormat } : {}), ...(model.settings?.imageGeneration ? { imageGeneration: model.settings.imageGeneration } : {}), ...(model.settings?.speechGeneration ? { speechGeneration: model.settings.speechGeneration } : {}), ...(model.settings?.videoGeneration ? { videoGeneration: model.settings.videoGeneration } : {}), modelMetadata: model.settings?.modelMetadata } };
 }
 
 function sameValue<T>(left: T, right: T): boolean {
@@ -179,7 +185,8 @@ export function mergeFetchedModel(existing: ProviderModel, fetched: ProviderMode
       ...current,
       maxOutput: refreshedValue(current.maxOutput, hasFetched("maxOutput") ? incoming.maxOutput : undefined, cached?.maxTokens, defaults.maxOutput, overrides.maxOutput),
       maxContext: refreshedValue(current.maxContext, hasFetched("maxContext") ? incoming.maxContext : undefined, cached?.contextWindow, defaults.maxContext, overrides.maxContext),
-      thinking: current.apiType || incoming.apiType ? normalizeThinkingLevel(current.thinking, current.apiType ?? incoming.apiType) : current.thinking,
+      thinking: current.thinking,
+      supportedThinkingLevels: incoming.supportedThinkingLevels ?? current.supportedThinkingLevels,
       input: refreshedValue(current.input, hasFetched("input") ? incoming.input : undefined, cached?.input?.length ? cachedSettings?.input : undefined, defaults.input, overrides.input),
       output: refreshedValue(current.output, hasFetched("output") ? incoming.output : undefined, cached?.output?.length ? cachedSettings?.output : undefined, defaults.output, overrides.output),
       ...(current.imageApiFormat ? { imageApiFormat: current.imageApiFormat } : {}),

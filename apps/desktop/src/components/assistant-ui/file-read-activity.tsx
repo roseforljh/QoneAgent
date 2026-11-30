@@ -85,11 +85,11 @@ export function extractFileReadTarget(toolName: string, args: unknown, result: u
   return { rawPath, name, mimeType, line, endLine };
 }
 
-function fileButtonLabel(target: FileReadTarget): string {
-  if (!target.line) return target.name;
+function fileButtonRange(target: FileReadTarget): string | undefined {
+  if (!target.line) return undefined;
   return target.endLine && target.endLine > target.line
-    ? `${target.name}:${target.line}–${target.endLine}`
-    : `${target.name}:${target.line}`;
+    ? `:${target.line}–${target.endLine}`
+    : `:${target.line}`;
 }
 
 export interface FileReadActivityRowProps {
@@ -161,7 +161,7 @@ export function FileReadActivityRow({
   } : undefined;
 
   const iconInfo = target ? fileTypeIconInfo(displayPath ?? target.name, target.mimeType ?? "") : undefined;
-  const buttonText = target ? fileButtonLabel(target) : undefined;
+  const lineRange = target ? fileButtonRange(target) : undefined;
   const openAriaLabel = displayPath
     ? (locale === "en" ? `Preview file: ${displayPath}` : `在右侧预览：${displayPath}`)
     : undefined;
@@ -170,7 +170,7 @@ export function FileReadActivityRow({
   const errorText = failed ? toolResultText(undefined, result, t("chat.toolFailed")) : "";
   const canExpandError = failed && Boolean(errorText.trim());
 
-  const fileButton = target && iconInfo && buttonText ? (
+  const fileButton = target && iconInfo ? (
     <WorkspacePathContextMenu path={displayPath ?? target.rawPath} onOpen={navigate}>
       <button
         type="button"
@@ -180,14 +180,21 @@ export function FileReadActivityRow({
         onClick={navigate}
         title={displayPath}
         aria-label={openAriaLabel}
-        className="group/file-btn inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border/55 bg-foreground/[0.035] px-1.5 py-0.5 text-[12.5px] leading-snug font-medium text-foreground/85 transition-[background-color,border-color,color] duration-150 hover:border-border/90 hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:hover:border-border/55 disabled:hover:bg-foreground/[0.035] disabled:hover:text-foreground/85"
+        className={`${navigate ? "group/file-btn cursor-pointer" : "cursor-default"} -ms-1 inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-transparent bg-transparent ps-1.5 pe-2 text-[12px] leading-none font-medium text-foreground/80 transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out motion-reduce:transition-none enabled:hover:border-foreground/[0.12] enabled:hover:bg-foreground/[0.055] enabled:hover:text-foreground enabled:hover:shadow-[0_1px_2px_rgba(0,0,0,0.05)] dark:enabled:hover:border-foreground/[0.14] dark:enabled:hover:bg-foreground/[0.075] dark:enabled:hover:shadow-[0_1px_3px_rgba(0,0,0,0.3)] enabled:active:scale-[0.98] enabled:active:bg-foreground/[0.09] focus-visible:border-foreground/20 focus-visible:bg-foreground/[0.06] focus-visible:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring`}
       >
         <CodexIcon
           src={iconInfo.icon}
           data-file-type-icon="true"
-          className={`size-3.5 shrink-0 ${iconInfo.colorClass}`}
+          className={`size-3.5 shrink-0 opacity-90 transition-opacity duration-150 group-hover/file-btn:opacity-100 ${iconInfo.colorClass}`}
         />
-        <ShimmerLabel active={glowing} className="min-w-0 truncate font-mono text-[12px]">{buttonText}</ShimmerLabel>
+        <ShimmerLabel active={glowing} className="min-w-0 truncate font-mono text-[12px] tracking-tight">
+          {target.name}
+          {lineRange && (
+            <span className="tabular-nums opacity-55 transition-opacity duration-150 group-hover/file-btn:opacity-75">
+              {lineRange}
+            </span>
+          )}
+        </ShimmerLabel>
       </button>
     </WorkspacePathContextMenu>
   ) : null;

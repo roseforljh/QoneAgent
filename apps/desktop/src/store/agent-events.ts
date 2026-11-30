@@ -133,6 +133,21 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
           });
         }
 
+        if (ev.runId && (ev.type === "model.request.response" || ev.type === "model.request.retry")) {
+          eventStore.setState((state) => {
+            const request = state.modelRequest;
+            if (!request || request.runId !== ev.runId || state.activeRunId !== ev.runId) return state;
+            if (ev.type === "model.request.response") {
+              if (typeof p?.status !== "number" || !Number.isInteger(p.status)) return state;
+              const errorStatus = p.status >= 400 ? p.status : undefined;
+              return { modelRequest: { ...request, errorStatus, retry: errorStatus ? request.retry : undefined } };
+            }
+            const retry = typeof p?.attempt === "number" && typeof p.maxAttempts === "number"
+              ? { attempt: p.attempt, maxAttempts: p.maxAttempts } : undefined;
+            return { modelRequest: { ...request, retry } };
+          });
+        }
+
         if (ev.type === "media.phase" && ev.runId === eventStore.getState().activeRunId) {
           const phase = p?.phase === "provider-processing" && p?.status === "started"
             ? "provider-processing"

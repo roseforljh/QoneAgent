@@ -89,7 +89,7 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
   const activityItems = useMemo(() => {
     return displayBlocks.map((block) => executionActivityItems(block.ranges, parts, toolCallsById));
   }, [displayBlocks, parts, toolCallsById]);
-  const requestStartedAt = useConversationStore((state) => state.modelRequest?.runId === runId ? state.modelRequest?.startedAt : undefined);
+  const request = useConversationStore((state) => messageRunning && state.modelRequest?.runId === runId ? state.modelRequest : undefined);
   const executionPhase = useConversationStore((state) => state.executionPhase?.runId === runId ? state.executionPhase?.phase : undefined);
   // 仅在流式运行期间订阅子代理与消息列表，避免已完成的历史消息产生多余重渲染。
   const sessionId = useConversationStore((state) => messageRunning ? state.currentSessionId : undefined);
@@ -107,16 +107,20 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
     hasCurrentText: finalAnswerStarted || latestVisiblePart?.type === "text" || latestVisiblePart?.type === "image"
       || latestVisiblePart?.type === "tool-call" && latestVisiblePart.toolName === "present" && !latestVisiblePart.isError,
     hasReasoning: latestVisiblePart?.type === "reasoning" && latestVisiblePart.status.type === "running",
-    parts, toolCallsById, requestStartedAt,
+    parts, toolCallsById, requestStartedAt: request?.startedAt,
   });
-  const executionDetail = executionPhase ? ({
+  const responseDetail = request?.errorStatus === 429 ? t("chat.modelRateLimited")
+    : request?.errorStatus ? t("chat.modelResponseError", { status: request.errorStatus }) : undefined;
+  const requestDetail = request?.retry
+    ? [responseDetail, t("chat.modelRetry", request.retry)].filter(Boolean).join(" · ") : responseDetail;
+  const executionDetail = requestDetail ?? (executionPhase ? ({
     preparing: t("chat.executionPreparing"),
     downloading: t("chat.executionDownloading"),
     "media-attachment": t("chat.executionMediaAttachment"),
     "provider-processing": t("chat.executionProviderProcessing"),
     "model-generation": t("chat.executionModelGeneration"),
     "external-tool": t("chat.executionExternalTool"),
-  } satisfies Record<ExecutionPhase, string>)[executionPhase] : undefined;
+  } satisfies Record<ExecutionPhase, string>)[executionPhase] : undefined);
   // 若末尾已有可见工具行/工具组，直接把等待光波复用在上面那一行，不再在下方重复渲染等待行。
   let awaitingActivityTarget: { blockIndex: number; itemIndex: number } | undefined;
   if (waitingPhase && displayBlocks.length > 0) {
@@ -144,7 +148,7 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
       }
     }
   }
-  const awaitingLabel = executionPhase === "provider-processing" ? executionDetail : undefined;
+  const awaitingLabel = requestDetail ?? (executionPhase === "provider-processing" ? executionDetail : undefined);
 
   const renderRange = (range: AssistantPartRange, awaitingNext = false) => {
     if (range.type === "reasoning") return <MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={{ Reasoning }} />;

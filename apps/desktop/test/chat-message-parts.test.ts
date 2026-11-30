@@ -313,6 +313,14 @@ test("reasoning streams separately, settles at block end and survives completed 
     const send = (type: string, payload: unknown) => emit({ type: "agent.event", event: event(type, payload) });
     send("model.request.started", {});
     expect(useStore.getState().modelRequest?.runId).toBe("run-1");
+    emit({ type: "agent.event", event: { ...event("model.request.response", { status: 503 }), runId: "another-run" } });
+    expect(useStore.getState().modelRequest?.errorStatus).toBeUndefined();
+    send("model.request.response", { status: 429 });
+    send("model.request.retry", { attempt: 1, maxAttempts: 3 });
+    expect(useStore.getState().modelRequest).toMatchObject({ errorStatus: 429, retry: { attempt: 1, maxAttempts: 3 } });
+    send("model.request.response", { status: 200 });
+    expect(useStore.getState().modelRequest?.errorStatus).toBeUndefined();
+    expect(useStore.getState().modelRequest?.retry).toBeUndefined();
     send("message.started", { message: { role: "assistant" } });
     send("message.block.started", { blockType: "reasoning", contentIndex: 0 });
     send("message.reasoning.delta", { delta: "分析", contentIndex: 0 });

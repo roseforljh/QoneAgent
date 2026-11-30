@@ -202,12 +202,15 @@ export class MessageRepo {
         .where(and(eq(messages.sessionId, sessionId), eq(messages.id, afterMessageId)))
         .get()
       : undefined;
+    // 定时任务在会话中独立运行，其消息仅用于界面展示，绝不进入主会话上下文恢复。
+    const notScheduled = sql`NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${messages.runId} AND r.origin = 'schedule')`;
     const where = boundary
       ? and(
         eq(messages.sessionId, sessionId),
         sql`(${messages.createdAt} > ${boundary.createdAt} OR (${messages.createdAt} = ${boundary.createdAt} AND rowid > ${boundary.rowid}))`,
+        notScheduled,
       )
-      : eq(messages.sessionId, sessionId);
+      : and(eq(messages.sessionId, sessionId), notScheduled);
     const rows = this.db
       .select({
         id: messages.id,
@@ -229,7 +232,12 @@ export class MessageRepo {
   /** Memory needs only visible conversation text; tool transcripts and UI notices are not input. */
   visibleTextBySession(sessionId: string) {
     return this.db.select({ role: messages.role, content: messages.content }).from(messages)
-      .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ["user", "assistant"]), sql`${messages.communication} IS NULL`))
+      .where(and(
+        eq(messages.sessionId, sessionId),
+        inArray(messages.role, ["user", "assistant"]),
+        sql`${messages.communication} IS NULL`,
+        sql`NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${messages.runId} AND r.origin = 'schedule')`,
+      ))
       .orderBy(messages.createdAt, sql`rowid`).all();
   }
 

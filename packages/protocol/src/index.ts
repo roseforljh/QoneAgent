@@ -383,6 +383,10 @@ export interface AgentCommunicationInfo {
   toTitle: string;
   /** Set when the card stands for a background shell command. */
   backgroundJobId?: string;
+  /** 本次触发实际使用的模型 ID（如 provider/model），用于展示定时任务执行模型。 */
+  model?: string;
+  /** 本次触发实际使用的思考强度。 */
+  thinking?: RunThinkingLevel;
 }
 
 export interface BackgroundShellJobInfo {
@@ -826,7 +830,7 @@ export interface McpOAuthInfo {
 export type PermissionDecision = "allow" | "ask" | "deny";
 export type RunPermissionMode = "ask" | "auto" | "full";
 export type RunThinkingLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-const GEMINI_THINKING_LEVELS = ["none", "minimal", "low", "medium", "high"] as const;
+const GEMINI_THINKING_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
 const API_THINKING_LEVELS: Record<ProviderApiType, readonly RunThinkingLevel[]> = {
   "openai-compatible": ["none", "low", "medium", "high"],
   codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
@@ -839,8 +843,8 @@ export function thinkingLevelsForApi(apiType: ProviderApiType = "openai-compatib
   return API_THINKING_LEVELS[apiType] ?? API_THINKING_LEVELS["openai-compatible"];
 }
 
-export function normalizeThinkingLevelForApi(value: unknown, apiType: ProviderApiType = "openai-compatible"): RunThinkingLevel {
-  const available = thinkingLevelsForApi(apiType);
+export function normalizeThinkingLevelForApi(value: unknown, apiType: ProviderApiType = "openai-compatible", modelLevels?: readonly RunThinkingLevel[]): RunThinkingLevel {
+  const available = modelLevels?.length ? modelLevels : thinkingLevelsForApi(apiType);
   if (available.includes(value as RunThinkingLevel)) return value as RunThinkingLevel;
   const order: readonly RunThinkingLevel[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
   const requestedIndex = order.indexOf(value as RunThinkingLevel);

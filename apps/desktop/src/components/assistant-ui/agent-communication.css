@@ -66,6 +66,34 @@
   opacity: 0.45;
 }
 
+.q-agent-communication-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 3.5%, transparent);
+  color: color-mix(in oklab, var(--foreground) 72%, transparent);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.q-agent-communication-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.q-agent-communication-model-effort {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
 .q-agent-communication-content {
   min-width: 0;
   color: color-mix(in oklab, var(--foreground) 85%, transparent);

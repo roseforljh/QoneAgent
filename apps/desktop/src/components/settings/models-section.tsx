@@ -55,8 +55,8 @@ function ModelEditorDialog({ open, provider, model, onClose, onSaved, onDeleted 
   const imageApiFormat = settings.imageApiFormat ?? detectedImage.format;
   const visibleInput = settings.input;
   const visibleOutput: Capability[] = isVertex ? ["text"] : isImageModel && !settings.metadataOverrides?.output && (settings.metadataSources?.output ?? "default") === "default" ? ["image"] : settings.output;
-  const thinkingOptions = thinkingLevelOptionsForApi(apiType);
-  const selectedThinking = normalizeThinkingLevel(settings.thinking, apiType);
+  const thinkingOptions = thinkingLevelOptionsForApi(apiType, settings.supportedThinkingLevels);
+  const selectedThinking = normalizeThinkingLevel(settings.thinking, apiType, settings.supportedThinkingLevels);
   const videoApiFormat = settings.videoGeneration?.format ?? (apiType === "google" ? "google-veo" : "");
   const videoApiOptions = [
     ...(apiType === "google" ? [{ value: "google-veo", label: t("model.videoApiGoogleNative") }] : [{ value: "", label: t("model.videoApiUnconfigured") }]),
@@ -69,13 +69,29 @@ function ModelEditorDialog({ open, provider, model, onClose, onSaved, onDeleted 
       ? { ...(current.metadataOverrides ?? {}), [key]: true }
       : current.metadataOverrides,
   }));
-  const updateApiType = (value: ProviderApiType) => setSettings((current) => withProviderInputDefaults({
-    ...current,
-    apiType: value,
-    thinking: normalizeThinkingLevel(current.thinking, value),
-    videoGeneration: current.videoGeneration?.format === "google-veo" && value !== "google"
-      ? { ...current.videoGeneration, format: undefined } : current.videoGeneration,
-  }, value));
+  const invalidateFetch = () => {
+    fetchSequence.current++;
+    setFetching(false);
+    setStatus(null);
+  };
+  const updateName = (value: string) => {
+    setName(value);
+    if (value.trim() === name.trim()) return;
+    invalidateFetch();
+    update("supportedThinkingLevels", undefined);
+  };
+  const updateApiType = (value: ProviderApiType) => {
+    if (value === apiType) return;
+    invalidateFetch();
+    setSettings((current) => withProviderInputDefaults({
+      ...current,
+      apiType: value,
+      supportedThinkingLevels: undefined,
+      thinking: normalizeThinkingLevel(current.thinking, value),
+      videoGeneration: current.videoGeneration?.format === "google-veo" && value !== "google"
+        ? { ...current.videoGeneration, format: undefined } : current.videoGeneration,
+    }, value));
+  };
   const toggleCapability = (kind: "input" | "output", value: Capability) => {
     const selected = kind === "input" ? visibleInput : visibleOutput;
     update(kind, selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value]);
@@ -148,7 +164,7 @@ function ModelEditorDialog({ open, provider, model, onClose, onSaved, onDeleted 
         </div>
         <ModelSourceSummary settings={settings} isImageModel={isImageModel} />
         <div className="settings-form-grid">
-          <label className="is-wide">{t("model.name")}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("model.namePlaceholder")} /></label>
+          <label className="is-wide">{t("model.name")}<input value={name} onChange={(event) => updateName(event.target.value)} placeholder={t("model.namePlaceholder")} /></label>
           <label className="is-wide">{t("model.apiType")}<QoneSelect value={apiType} disabled={provider.apiType === "google-vertex"} onChange={(value) => updateApiType(value as ProviderApiType)} options={Object.entries(providerApiLabelKeys).map(([value, key]) => ({ value, label: t(key) }))} ariaLabel={t("model.apiType")} /></label>
           {!isImageModel && <>
             <label>{t("model.maxOutput")}<input type="number" min="1" value={settings.maxOutput} onChange={(event) => update("maxOutput", Math.max(1, Number(event.target.value) || 1))} /></label>
@@ -192,7 +208,7 @@ function ImageGenerationEditor({ format, modelName, value, onChange, onFormatCha
     <QoneSelect value={selected} onChange={change} options={options.map((item) => ({ value: item, label: item }))} ariaLabel={label} />;
   const count = (max?: number) => <label><span>{t("model.imageCount")}</span><QoneSelect value={typeof current.n === "number" ? "manual" : "auto"} onChange={(next) => set("n", next === "auto" ? "auto" : 1)} options={[{ value: "auto", label: "auto" }, { value: "manual", label: t("model.imageManualCount") }]} ariaLabel={t("model.imageCount")} />{typeof current.n === "number" ? <input type="number" min="1" {...(max ? { max } : {})} value={current.n} onChange={(event) => set("n", Math.min(max ?? Number.MAX_SAFE_INTEGER, Math.max(1, Number(event.target.value) || 1)))} aria-label={t("model.imageManualCount")} /> : <small className="settings-image-field-hint">{t("model.imageAutoCountHint")}</small>}</label>;
   return <div className="settings-form-grid is-wide" aria-label={t("model.imageParameters")}>
-    <label className="is-wide"><span>{t("model.imageApiFormat")}</span><QoneSelect value={format} onChange={(next) => onFormatChange(next as ImageApiFormat)} options={[{ value: "openai-image", label: "OpenAI Image" }, { value: "gemini-image", label: "Gemini Image" }, { value: "qwen-image", label: "Qwen Image" }, { value: "seedream-image", label: "Seedream Image" }]} ariaLabel={t("model.imageApiFormat")} /></label>
+    <label className="is-wide"><span>{t("model.imageApiFormat")}</span><QoneSelect value={format} onChange={(next) => onFormatChange(next as ImageApiFormat)} options={[{ value: "openai-image", label: "OpenAI Image" }, { value: "gemini-image", label: "Gemini Image" }, { value: "qwen-image", label: "Qwen Image" }, { value: "seedream-image", label: "Seedream Image" }, { value: "openrouter-images", label: "OpenRouter Image" }, { value: "pi-image", label: "Radius / Pi Image" }]} ariaLabel={t("model.imageApiFormat")} /></label>
     {format === "openai-image" && <>
       <label><span>{t("model.imageSize")}</span><QoneSelect value={customSize ? "custom" : current.size ?? "auto"} onChange={(next) => set("size", next === "custom" ? "" : next)} options={[...commonSizes.map((item) => ({ value: item, label: item })), { value: "custom", label: t("model.imageCustomSize") }]} ariaLabel={t("model.imageSize")} />{customSize && <input value={current.size ?? ""} onChange={(event) => set("size", event.target.value)} placeholder="WIDTHxHEIGHT" aria-label={t("model.imageCustomSize")} />}</label>
       <label><span>{t("model.imageQuality")}</span>{select(t("model.imageQuality"), current.quality ?? "auto", qualityOptions, (next) => set("quality", next as ImageGenerationSettings["quality"]))}</label>
@@ -201,7 +217,7 @@ function ImageGenerationEditor({ format, modelName, value, onChange, onFormatCha
       {(current.outputFormat === "jpeg" || current.outputFormat === "webp") && <label><span>{t("model.imageCompression")}</span><input type="number" min="0" max="100" value={current.outputCompression ?? ""} onChange={(event) => set("outputCompression", event.target.value === "" ? undefined : Math.min(100, Math.max(0, Number(event.target.value))))} /></label>}
       {count(10)}
     </>}
-    {format === "gemini-image" && <>
+    {(format === "gemini-image" || format === "openrouter-images" || format === "pi-image") && <>
       <label><span>{t("model.imageAspectRatio")}</span>{select(t("model.imageAspectRatio"), current.aspectRatio ?? "auto", ["auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"], (next) => set("aspectRatio", next))}</label>
       <label><span>{t("model.imageSize")}</span>{select(t("model.imageSize"), current.imageSize ?? "auto", ["auto", "1K", "2K", "4K"], (next) => set("imageSize", next))}</label>
     </>}

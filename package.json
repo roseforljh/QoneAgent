@@ -7,13 +7,13 @@
     "packages/*"
   ],
   "overrides": {
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-agent-core": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-telemetry": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
-    "@earendil-works/pi-codemode": "1.5.2"
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-telemetry": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
+    "@earendil-works/pi-codemode": "1.7.0"
   },
   "scripts": {
     "dev": "bun scripts/dev.ts",
@@ -33,7 +33,6 @@
     "typescript": "^7.0.2"
   },
   "patchedDependencies": {
-    "@earendil-works/pi-coding-agent@1.5.2": "patches/@earendil-works%2Fpi-coding-agent@1.5.2.patch",
     "@assistant-ui/react@0.15.36": "patches/@assistant-ui%2Freact@0.15.36.patch",
     "@assistant-ui/react-lexical@0.2.23": "patches/@assistant-ui%2Freact-lexical@0.2.23.patch",
     "@assistant-ui/core@0.3.36": "patches/@assistant-ui%2Fcore@0.3.36.patch",

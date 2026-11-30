@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { runToolCall } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { runAgentLoop, runToolCall } from "@earendil-works/pi-agent-core";
+import { createFauxCore, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { McpManager } from "@qone/mcp";
 import type { ModelConfigInfo } from "@qone/protocol";
@@ -66,7 +66,7 @@ function mcpTool(
   return { tool, calls };
 }
 
-describe("Pi 1.5 pi-schema compatibility", () => {
+describe("Pi tool schema compatibility", () => {
   test("plain TypeBox schemas still enforce required fields and coerce numbers", async () => {
     const calls: unknown[] = [];
     const tool = {
@@ -217,6 +217,26 @@ describe("Pi 1.5 pi-schema compatibility", () => {
     } finally {
       await adapter.disposeSession("codemode-schema");
     }
+  });
+
+  test("cancelling a tool batch records an aborted result for the unstarted tool", async () => {
+    const faux = createFauxCore({ provider: "qone-batch-abort" });
+    faux.setResponses([fauxAssistantMessage([
+      fauxToolCall("first", {}, { id: "first" }),
+      fauxToolCall("second", {}, { id: "second" }),
+    ])]);
+    const controller = new AbortController();
+    const executeSecond = () => { throw new Error("second tool must not run"); };
+    const first = { name: "first", label: "First", description: "Cancel the batch", parameters: Type.Object({}),
+      execute: async () => { controller.abort(); return { content: [], details: {} }; } };
+    const messages = await runAgentLoop([{ role: "user", content: "start", timestamp: 0 }], {
+      messages: [], tools: [first, { ...first, name: "second", execute: executeSecond }],
+    }, { model: faux.getModel(), toolExecution: "sequential", convertToLlm: (items) => items as import("@earendil-works/pi-ai").Message[] },
+    () => {}, controller.signal, faux.streamSimple);
+
+    const results = messages.filter((message) => message.role === "toolResult");
+    expect(results.map(({ toolCallId }) => toolCallId)).toEqual(["first", "second"]);
+    expect(results[1]).toMatchObject({ isError: true, content: [{ type: "text", text: "Operation aborted" }] });
   });
 
   test("adaptTool forwards the abort signal to client.callTool", async () => {

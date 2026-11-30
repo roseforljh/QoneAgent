@@ -434,7 +434,11 @@ const adapter = new PiAdapter((event) => eventBus.emit({
   // Every provider request lands here once, whether it came from a chat or a summary call.
   usageObserved: (sessionId, usage, source) => executionStats.observe(sessionId, usage, source),
   executionAdvice: (provider, model, tool, args) => executionAnalysis.advice(provider, model, tool, args),
-  executionModel: (runId, model) => runRepo.setModel(runId, model),
+  executionModel: (runId, model) => {
+    runRepo.setModel(runId, model);
+    const run = runRepo.get(runId);
+    if (run?.origin === "schedule") sendMessages(run.sessionId);
+  },
   sideConversationOwner: (sideSessionId) => sideConversations.parent(sideSessionId),
   serverTools: (workspacePath, serverIds, sessionId) => servers.tools(workspacePath, serverIds, (serverId) => secretInputs.env(sessionId, serverId)),
   deliveryTools: (sessionId, workspacePath, activeRunId) => [fileDelivery.tool(sessionId, workspacePath, activeRunId)],
@@ -834,19 +838,30 @@ function sendMessages(sessionId: string, requestId?: string, sendEvent: typeof s
   const history = messageRepo.listForDisplay(sessionId);
   const messageIds = new Set(history.map((message) => message.id));
   const compactions = eventRepo.listCompactions(sessionId).filter((marker) => messageIds.has(marker.throughMessageId));
-  const activeRun = runRepo.listBySession(sessionId).find((run) => ["created", "running", "waiting_approval", "paused"].includes(run.status));
+  const sessionRuns = runRepo.listBySession(sessionId);
+  const activeRun = sessionRuns.find((run) => ["created", "running", "waiting_approval", "paused"].includes(run.status));
+  const runModelById = new Map(sessionRuns.flatMap((run) => run.model ? [[run.id, run.model] as const] : []));
+  for (const row of history) {
+    if (row.runId && row.model && !runModelById.has(row.runId)) runModelById.set(row.runId, row.model);
+  }
   const live = activeRun ? liveAssistantByRun.get(activeRun.id) : undefined;
   sendEvent({
     type: "session.messages", requestId, sessionId,
-    messages: history.map((m) => ({
-      id: m.id, sessionId: m.sessionId, runId: m.runId ?? undefined,
-      role: m.role, content: m.content,
-      quote: m.quote ? JSON.parse(m.quote) as MessageQuoteInfo : undefined,
-      communication: m.communication ? JSON.parse(m.communication) as AgentCommunicationInfo : undefined,
-      parts: m.parts ? JSON.parse(m.parts) as AssistantMessagePart[] : undefined,
-      attachments: m.attachments ? JSON.parse(m.attachments) : undefined,
-      model: m.model ?? undefined, goalId: m.goalId ?? undefined, createdAt: m.createdAt,
-    })),
+    messages: history.map((m) => {
+      const parsed = m.communication ? JSON.parse(m.communication) as AgentCommunicationInfo : undefined;
+      const fallbackModel = parsed?.fromId.startsWith("schedule:") && !parsed.model
+        ? m.model ?? (m.runId ? runModelById.get(m.runId) : undefined)
+        : undefined;
+      return {
+        id: m.id, sessionId: m.sessionId, runId: m.runId ?? undefined,
+        role: m.role, content: m.content,
+        quote: m.quote ? JSON.parse(m.quote) as MessageQuoteInfo : undefined,
+        communication: parsed ? (fallbackModel ? { ...parsed, model: fallbackModel } : parsed) : undefined,
+        parts: m.parts ? JSON.parse(m.parts) as AssistantMessagePart[] : undefined,
+        attachments: m.attachments ? JSON.parse(m.attachments) : undefined,
+        model: m.model ?? undefined, goalId: m.goalId ?? undefined, createdAt: m.createdAt,
+      };
+    }),
     compactions,
     ...(activeRun && live ? { streaming: { runId: activeRun.id, content: live.content, parts: live.parts, messageSequence: live.messageSequence, sequence: live.sequence } } : {}),
   });

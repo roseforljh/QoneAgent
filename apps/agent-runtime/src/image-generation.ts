@@ -1,3 +1,7 @@
+import type { ImageModel, ImagesContext } from "@earendil-works/pi-ai";
+import { generateImages as generateOpenRouterImages } from "@earendil-works/pi-ai/api/openrouter-images";
+import { generateImages as generatePiImages } from "@earendil-works/pi-ai/api/pi-image";
+import { getBuiltinImageModels } from "@earendil-works/pi-ai/providers/all";
 import { modelBaseUrl, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo } from "@qone/protocol";
 
 export type GeneratedImagePart =
@@ -202,7 +206,8 @@ export function buildImageGenerationRequest(input: ImageGenerationRequest): { ur
   if (input.format === "openai-image") return buildOpenAiRequest(input);
   if (input.format === "gemini-image") return buildGeminiRequest(input);
   if (input.format === "qwen-image") return buildQwenRequest(input);
-  return buildSeedreamRequest(input);
+  if (input.format === "seedream-image") return buildSeedreamRequest(input);
+  throw new Error(`Image format ${input.format} uses the Pi SDK request adapter`);
 }
 
 function imageMime(outputFormat: string): string {
@@ -289,7 +294,41 @@ async function pollDashScope(responsePayload: unknown, input: ImageGenerationReq
   throw new Error("Qwen image task timed out");
 }
 
+async function generateWithPi(input: ImageGenerationRequest, api: "openrouter-images" | "pi-image"): Promise<GeneratedImagePart[]> {
+  const raw = settingsOf(input.config);
+  const endpoint = new URL(baseUrl(input.config, input.format));
+  endpoint.search = "";
+  const url = endpoint.href.replace(/\/+$/, "");
+  const catalog = getBuiltinImageModels(api === "openrouter-images" ? "openrouter" : "radius")
+    .find((model) => model.id === input.config.model && model.baseUrl.replace(/\/+$/, "") === url);
+  const model: ImageModel<typeof api> = {
+    type: "image", id: input.config.model, name: input.config.model, provider: input.config.provider, api, baseUrl: url,
+    input: Array.isArray(raw.input) ? ["text", ...(raw.input.includes("image") ? ["image" as const] : [])] : catalog?.input ?? ["text"],
+    output: Array.isArray(raw.output) ? ["image", ...(raw.output.includes("text") ? ["text" as const] : [])] : catalog?.output ?? ["image"],
+    cost: catalog?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const context: ImagesContext = { input: [{ type: "text", text: promptText(input.prompt) }] };
+  for (const attachment of imageAttachments(input.attachments)) {
+    if (!model.input.includes("image")) throw new Error(`Image model ${model.id} does not support reference images`);
+    const parsed = dataUrlToParts(attachment.data);
+    if (!parsed) throw new Error(`Unsupported image attachment: ${attachment.name}`);
+    context.input.push({ type: "image", ...parsed });
+  }
+  const settings = imageSettings(input.config);
+  const optional = (value: unknown) => value === "auto" ? undefined : stringValue(value);
+  const generate = api === "openrouter-images" ? generateOpenRouterImages : generatePiImages;
+  const result = await generate(model, context, {
+    apiKey: input.apiKey, signal: input.signal, fetch: input.fetchImpl, maxRetries: 0,
+    aspectRatio: optional(settings.aspectRatio), size: optional(settings.imageSize),
+  });
+  input.signal.throwIfAborted();
+  if (result.stopReason !== "stop") throw new Error(result.errorMessage ?? "Image generation failed");
+  if (!result.output.some((part) => part.type === "image")) throw new Error("Image API returned no image data");
+  return result.output.map((part) => part.type === "text" ? part : { type: "image", image: `data:${part.mimeType};base64,${part.data}` });
+}
+
 export async function generateImage(input: ImageGenerationRequest): Promise<GeneratedImagePart[]> {
+  if (input.format === "openrouter-images" || input.format === "pi-image") return generateWithPi(input, input.format);
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const request = buildImageGenerationRequest(input);
   const response = await fetchImpl(request.url, request.init);

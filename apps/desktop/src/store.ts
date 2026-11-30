@@ -137,7 +137,7 @@ export interface AgentState {
   queueItems: QueueItemInfo[];
   queueLoadedSessionId?: string;
   editingQueueItem?: QueueItemInfo;
-  modelRequest?: { runId: string; startedAt: number };
+  modelRequest?: { runId: string; startedAt: number; errorStatus?: number; retry?: { attempt: number; maxAttempts: number } };
   executionPhase?: ExecutionPhaseState;
   streaming: string;
   streamingParts: AssistantMessagePart[];
@@ -728,7 +728,7 @@ export const useStore = create<AgentState>((set, get, api) => {
     const modelConfig = get().modelConfigs.find((item) => item.id === model)?.config;
     const apiType = modelConfig?.apiType as ProviderApiType | undefined;
     const requestedThinking = model ? options?.thinkingByModel?.[model] : undefined;
-    const thinking = model ? normalizeThinkingLevel(requestedThinking ?? defaultThinkingForModel(modelConfig, apiType), apiType) : undefined;
+    const thinking = model ? normalizeThinkingLevel(requestedThinking ?? defaultThinkingForModel(modelConfig, apiType), apiType, modelConfig?.supportedThinkingLevels) : undefined;
     const permissionMode = options?.permissionMode ?? DEFAULT_RUN_PERMISSION_MODE;
     serverIds ??= [...(options?.serverIds ?? [])];
     const requestId = rid();

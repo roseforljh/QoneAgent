@@ -42,8 +42,12 @@ describe("Pi built-in Windows coding tools", () => {
       const grep = await execute(createGrepTool(root), { pattern: "gamma", path: "." });
       expect(asText(grep)).toContain("sample.txt");
 
-      const find = await execute(createFindTool(root), { pattern: "**/*.txt", path: "." });
-      expect(asText(find)).toContain("sample.txt");
+      const nested = path.join(root, "pkg", "src");
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(path.join(nested, "nested.txt"), "nested");
+      const find = createFindTool(root);
+      expect(asText(await execute(find, { pattern: "./src/*.txt", path: "." })).trim()).toBe("src/sample.txt");
+      expect(asText(await execute(find, { pattern: "**/src/*.txt", path: "." })).split("\n")).toEqual(["pkg/src/nested.txt", "src/sample.txt"]);
 
       const ls = await execute(createLsTool(root), { path: "." });
       expect(asText(ls)).toContain("out.txt");

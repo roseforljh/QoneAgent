@@ -38,7 +38,7 @@ export function resumeInterruptedRuns(recovered: readonly RecoveredRun[], deps: 
 }) {
   for (const { meta } of recovered) {
     const session = deps.sessions.get(meta.sessionId);
-    if (meta.origin === "recovery" || !session || deps.busy(session.id)) continue;
+    if (meta.origin === "recovery" || meta.origin === "schedule" || !session || deps.busy(session.id)) continue;
     if (meta.goalId) {
       const goal = deps.goals.get(meta.goalId);
       if (goal?.status === "active" && !goal.waitingReason) deps.continueGoal(session.id, goal.id, goal.epoch);

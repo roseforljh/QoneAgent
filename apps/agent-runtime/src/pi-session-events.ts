@@ -100,7 +100,11 @@ export function subscribeSessionEvents(ctx: SessionSubscriptionContext): (runId:
       } else return;
     } else if (e.type === "message_end") protocolType = "message.completed";
     else if (e.type === "turn_start") protocolType = "model.request.started";
-    else if (e.type === "tool_execution_start") {
+    else if (e.type === "auto_retry_start" || e.type === "auto_retry_end") {
+      if (!runId) return;
+      protocolType = "model.request.retry";
+      protocolPayload = e.type === "auto_retry_start" ? { attempt: raw.attempt, maxAttempts: raw.maxAttempts } : {};
+    } else if (e.type === "tool_execution_start") {
       protocolType = "tool.started";
       protocolPayload = { toolCallId: raw.toolCallId, parentToolCallId: raw.parentToolCallId, toolName: toolNameByModelName.get(String(raw.toolName ?? "")) ?? raw.toolName, args: raw.args ?? raw.input };
     } else if (e.type === "tool_execution_update") {

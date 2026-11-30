@@ -267,7 +267,7 @@ function thinkingMapFromMetadata(metadata: ModelMetadata, api: PiApi): ThinkingL
   const map: ThinkingLevelMap = {};
   map.off = values.has("none") || hasToggle ? "none" : null;
   for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
-    if ((api === "google-generative-ai" || api === "google-vertex") && (level === "xhigh" || level === "max")) {
+    if ((api === "google-generative-ai" || api === "google-vertex") && level === "max") {
       map[level] = null;
     } else {
       map[level] = values.has(level) ? level : null;

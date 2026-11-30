@@ -53,6 +53,6 @@ export async function resolveModelSettings(provider: ProviderProfile, models: Pr
   const byId = new Map(resolved.map((item) => [item.id, item]));
   return models.map((model) => {
     const item = byId.get(model.id);
-    return item ? withResolvedModelSettings(model, item.metadata, item.sources) : model;
+    return item ? withResolvedModelSettings(model, item.metadata, item.sources, item.thinkingLevels) : model;
   });
 }

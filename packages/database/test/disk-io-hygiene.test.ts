@@ -60,6 +60,15 @@ describe("disk I/O hygiene", () => {
       expect(sliced.slicedAfterBoundary).toBe(true);
       expect(sliced.rows.map((r) => r.id)).toEqual([m2.id]);
 
+      const scheduledRun = runs.create(session.id, { origin: "schedule" });
+      const mScheduledUser = messages.add(session.id, "user", "cron prompt", scheduledRun.id, "p/m");
+      const mScheduledAssistant = messages.add(session.id, "assistant", "cron reply", scheduledRun.id, "p/m", undefined, undefined, undefined, undefined, undefined, { role: "assistant", content: "cron reply" });
+      expect(messages.listForDisplay(session.id).map((r) => r.id)).toContain(mScheduledUser.id);
+      expect(messages.listForDisplay(session.id).map((r) => r.id)).toContain(mScheduledAssistant.id);
+      expect(messages.listForContextRestore(session.id).rows.map((r) => r.id)).toEqual([m1.id, m2.id]);
+      expect(messages.listForContextRestore(session.id, m1.id).rows.map((r) => r.id)).toEqual([m2.id]);
+      expect(messages.visibleTextBySession(session.id).map((r) => r.content)).toEqual(["old", "new"]);
+
       const run = runs.create(session.id);
       const t1 = toolCalls.start(run.id, "powershell", { command: "dir" }, "c1");
       toolCalls.finish(t1.id, "success", { output: "huge" });

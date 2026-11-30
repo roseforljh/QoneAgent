@@ -646,7 +646,7 @@ export class PiAdapter {
       });
     });
   }
-  private async createSession(sessionId: string, cwd?: string, modelName?: string, thinkingOverride?: RunThinkingLevel, eventSessionId = sessionId, mcpServerId?: string, subagentDepth = 0, subagentRunId?: string, goalId?: string, goalEpoch?: number, goalRunId?: string, serverIds?: string[]): Promise<AgentSession> {
+  private async createSession(sessionId: string, cwd?: string, modelName?: string, thinkingOverride?: RunThinkingLevel, eventSessionId = sessionId, mcpServerId?: string, subagentDepth = 0, subagentRunId?: string, goalId?: string, goalEpoch?: number, goalRunId?: string, serverIds?: string[], freshContext = false): Promise<AgentSession> {
     const scope = [...new Set(serverIds ?? [])].sort();
     const scopeKey = JSON.stringify(scope);
     const modelKey = modelName ? splitModelName(modelName).join("/") : undefined;
@@ -655,8 +655,8 @@ export class PiAdapter {
     const thinking = override ? (override === "none" ? "off" : override) : modelName ? this.thinkingLevelForModel(modelName) : undefined;
     const existing = this.sessions.get(sessionId);
     if (existing) {
-      if (mcpServerId && !existing.isIdle) throw new Error("session is busy");
-      if ((mcpServerId || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.serverScopes.get(existing) !== scopeKey)) && existing.isIdle) {
+      if ((mcpServerId || freshContext) && !existing.isIdle) throw new Error("session is busy");
+      if ((mcpServerId || freshContext || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.serverScopes.get(existing) !== scopeKey)) && existing.isIdle) {
         await this.disposeSession(sessionId);
       } else {
       if (modelName) {
@@ -667,7 +667,7 @@ export class PiAdapter {
         const currentModel = existing.agent.state.model;
         if (currentModel && `${currentModel.provider}/${currentModel.id}` !== modelName && existing.isIdle) {
           await this.disposeSession(sessionId);
-          return this.createSession(sessionId, cwd, modelName, thinkingOverride, eventSessionId, mcpServerId, subagentDepth, subagentRunId, goalId, goalEpoch, goalRunId, serverIds);
+          return this.createSession(sessionId, cwd, modelName, thinkingOverride, eventSessionId, mcpServerId, subagentDepth, subagentRunId, goalId, goalEpoch, goalRunId, serverIds, freshContext);
         }
         await existing.setModel(nextModel);
          if (thinking) existing.setThinkingLevel(thinking);
@@ -820,14 +820,15 @@ export class PiAdapter {
       model = modelRuntime.getModel(provider, modelId);
       if (!model) throw new Error(`configured model not found: ${modelName}`);
     }
-    const restoredMessages = isolated ? [] : this.restoreMessages?.(sessionId, this.activeRunIds.get(sessionId)) ?? [];
+    const restoredMessages = isolated || freshContext ? [] : this.restoreMessages?.(sessionId, this.activeRunIds.get(sessionId)) ?? [];
     const preparedMessages = await Promise.all(restoredMessages.map(async (message) => ({
       ...message,
       attachments: message.role === "user"
         ? await materializeModelInputs(message.attachments, isGoogleGeminiApi(model?.api), model ? configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input : undefined, true)
         : message.attachments,
     })));
-    const cacheSessionId = isolated?.cacheKey ?? sessionId;
+    // 独立上下文轮次（如定时任务）使用独立缓存键，避免与所属会话抢占 prompt_cache_key。
+    const cacheSessionId = isolated?.cacheKey ?? (freshContext ? (goalRunId ?? crypto.randomUUID()) : sessionId);
     const sessionManager = SessionManager.inMemory(
       workspacePath,
       undefined,
@@ -852,8 +853,8 @@ export class PiAdapter {
           serverTools: serverTools.map(tool => tool.name),
           servers: () => mcpServerId ? [] : this.hooks.serverTargets?.(scope) ?? [],
           stabilizeServers: (targets) => {
-            const targetCache = isolated ? this.isolatedServerTargets : this.sessionServerTargets;
-            const targetKey = isolated ? cacheSessionId : sessionId;
+            const targetCache = isolated || freshContext ? this.isolatedServerTargets : this.sessionServerTargets;
+            const targetKey = isolated || freshContext ? cacheSessionId : sessionId;
             const next = stabilizeServerTargets(targetCache.get(targetKey), targets);
             if (!next.length) {
               targetCache.delete(targetKey);
@@ -894,7 +895,19 @@ export class PiAdapter {
     const originalStream = session.agent.streamFunction;
     const reportUsage = (usage: ProviderUsageReport) => this.hooks.usageObserved?.(isolated ? undefined : usageSessionId, usage, mcpServerId || subagentRunId || sideConversation || isolated ? "other" : "chat");
     session.agent.streamFunction = (streamModel, context, options) => {
-      const observed = observeRequestUsage(String(streamModel.api), streamModel, options, reportUsage);
+      const runId = this.activeRunIds.get(sessionId);
+      let failed = false;
+      const observedOptions: SimpleStreamOptions = {
+        ...options,
+        onResponse: (response, model) => {
+          if (runId && this.runs.get(runId) === session && isCurrent() && (failed || response.status >= 400)) {
+            failed = response.status >= 400;
+            this.push("model.request.response", { status: response.status }, eventSessionId, runId);
+          }
+          return options?.onResponse?.(response, model);
+        },
+      };
+      const observed = observeRequestUsage(String(streamModel.api), streamModel, observedOptions, reportUsage);
       const stream = this.observeStream(
         (next) => originalStream(streamModel, context, next as Parameters<typeof originalStream>[2]),
         observed);
@@ -919,12 +932,12 @@ export class PiAdapter {
     }
 
     const onAutomaticCompaction = this.hooks.onAutomaticCompaction;
-    if (onAutomaticCompaction && eventSessionId === sessionId && !subagentRunId && !isolated) session.subscribe((event) => {
+    if (onAutomaticCompaction && eventSessionId === sessionId && !subagentRunId && !isolated && !freshContext) session.subscribe((event) => {
       if (event.type !== "compaction_end" || !event.result || event.aborted || event.reason === "manual" || !isCurrent()) return;
       const runId = this.activeRunIds.get(sessionId);
       if (runId && this.runs.get(runId) === session) onAutomaticCompaction(sessionId, runId, captureCompactedContext(session));
     });
-    if (eventSessionId === sessionId) subscribeContextUsage(session, (usage) => {
+    if (eventSessionId === sessionId && !freshContext) subscribeContextUsage(session, (usage) => {
       if (!isCurrent()) return;
       const activeModel = session.model;
       const model = this.configuredModelConfigs.find((config) => config.provider === activeModel?.provider && config.model === activeModel?.id)?.id;
@@ -973,7 +986,7 @@ export class PiAdapter {
   async run(
     sessionId: string,
     message: string,
-    opts: { serverIds?: string[]; model?: string; cwd?: string; runId?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; attachments?: MessageAttachmentInfo[]; eventSessionId?: string; mcpServerId?: string; subagentDepth?: number; subagentRunId?: string; goalId?: string; goalEpoch?: number; memoryUserMessage?: string },
+    opts: { serverIds?: string[]; model?: string; cwd?: string; runId?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; attachments?: MessageAttachmentInfo[]; eventSessionId?: string; mcpServerId?: string; subagentDepth?: number; subagentRunId?: string; goalId?: string; goalEpoch?: number; memoryUserMessage?: string; freshContext?: boolean },
     runEmit: RunEmitFn
   ): Promise<void> {
     if (this.activeRunIds.has(sessionId) || this.compactingSessions.has(sessionId)) throw new Error(`session ${sessionId} already has an active run or compaction`);
@@ -1028,7 +1041,7 @@ export class PiAdapter {
         runEmit("agent.prompt_done", { runId });
         return;
       }
-      session = await this.getSession(sessionId, opts.cwd, opts.model, opts.thinking, opts.eventSessionId ?? sessionId, opts.mcpServerId, opts.subagentDepth, opts.subagentRunId, opts.goalId, opts.goalEpoch, runId, opts.serverIds ?? []);
+      session = await this.getSession(sessionId, opts.cwd, opts.model, opts.thinking, opts.eventSessionId ?? sessionId, opts.mcpServerId, opts.subagentDepth, opts.subagentRunId, opts.goalId, opts.goalEpoch, runId, opts.serverIds ?? [], Boolean(opts.freshContext));
       mediaController.signal.throwIfAborted();
       this.runs.set(runId, session);
       const previousAssistants = new Set(session.messages.filter((item) => item.role === "assistant"));
@@ -1040,7 +1053,7 @@ export class PiAdapter {
       const catalog = this.toolCatalogs.get(session) ?? "";
       const toolCatalog = catalog && this.sentToolCatalogs.get(session) !== catalog ? catalog : "";
       if (toolCatalog) this.sentToolCatalogs.set(session, catalog);
-      const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated;
+      const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated && !opts.freshContext;
       if (memoryAllowed && opts.memoryUserMessage !== undefined && this.hooks.memoryAddition) {
         const current = session;
         this.memoryDeliveries.set(runId, () => !mediaController.signal.aborted ? this.hooks.memoryAddition!(sessionId, runId, {
@@ -1085,7 +1098,8 @@ export class PiAdapter {
           this.runModes.delete(sessionId);
           this.pendingApprovalIds.delete(sessionId);
           try {
-            if (!session || opts.mcpServerId || isolated || ((this.restoreMessages || this.staleSessions.has(sessionId)) && session.isIdle)) await this.disposeSession(sessionId);
+            if (!session || opts.mcpServerId || isolated || opts.freshContext || ((this.restoreMessages || this.staleSessions.has(sessionId)) && session.isIdle)) await this.disposeSession(sessionId);
+            if (opts.freshContext) this.isolatedServerTargets.delete(runId);
           } finally {
             if (this.mediaRunControllers.get(runId) === mediaController && this.activeRunIds.get(sessionId) === runId) {
               this.activeRunIds.delete(sessionId);

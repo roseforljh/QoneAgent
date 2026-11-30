@@ -63,3 +63,23 @@ test("text resembling a notification cannot impersonate structured agent metadat
   expect(markup).toContain("user input");
   expect(markup).not.toContain("q-agent-communication");
 });
+
+test("scheduled task communication renders execution model and thinking effort", () => {
+  const convert = createMessageConverter();
+  const scheduled: AgentCommunicationInfo = {
+    fromId: "schedule:pi-check",
+    fromTitle: "定时任务 · PI 更新",
+    toId: "s1",
+    toTitle: "PI更新：有哪些新功能值得跟进",
+    model: "openai/gpt-5.4-mini",
+    thinking: "medium",
+  };
+  const converted = convert({ id: "sched-1", role: "user", content: "检查版本", communication: scheduled }, {
+    imagePreviews: {}, toolCallsByRun: new Map(), imageWindows: new Map(), childImagesByRun: new Map(), running: false, imageModel: false,
+  });
+  const markup = render([converted as ThreadMessage]);
+  expect(markup).toContain("q-agent-communication-model");
+  expect(markup).toContain('title="openai/gpt-5.4-mini"');
+  expect(markup).toContain("gpt-5.4-mini");
+  expect(markup).toContain("q-agent-communication-model-effort");
+});

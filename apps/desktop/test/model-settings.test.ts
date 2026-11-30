@@ -87,11 +87,13 @@ test("model API format controls the available thinking levels", () => {
   expect(normalizeThinkingLevel("xhigh", "codex")).toBe("xhigh");
 });
 
-test("model metadata does not narrow API thinking options", () => {
+test("fetched model capabilities expose Gemini xhigh and hide unavailable thinking levels", () => {
   const sources = { contextWindow: "pi", maxTokens: "pi", reasoning: "pi", input: "pi", output: "pi" } as const;
-  const fetched = withResolvedModelSettings({ id: "gemini-3.1-pro-preview", label: "Gemini" }, { reasoning: false, reasoningOptions: [{ type: "effort", values: ["low"] }] }, sources);
+  const fetched = withResolvedModelSettings({ id: "gemini-4-hydrogen", label: "Gemini" }, { reasoning: true }, sources, ["low", "medium", "high", "xhigh"]);
   const saved = mergeFetchedModel({ id: fetched.id, label: fetched.label, settings: { ...defaultModelSettings(), apiType: "google", thinking: "none", metadataOverrides: { thinking: true } } }, fetched);
-  expect(saved.settings?.thinking).toBe("none");
-  expect(thinkingLevelOptionsForApi(saved.settings?.apiType).map((item) => item.value)).toEqual(["none", "minimal", "low", "medium", "high"]);
-  expect(normalizeThinkingLevel("max", "google")).toBe("high");
+  const available = saved.settings?.supportedThinkingLevels;
+  expect(thinkingLevelOptionsForApi("google", available).map((item) => item.value)).toEqual(["low", "medium", "high", "xhigh"]);
+  expect(normalizeThinkingLevel("xhigh", "google", available)).toBe("xhigh");
+  expect(defaultThinkingForModel(saved.settings, "google")).toBe("low");
+  expect(thinkingLevelOptionsForApi("codex", ["low", "medium", "high"]).map((item) => item.value)).toEqual(["low", "medium", "high"]);
 });

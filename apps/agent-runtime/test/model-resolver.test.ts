@@ -23,6 +23,21 @@ describe("model metadata resolver", () => {
     expect(result.sources.maxTokens).toBe("pi");
   });
 
+  test("Pi catalog exposes Codex GPT-6.2 and Gemini 4 thinking capabilities", async () => {
+    const resolver = new ModelMetadataResolver({ disableModelsDev: true });
+    for (const model of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+      const codex = await resolver.resolve({ provider: "custom", model, config: baseConfig("codex", { baseUrl: "https://chatgpt.com/backend-api" }) });
+      expect(codex.thinkingLevelMap?.off).toBeNull();
+      expect(codex.compat?.supportsMidConvoEffort).toBe(true);
+    }
+    for (const model of ["gemini-4-hydrogen", "gemini-4-neon"]) {
+      const gemini = await resolver.resolve({ provider: "custom-google", model, config: baseConfig("google", {
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      }) });
+      expect(gemini.thinkingLevelMap?.xhigh).toBe("xhigh");
+    }
+  });
+
   test("saved fallback fields are not promoted to merchant priority", async () => {
     const resolver = new ModelMetadataResolver({ disableModelsDev: true });
     const result = await resolver.resolve({ provider: "merchant", model: "unknown-custom-model", config: baseConfig("openai-compatible", {

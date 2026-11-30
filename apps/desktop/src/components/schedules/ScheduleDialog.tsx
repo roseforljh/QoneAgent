@@ -82,10 +82,13 @@ export function ScheduleDialog({ open, schedule, onOpenChange, onSave, onDelete,
     .map((session) => ({ value: session.id, label: session.title }))], [sessions, workspaceId, t]);
   const pickWorkspace = (id: string) => { setWorkspaceId(id); setSessionId(""); };
   const pickSession = (id: string) => {
-    const options = sessionRunOptions(id);
     setSessionId(id);
-    setModel(options.modelId ?? "");
-    setThinkingByModel(options.thinkingByModel ?? {});
+    // 已有明确模型时切会话不再覆盖，避免误切回目标会话默认模型。
+    if (!model) {
+      const options = sessionRunOptions(id);
+      setModel(options.modelId ?? "");
+      setThinkingByModel(options.thinkingByModel ?? {});
+    }
   };
   const valid = Boolean(title.trim() && prompt.trim() && workspaceId && rule && (kind === "once" || /^\d{2}:\d{2}$/.test(time) || kind === "interval"));
 

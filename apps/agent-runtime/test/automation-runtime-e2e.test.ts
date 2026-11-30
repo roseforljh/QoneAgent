@@ -24,7 +24,20 @@ test("a restart keeps a turn's finished tool steps and continues it; scheduled t
       if (!transcript.includes("TOOL_DONE")) errors.push(`recovered history lost the tool result: ${transcript.slice(-800)}`);
       return say("RECOVERED_DONE");
     }
-    if (last.includes("SCHEDULED_TASK")) return say("SCHEDULE_DONE");
+    if (last.includes("SCHEDULED_TASK")) {
+      // 定时任务必须独立上下文运行，绝不吃到所属会话或历次定时任务的历史消息。
+      if (transcript.includes("RECOVER_ME") || transcript.includes("TOOL_DONE") || transcript.includes("RECOVERED_DONE") || transcript.includes("SCHEDULE_DONE")) {
+        errors.push(`scheduled run leaked prior session history: ${transcript.slice(-800)}`);
+      }
+      return say("SCHEDULE_DONE");
+    }
+    if (last.includes("AFTER_SCHEDULE")) {
+      if (!transcript.includes("RECOVERED_DONE")) errors.push(`main session lost its own history: ${transcript.slice(-800)}`);
+      if (transcript.includes("SCHEDULED_TASK") || transcript.includes("SCHEDULE_DONE")) {
+        errors.push(`main session context polluted by scheduled run: ${transcript.slice(-800)}`);
+      }
+      return say("MAIN_AFTER_SCHEDULE_DONE");
+    }
     if (last.includes("RECOVER_ME") && !transcript.includes("TOOL_DONE")) return tool("powershell", { command: "'TOOL_' + 'DONE'" });
     if (last.includes("RECOVER_ME")) {
       hung = true; // The process is killed while this reply is streaming.
@@ -117,14 +130,21 @@ test("a restart keeps a turn's finished tool steps and continues it; scheduled t
     // Each run appends a turn; the identical prompt never replaces the previous one.
     const task = await history(taskSession, "task-history");
     expect(task.filter((message) => message.communication).map((message) => message.communication?.fromTitle)).toEqual(["定时任务 · Daily report", "定时任务 · Daily report"]);
+    expect(task.filter((message) => message.communication).map((message) => message.communication?.model)).toEqual(["automation-e2e/model", "automation-e2e/model"]);
     expect(task.filter((message) => message.role === "assistant").map((message) => message.content)).toEqual(["SCHEDULE_DONE", "SCHEDULE_DONE"]);
-    // Binding the task to an existing chat of the project fires it there.
+    // Binding the task to an existing chat of the project fires it there with isolated context.
     await send({ type: "schedule.save", requestId: "bind", schedule: { id: saved.id, title: saved.title, prompt: saved.prompt, workspaceId: saved.workspaceId, rule: saved.rule, enabled: true, model: saved.model, permissionMode: saved.permissionMode, sessionId: session.id } });
     await wait(() => events.some((event) => event.type === "schedule.list" && event.requestId === "bind"), "bind");
     const beforeBound = completed().length;
     await send({ type: "schedule.run", requestId: "run-bound", id: saved.id });
     await wait(() => completed().length > beforeBound && events.some((event) => event.type === "schedule.list" && event.runs.some((run) => run.sessionId === session.id && run.status === "completed")), "run-bound");
     expect((events.findLast((event) => event.type === "schedule.list") as { schedules: ScheduleInfo[] }).schedules[0]!.sessionId).toBe(session.id);
+    const boundHistory = await history(session.id, "bound-history");
+    expect(boundHistory.filter((message) => message.communication?.fromId.startsWith("schedule:")).map((message) => message.communication?.model)).toEqual(["automation-e2e/model"]);
+    // Main session continues without seeing scheduled task messages in its LLM context.
+    const beforeMainFollowUp = completed().length;
+    await send({ type: "agent.run", requestId: "after-schedule", sessionId: session.id, message: "AFTER_SCHEDULE", model: "automation-e2e/model", permissionMode: "full" });
+    await wait(() => completed().length > beforeMainFollowUp && completed().some((event) => JSON.stringify(event).includes("MAIN_AFTER_SCHEDULE_DONE")), "after-schedule");
     expect(errors).toEqual([]);
   } finally {
     child.kill(); await child.exited; await output; await stderr;

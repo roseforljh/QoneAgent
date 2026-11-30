@@ -526,7 +526,11 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     case "model.resolve-metadata": {
       const models = await Promise.all(cmd.models.map(async ({ id, metadata }) => {
         const resolved = await services.settingsMetadataResolver.resolve({ provider: cmd.provider, model: id, config: { apiType: cmd.apiType, baseUrl: cmd.baseUrl, autoMetadata: true, modelMetadata: metadata } });
-        return { id: id, metadata: resolved.metadata, thinkingLevels: [...thinkingLevelsForApi(cmd.apiType)], sources: resolved.sources };
+        const map = resolved.thinkingLevelMap;
+        const google = cmd.apiType === "google" || cmd.apiType === "google-vertex";
+        const thinkingLevels = thinkingLevelsForApi(cmd.apiType).filter((level) =>
+          google && level === "xhigh" ? Boolean(map?.xhigh) : map?.[level === "none" ? "off" : level] !== null);
+        return { id, metadata: resolved.metadata, thinkingLevels, sources: resolved.sources };
       }));
       services.send({ type: "model.metadata-resolved", requestId: cmd.requestId, models: models });
       return true;
@@ -648,7 +652,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "error", requestId: cmd.requestId, message: "session already has an active run" });
         return true;
       }
-      services.backgroundShell.noteRun(cmd.sessionId, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
+      const scheduledRun = cmd.origin === "schedule";
+      if (!scheduledRun) services.backgroundShell.noteRun(cmd.sessionId, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
       if (!cmd.notice && !cmd.goalContinuation && !cmd.replaceFromMessageId) {
         cmd.replaceFromMessageId = repeatedUserMessageId(services.messageRepo.listMetaBySession(cmd.sessionId).map(message => ({
           ...message,
@@ -680,13 +685,17 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       const turn = services.turnRepo.create(run.id);
       const mcpCommand = cmd.mcpServerId ? parseMcpCommand(cmd.message) : undefined;
       const routedMessage = mcpCommand && mcpCommand.serverId === cmd.mcpServerId ? mcpCommand.text : cmd.message;
-      const notificationDelivery = services.subagentNotificationCoordinator?.pendingPrompt(cmd.sessionId) ?? { ids: [] as string[], prompt: undefined };
-      const backgroundDelivery = services.backgroundShell?.pendingPrompt?.(cmd.sessionId) ?? { jobIds: [] as string[], prompt: undefined };
+      const notificationDelivery = scheduledRun
+        ? { ids: [] as string[], prompt: undefined }
+        : services.subagentNotificationCoordinator?.pendingPrompt(cmd.sessionId) ?? { ids: [] as string[], prompt: undefined };
+      const backgroundDelivery = scheduledRun
+        ? { jobIds: [] as string[], prompt: undefined }
+        : services.backgroundShell?.pendingPrompt?.(cmd.sessionId) ?? { jobIds: [] as string[], prompt: undefined };
       const modelMessage = [notificationDelivery.prompt, backgroundDelivery.prompt, routedMessage].filter(Boolean).join("\n\n");
       if (cmd.notice) {
-        // The person sees the card; the native message replays the model input after a restart.
-        services.messageRepo.add(cmd.sessionId, "user", cmd.notice.content, run.id, undefined, undefined, undefined, undefined, undefined, undefined,
-          { role: "user", content: [{ type: "text", text: modelMessage }], timestamp: Date.now() }, cmd.notice.communication);
+        // 定时任务独立执行不重放进会话上下文；其它系统通知保留原生消息供重启续跑。
+        services.messageRepo.add(cmd.sessionId, "user", cmd.notice.content, run.id, scheduledRun ? cmd.model : undefined, undefined, undefined, undefined, undefined, undefined,
+          scheduledRun ? undefined : { role: "user", content: [{ type: "text", text: modelMessage }], timestamp: Date.now() }, cmd.notice.communication);
         services.sendMessages(cmd.sessionId);
       } else if (!cmd.goalContinuation) {
         const userMessage = services.messageRepo.add(cmd.sessionId, "user", cmd.message, run.id, undefined, cmd.messageId, cmd.attachments, undefined, goal?.id, cmd.quote);
@@ -705,6 +714,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.backgroundShell?.markDelivered?.(backgroundDelivery.jobIds);
           if (notificationDelivery.ids.length) services.sendSubagentNotifications(cmd.sessionId);
           return services.adapter.run(cmd.sessionId, modelMessage, { model: cmd.model, cwd: workspaceCwd, runId: run.id, eventSessionId: cmd.sessionId, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds, attachments: cmd.attachments, mcpServerId: cmd.mcpServerId, goalId: goal?.id, goalEpoch: goal?.epoch,
+            freshContext: scheduledRun,
             memoryUserMessage: cmd.notice || cmd.goalContinuation ? undefined : cmd.message }, (type, payload) =>
           services.emit(type, payload, cmd.sessionId, run.id)
         );
@@ -717,7 +727,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
             if (services.runRepo.get(run.id)?.status === "cancelled") return;
           }
           const parts = services.assistantPartsByRun.get(run.id) ?? [];
-          const assistantMessage = services.persistPartialAssistant(cmd.sessionId, run.id, cmd.model);
+          const resolvedModel = cmd.model ?? services.runRepo.get(run.id)?.model ?? undefined;
+          const assistantMessage = services.persistPartialAssistant(cmd.sessionId, run.id, resolvedModel);
           services.releaseUndeliveredSteers(cmd.sessionId, run.id);
           services.initialUserMessageSeen.delete(run.id);
           services.assistantBuffers.delete(run.id);
@@ -746,7 +757,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           if (goal && !cancelled) {
             const current = services.goalRepo.get(goal.id);
             if (current?.status === "active" && !current.waitingReason && current.epoch === goal.epoch) services.scheduleGoalContinuation(cmd.sessionId, goal.id, goal.epoch);
-          } else if (!goal && !cancelled) {
+          } else if (!goal && !cancelled && !scheduledRun) {
             const current = services.goalRepo.getBySession(cmd.sessionId);
             if (current?.status === "active" && !current.waitingReason) services.scheduleGoalContinuation(cmd.sessionId, current.id, current.epoch);
           }
@@ -766,7 +777,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
             if (services.runRepo.get(run.id)?.status === "cancelled") return;
           }
           const parts = services.assistantPartsByRun.get(run.id) ?? [];
-          const assistantMessage = services.persistPartialAssistant(cmd.sessionId, run.id, cmd.model);
+          const resolvedModel = cmd.model ?? services.runRepo.get(run.id)?.model ?? undefined;
+          const assistantMessage = services.persistPartialAssistant(cmd.sessionId, run.id, resolvedModel);
           services.releaseUndeliveredSteers(cmd.sessionId, run.id);
           services.initialUserMessageSeen.delete(run.id);
           services.assistantBuffers.delete(run.id);

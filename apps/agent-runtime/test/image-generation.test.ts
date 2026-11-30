@@ -61,6 +61,40 @@ describe("image request formats", () => {
     expect(calls).toHaveLength(4);
   });
 
+  test("runs OpenRouter and Radius through the Pi adapters with existing image settings", async () => {
+    for (const format of ["openrouter-images", "pi-image"] as const) {
+      const openrouter = format === "openrouter-images";
+      const image = { type: "image", mimeType: "image/png", data: "AAAA" };
+      const calls: Array<{ url: string; body: unknown }> = [];
+      const input = {
+        config: config("image-model", "custom-provider", "https://example.test/api/v1", {
+          input: ["text", "image"], output: ["text", "image"], imageGeneration: { aspectRatio: "16:9", imageSize: "2K" },
+        }), format, prompt: "edit", attachments: [{ ...image, name: "reference.png", data: "data:image/png;base64,AAAA" }],
+        apiKey: "test-key", signal: new AbortController().signal,
+      } satisfies Parameters<typeof generateImage>[0];
+      const parts = await generateImage({ ...input, fetchImpl: async (target, init) => {
+        const request = new Request(target, init);
+        expect(request.headers.get("authorization")).toBe("Bearer test-key");
+        calls.push({ url: request.url, body: await request.json() });
+        return Response.json(openrouter
+          ? { choices: [{ finish_reason: "stop", message: { content: "ready", images: [{ image_url: { url: input.attachments[0]!.data } }] } }] }
+          : { output: [{ type: "text", text: "ready" }, image] });
+      } });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject(openrouter ? {
+        url: "https://example.test/api/v1/chat/completions",
+        body: { model: "image-model", modalities: ["image", "text"], image_config: { aspect_ratio: "16:9", image_size: "2K" }, messages: [{ role: "user", content: [{ type: "text", text: "edit" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }] },
+      } : {
+        url: "https://example.test/api/v1/image",
+        body: { model: "image-model", context: { input: [{ type: "text", text: "edit" }, image] }, options: { aspectRatio: "16:9", size: "2K" } },
+      });
+      expect(parts).toEqual([{ type: "text", text: "ready" }, { type: "image", image: "data:image/png;base64,AAAA" }]);
+      await expect(generateImage({ ...input, fetchImpl: async () => Response.json(openrouter
+        ? { choices: [{ finish_reason: "error", message: { content: "not generated" } }] }
+        : { output: [{ type: "text", text: "not generated" }] }) })).rejects.toThrow(openrouter ? /finish_reason/ : /no image data/);
+    }
+  });
+
   test("builds OpenAI generations and edits requests", async () => {
     const generated = buildImageGenerationRequest({ config: config("gpt-image-1", "openai", "https://api.openai.com/v1"), format: "openai-image", prompt: "cat", apiKey: "key", signal: new AbortController().signal });
     expect(generated.url).toBe("https://api.openai.com/v1/images/generations");

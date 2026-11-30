@@ -158,7 +158,17 @@ export class ScheduleService {
         // The same prompt every time must append a turn, never replace the earlier one.
         continuation: true, origin: "schedule",
         model: item.model, permissionMode: item.permissionMode, thinking: item.thinking,
-        notice: { content: item.prompt, communication: { fromId: `schedule:${item.id}`, fromTitle: runtimeText("schedule.sender", { title: item.title }), toId: session.id, toTitle: session.title } },
+        notice: {
+          content: item.prompt,
+          communication: {
+            fromId: `schedule:${item.id}`,
+            fromTitle: runtimeText("schedule.sender", { title: item.title }),
+            toId: session.id,
+            toTitle: session.title,
+            ...(item.model ? { model: item.model } : {}),
+            ...(item.thinking ? { thinking: item.thinking } : {}),
+          },
+        },
       });
       const run = error ? undefined : this.deps.runs.listBySession(session.id)[0];
       const started = run && (run.startedAt ?? 0) >= now && run.origin === "schedule" ? run.id : undefined;

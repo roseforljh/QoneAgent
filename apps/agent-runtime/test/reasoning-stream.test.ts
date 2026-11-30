@@ -43,6 +43,7 @@ for (const mode of ["streamed", "batched", "reasoning-only", "cancelled"]) test(
   const encoder = new TextEncoder();
   const server = Bun.serve({ port: 0, async fetch(request) {
     if (!new URL(request.url).pathname.includes(":streamGenerateContent")) return Response.json({ models: [] });
+    if (mode === "batched") expect(await request.json()).toMatchObject({ generationConfig: { thinkingConfig: { thinkingLevel: "XHIGH" } } });
     return new Response(new ReadableStream({ async start(controller) {
       const send = (parts: unknown[], finish = false) => controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, ...(finish ? { finishReason: "STOP" } : {}) }] })}\n\n`));
       if (mode === "reasoning-only") send([{ text: "检查视频", thought: true }], true);
@@ -69,9 +70,11 @@ for (const mode of ["streamed", "batched", "reasoning-only", "cancelled"]) test(
   });
   try {
     await adapter.setSecret("model.apiKey:reason-test", "test-key");
-    await adapter.configureModels([{ id: "reason-test/gemini-test", provider: "reason-test", model: "gemini-test", enabled: true, updatedAt: 0,
+    const model = mode === "batched" ? "gemini-4-hydrogen" : "gemini-test";
+    const id = `reason-test/${model}`;
+    await adapter.configureModels([{ id, provider: "reason-test", model, enabled: true, updatedAt: 0,
       config: { apiType: "google", baseUrl: `http://127.0.0.1:${server.port}/v1beta`, autoMetadata: false, input: ["text"], output: ["text"], reasoning: true, contextWindow: 32000, maxTokens: 2048 } }]);
-    const pending = adapter.run("reason-session", "测试", { model: "reason-test/gemini-test", runId: "reason-run", thinking: "high" }, () => {});
+    const pending = adapter.run("reason-session", "测试", { model: id, runId: "reason-run", thinking: mode === "batched" ? "xhigh" : "high" }, () => {});
     await pending;
     expect(events.filter(e => e.type === "message.reasoning.delta").map(e => (e.payload as { delta: string }).delta).join("")).toBe("检查视频");
     expect(events.some(e => e.type === "model.request.started")).toBe(true);
@@ -79,6 +82,34 @@ for (const mode of ["streamed", "batched", "reasoning-only", "cancelled"]) test(
     const final = events.findLast(e => e.type === "message.completed" && (e.payload as any).message?.role === "assistant");
     expect(assistantPartsFromPiMessage(final?.payload, 1).map(p => p.type)).toEqual(mode === "reasoning-only" || mode === "cancelled" ? ["reasoning"] : ["reasoning", "text"]);
   } finally { await adapter.disposeSession("reason-session"); server.stop(true); }
+});
+
+test("a rate-limited model request reports its HTTP status and clears it after provider recovery", async () => {
+  const events: AgentEvent[] = [];
+  let calls = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (!new URL(request.url).pathname.endsWith("/chat/completions")) return Response.json({ data: [] });
+    if (++calls === 1) return Response.json({ error: { message: "rate limit exceeded" } }, {
+      status: 429, headers: { "retry-after-ms": "1", "x-private": "not-for-the-ui" },
+    });
+    return new Response(`data: ${JSON.stringify({ id: "answer", choices: [{ index: 0, delta: { content: "recovered" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  } });
+  const adapter = new PiAdapter((event) => events.push(event));
+  try {
+    await adapter.setSecret("model.apiKey:retry-test", "test-key");
+    await adapter.configureModels([{ id: "retry-test/local", provider: "retry-test", model: "local", enabled: true, updatedAt: 0,
+      config: { apiType: "openai-compatible", baseUrl: `http://127.0.0.1:${server.port}/v1`, input: ["text"], output: ["text"] } }]);
+    await adapter.run("retry-session", "test", { model: "retry-test/local", runId: "retry-run" }, () => {});
+    expect(calls).toBe(2);
+    expect(events.filter((event) => event.type === "model.request.response").map((event) => [event.runId, event.payload]))
+      .toEqual([["retry-run", { status: 429 }]]);
+    const firstRetry = events.findIndex((event) => event.type === "model.request.retry" && (event.payload as { attempt?: number }).attempt === 1);
+    expect(firstRetry).toBeGreaterThan(events.findIndex((event) => event.type === "model.request.response"));
+    expect(events.findLastIndex((event) => event.type === "model.request.started")).toBeGreaterThan(firstRetry);
+    expect(events.some((event) => event.type === "message.delta" && (event.payload as { delta?: string }).delta === "recovered")).toBe(true);
+  } finally { await adapter.disposeSession("retry-session"); server.stop(true); }
 });
 
 test("Google adapter retries a reasoning-only truncated stream with minimal thinking", async () => {

@@ -35,7 +35,7 @@ export const NOT_REPLAYED = new Set([
   "turn.started", "turn_end", "turn.completed", "agent.started",
   "agent.cancelled", "agent.failed", "agent_settled", "agent.prompt_done",
   "tool.started", "tool.updated", "tool.completed", "tool.failed",
-  "context.usage", "model.request.started", "model.response.timing",
+  "context.usage", "model.request.started", "model.request.response", "model.request.retry", "model.response.timing",
 ]);
 
 /**
