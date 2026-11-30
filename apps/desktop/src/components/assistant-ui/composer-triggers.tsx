@@ -7,6 +7,7 @@ import {
   unstable_useSlashCommandAdapter,
   unstable_useTriggerPopoverScopeContext,
   type Unstable_SlashCommand,
+  type TriggerMatcher,
 } from "@assistant-ui/react";
 import { useLocale } from "../../localization";
 import { ComposerMenuItem } from "./elements/composer";
@@ -20,6 +21,20 @@ import { ComposerSlashNavigation } from "./composer-slash-navigation";
 
 // Codex's composer suggestions span their composer anchor and sit 8px above it.
 const popoverClass = `${composerSuggestionsClass} absolute inset-x-0 bottom-full z-50 mb-2`;
+const WHITESPACE_RE = /\s/u;
+// assistant-ui's default detection plus one rule: a typed query with no suggestions
+// closes the trigger, so text like "放宽为 /^[a-z]+$/i，…" neither shows an empty
+// popover nor lets the popover swallow Enter/Tab/arrow keys.
+const suggestionMatcher = (search: ((query: string) => readonly unknown[]) | undefined): TriggerMatcher => (text, char, cursor) => {
+  const before = text.slice(0, cursor);
+  for (let i = before.length - 1; i >= 0; i--) {
+    if (WHITESPACE_RE.test(before[i]!)) return null;
+    if (!before.startsWith(char, i) || (i > 0 && !WHITESPACE_RE.test(before[i - 1]!))) continue;
+    const query = before.slice(i + char.length);
+    return query && search && search(query).length === 0 ? null : { query, offset: i, endOffset: cursor };
+  }
+  return null;
+};
 const TriggerPopoverState: FC<{ onStateChange: (open: boolean) => void }> = ({ onStateChange }) => {
   const { open } = unstable_useTriggerPopoverScopeContext();
   useEffect(() => onStateChange(open), [onStateChange, open]);
@@ -89,6 +104,8 @@ export const ComposerTriggers: FC<{
       return group ? items.filter((item) => group.skills.some((skill) => item.id === `skill:${skill.id}`)) : items.filter((item) => item.id === id);
     },
   }), [slash.adapter, skillGroups, slashEntries]);
+  const mentionMatcher = useMemo(() => suggestionMatcher(mention.adapter.search), [mention.adapter]);
+  const slashMatcher = useMemo(() => suggestionMatcher(slashAdapter.search), [slashAdapter]);
 
   useEffect(() => {
     if (!connected) return;
@@ -100,7 +117,7 @@ export const ComposerTriggers: FC<{
   }, [onSlashStateChange, slashEntries.length]);
 
   return <>
-    <ComposerPrimitive.Unstable_TriggerPopover ref={bindTopPopupHeight} char="@" adapter={suspended ? undefined : mention.adapter} className={`${popoverClass} max-h-[min(15rem,50dvh,var(--q-popup-available-height,100dvh))]`} aria-label={t("composer.openTools")}>
+    <ComposerPrimitive.Unstable_TriggerPopover ref={bindTopPopupHeight} char="@" matcher={mentionMatcher} adapter={suspended ? undefined : mention.adapter} className={`${popoverClass} max-h-[min(15rem,50dvh,var(--q-popup-available-height,100dvh))]`} aria-label={t("composer.openTools")}>
       <TriggerPopoverState onStateChange={onMentionStateChange} />
       <ComposerPrimitive.Unstable_TriggerPopover.Action
         removeOnExecute
@@ -131,7 +148,7 @@ export const ComposerTriggers: FC<{
       </div>
     </ComposerPrimitive.Unstable_TriggerPopover>
 
-    {slashEntries.length > 0 && <ComposerPrimitive.Unstable_TriggerPopover ref={bindTopPopupHeight} char="/" adapter={suspended ? undefined : slashAdapter} className={`${popoverClass} max-h-[min(24rem,50dvh,var(--q-popup-available-height,100dvh))]`} aria-label={t("composer.slashCommands")}>
+    {slashEntries.length > 0 && <ComposerPrimitive.Unstable_TriggerPopover ref={bindTopPopupHeight} char="/" matcher={slashMatcher} adapter={suspended ? undefined : slashAdapter} className={`${popoverClass} max-h-[min(24rem,50dvh,var(--q-popup-available-height,100dvh))]`} aria-label={t("composer.slashCommands")}>
       <TriggerPopoverState onStateChange={onSlashStateChange} />
       <ComposerPrimitive.Unstable_TriggerPopover.Action {...slash.action} />
       <div className={composerSuggestionsListClass}>
