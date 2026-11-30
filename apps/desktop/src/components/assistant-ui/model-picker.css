@@ -43,7 +43,8 @@
 .q-model-picker-list-head button:hover { background: var(--q-hover); color: var(--foreground); }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .q-model-picker-list-head > button > [data-slot="codex-icon"] { transition: transform 180ms cubic-bezier(.2, .7, .2, 1); }
-  .q-model-picker-list-head > button:is(:hover, :focus-visible) > [data-slot="codex-icon"] { transform: translate(1px, -1px) rotate(-10deg) scale(1.1); }
+  .q-model-picker-list-head > button:not(.q-model-picker-back):is(:hover, :focus-visible) > [data-slot="codex-icon"] { transform: translate(1px, -1px) rotate(-10deg) scale(1.1); }
+  .q-model-picker-list-head > .q-model-picker-back:is(:hover, :focus-visible) > [data-slot="codex-icon"] { transform: translateX(-2px); }
 }
 .q-model-picker-list-head > .q-model-picker-back { display: inline-flex; width: auto; height: 25px; align-items: center; gap: 4px; margin-left: -5px; padding: 0 7px 0 5px; font: inherit; transition: background .14s ease, color .14s ease, transform .14s ease; }
 .q-model-picker-list-head > .q-model-picker-back:active { transform: scale(.96); }

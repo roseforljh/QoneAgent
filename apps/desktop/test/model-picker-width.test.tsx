@@ -200,3 +200,38 @@ test("a team member following the conversation model gets the same picker and ca
   expect(saved).toMatchObject({ id: "preset-test", modelId: "", thinking: undefined });
   expect(useStore.getState().selectedModelId).toBe("alpha/a");
 });
+
+test("model picker list renders a brand logo alongside every model option", async () => {
+  view.localStorage.setItem(PROVIDERS_STORAGE_KEY, JSON.stringify([
+    { id: "p", name: "Provider", models: [
+      { id: "gemini-4-neon", label: "gemini-4-neon" },
+      { id: "claude-opus-5-5", label: "claude-opus-5-5" },
+      { id: "deepseek-flash", label: "deepseek-flash" },
+    ] },
+  ]));
+  view.localStorage.setItem(ACTIVE_PROVIDER_STORAGE_KEY, "p");
+  useStore.setState({
+    modelConfigsLoaded: true,
+    selectedModelId: "p/gemini-4-neon",
+    modelConfigs: ["gemini-4-neon", "claude-opus-5-5", "deepseek-flash"].map((model) => ({
+      id: `p/${model}`, provider: "p", model, config: {}, enabled: true, updatedAt: 1,
+    })),
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root!.render(<ModelPicker />));
+  await act(async () => container.querySelector<HTMLButtonElement>(".q-model-picker-trigger")!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>(".q-model-picker-model-button")!.click());
+  const options = [...document.querySelectorAll<HTMLButtonElement>(".q-model-picker-advanced [role=option]")];
+  expect(options).toHaveLength(3);
+  expect(options.map((option) => option.querySelector(".q-model-logo")?.getAttribute("data-brand"))).toEqual([
+    "gemini",
+    "claude",
+    "deepseek",
+  ]);
+  const backButton = document.querySelector<HTMLButtonElement>(".q-model-picker-advanced .q-model-picker-back");
+  expect(backButton).not.toBeNull();
+  await act(async () => backButton!.click());
+  expect(document.querySelector(".q-model-picker-simple[data-active=true]")).not.toBeNull();
+});

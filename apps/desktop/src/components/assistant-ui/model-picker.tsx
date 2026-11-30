@@ -92,6 +92,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
   const displayLabel = activeModel?.label ?? t("chat.configureModel");
   const thinkingLabel = activeModel ? t(thinkingOptions[thinkingIndex]?.labelKey ?? "") : "";
   const canSetEffort = Boolean(activeModel && thinkingOptions.length >= 2);
+  const hasSimpleView = canSetEffort || providerChoices.length > 0;
   const openLabel = t(canSetEffort ? "model.selectEffort" : "chat.selectModel");
 
   useEffect(() => {
@@ -154,7 +155,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     setProviderData({ all: readPickerProviders(), current: readCurrentProvider() });
     setList("models");
     // 即使当前没有推理档位，也保留已配置服务商的切换入口。
-    setView(canSetEffort || providerChoices.length > 0 ? "simple" : "advanced");
+    setView(hasSimpleView ? "simple" : "advanced");
     setSearch("");
     setSearchOpen(false);
     setPanelHeights(undefined);
@@ -249,11 +250,12 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
                 <CodexIcon src={searchIcon} className="size-3.5" />
                 <input ref={searchRef} type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("chat.searchModels")} aria-label={t("chat.searchModels")} />
                 <button type="button" aria-label={t("chat.clearModelSearch")} onClick={() => { setSearch(""); setSearchOpen(false); }}><XIcon size={14} /></button>
-              </label> : <><span>{t("chat.selectModel")}</span><button type="button" aria-label={t("chat.searchModels")} onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchRef.current?.focus()); }}><CodexIcon src={searchIcon} className="size-[15px]" /></button></>}
+              </label> : <>{hasSimpleView ? <button type="button" className="q-model-picker-back" onClick={() => { setSearch(""); setSearchOpen(false); setView("simple"); }}><CodexArrowLeftIcon size={14} />{t("model.back")}</button> : <span>{t("chat.selectModel")}</span>}<button type="button" aria-label={t("chat.searchModels")} onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchRef.current?.focus()); }}><CodexIcon src={searchIcon} className="size-[15px]" /></button></>}
             </div>
             <div className="q-model-picker-list" role="listbox" aria-label={t("chat.modelsInProvider", { provider: provider?.name || t("chat.modelProvider") })}>
               {visibleModels.map((model) => <Popover.Close key={model.id} asChild>
                 <button type="button" role="option" aria-selected={model.id === activeModel?.id} className={cn("q-model-picker-option", model.id === activeModel?.id && "is-selected")} onClick={() => setSelectedModel(model.id)}>
+                  <ModelLogo modelName={model.modelName} label={model.label} size={16} />
                   <span className="q-model-picker-option-name">{model.label}</span>
                   {model.id === activeModel?.id && <CheckIcon size={16} aria-hidden="true" />}
                 </button>
