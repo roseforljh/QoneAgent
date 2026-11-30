@@ -157,6 +157,13 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({
   const deleteProject = async () => {
     if (await confirmDestructiveAction(t("workspace.deleteConfirm", { name: workspace.name }))) deleteWorkspace(workspace.id);
   };
+  const startNewChatInProject = () => {
+    // 保持当前侧边栏展开状态，避免新建会话时自动展开目标项目
+    if (!expandedStateInitialized) {
+      setWorkspaceExpanded(workspace.id, expanded, defaultExpandedWorkspaceIds);
+    }
+    newSessionInWorkspace(workspace.id);
+  };
 
   return (
     <motion.div layout="position" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} className="relative">
@@ -166,7 +173,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({
         onRename={() => setRenaming(true)}
         onDelete={deleteProject}
         onBindServers={bindServers}
-        onNewChat={() => { setWorkspaceExpanded(workspace.id, true, defaultExpandedWorkspaceIds); newSessionInWorkspace(workspace.id); }}
+        onNewChat={startNewChatInProject}
         newChatLabel={t("sidebar.newChatInProject", { name: workspace.name })}
         disabled={renaming}
       >
@@ -194,7 +201,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({
                 ariaLabel={t("sidebar.projectOptions", { name: workspace.name })} />
               <button type="button" className="text-muted-foreground hover:text-foreground grid size-6 shrink-0 place-items-center rounded-md"
                 aria-label={t("sidebar.newChatInProject", { name: workspace.name })} title={t("sidebar.newChat")}
-                onClick={() => { setWorkspaceExpanded(workspace.id, true, defaultExpandedWorkspaceIds); newSessionInWorkspace(workspace.id); }}>
+                onClick={startNewChatInProject}>
                 <CodexIcon src={plusIcon} className="size-3.5" />
               </button>
             </div>

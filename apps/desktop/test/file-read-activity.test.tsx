@@ -145,6 +145,8 @@ test("read file rows render a non-collapsible file button with a typed icon and 
     expect(button.textContent).toBe("fixture1.png");
     expect(button.className).toContain("border-transparent");
     expect(button.className).toContain("bg-transparent");
+    expect(button.className).toContain("leading-normal");
+    expect(button.className).not.toContain("leading-none");
     expect(button.className).toContain("enabled:hover:border-");
     expect(button.className).toContain("enabled:hover:bg-");
     const imgIcon = button.querySelector('[data-file-type-icon="true"]');

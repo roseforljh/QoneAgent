@@ -57,6 +57,7 @@ import { hasDesktopBridge } from "../../store";
 import { getQoneMessageQueue } from "../../lib/qone-message-queue";
 import { ComposerQueueEnterPlugin } from "./composer-queue-enter";
 import { ComposerHistoryPlugin } from "./composer-history";
+import { WelcomeProjectHeading } from "./project-picker-dialog";
 import {
   AuiIf,
   ComposerPrimitive,
@@ -294,6 +295,12 @@ const SessionCreatingState: FC = () => {
 const EmptyState: FC<{ canChat: boolean; creatingSession: boolean }> = ({ canChat, creatingSession }) => {
   const { t } = useLocale();
   const reduceMotion = useReducedMotion();
+  const session = useConversationStore(conversationSession);
+  const workspaces = useConversationStore((state) => state.workspaces);
+  const draftWorkspaceId = useConversationStore((state) => state.draftWorkspaceId);
+  const currentWorkspaceId = useConversationStore((state) => state.currentWorkspaceId);
+  const activeWorkspaceId = session?.workspaceId ?? draftWorkspaceId ?? currentWorkspaceId;
+  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId);
   if (creatingSession) return <SessionCreatingState />;
   return (
     <motion.div
@@ -304,7 +311,11 @@ const EmptyState: FC<{ canChat: boolean; creatingSession: boolean }> = ({ canCha
     >
       <div className="mx-auto flex w-full q-composer-content flex-col items-stretch gap-5">
         {canChat ? <>
-          <p className="text-center text-xl leading-7 font-normal text-foreground">{t("chat.welcome")}</p>
+          {activeWorkspace ? (
+            <WelcomeProjectHeading workspace={activeWorkspace} interactive={!session?.sideChat} />
+          ) : (
+            <p className="text-center text-xl leading-7 font-normal text-foreground">{t("chat.welcome")}</p>
+          )}
           <Composer placeholder={t("chat.placeholder")} />
         </> : <ProjectImportPrompt />}
       </div>
