@@ -48,6 +48,7 @@ export function vertexProjectFromBaseUrl(baseUrl: string): { projectId: string; 
 
 /** Domain-only input uses the provider default; explicit proxy paths stay intact. */
 export function modelBaseUrl(apiType: string, value: string): string {
+  if (apiType === "antigravity-acp") return "";
   const base = value.trim().replace(/\/+$/, "");
   const isVertex = apiType === "google-vertex";
   if (!base) return isVertex ? VERTEX_AI_DEFAULT_BASE_URL : "";
@@ -90,7 +91,7 @@ export function modelBaseUrl(apiType: string, value: string): string {
 /** Build the provider model-directory URL without corrupting query strings. */
 export function modelListUrl(apiType: string, value: string): string {
   // Vertex Express does not expose a model directory; project models are not a Gemini directory either.
-  if (apiType === "google-vertex") return "";
+  if (apiType === "google-vertex" || apiType === "antigravity-acp") return "";
   const base = modelBaseUrl(apiType, value);
   if (!base) return "";
   const url = new URL(base);

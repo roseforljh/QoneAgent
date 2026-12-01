@@ -23,10 +23,12 @@ import { serverCommandSchemas, type ServerCommand, type ServerEvent } from "./se
 import { automationCommandSchemas, type AutomationCommand, type AutomationEvent } from "./automation";
 import { DIRECTORY_MIME_TYPE, messageAttachmentSchema as messageAttachment, nonMediaAttachmentBytes } from "./attachments";
 import { teamCommandSchemas, type TeamCommand, type TeamEvent } from "./team";
+import { antigravityCommandSchemas, type AntigravityCommand, type AntigravityEvent } from "./antigravity";
 export { DIRECTORY_MIME_TYPE };
 export * from "./servers";
 export * from "./automation";
 export * from "./team";
+export * from "./antigravity";
 export {
   ECC_BUILTIN_SUBAGENT_REVISION,
   ECC_BUILTIN_SUBAGENT_SOURCE,
@@ -228,7 +230,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "tool.reject"; requestId: string; approvalId: string; reason?: string }
   | { type: "secret.set"; requestId: string; key: string; value: string }
   | { type: "secret.delete"; requestId: string; key: string }
-  | ServerCommand | AutomationCommand | TeamCommand);
+  | ServerCommand | AutomationCommand | TeamCommand | AntigravityCommand);
 
 // ---------- Events (Runtime -> GUI) ----------
 
@@ -274,7 +276,7 @@ export interface LiveAssistantMessage {
 }
 
 export type RuntimeEvent =
-  | ServerEvent | AutomationEvent | TeamEvent
+  | ServerEvent | AutomationEvent | TeamEvent | AntigravityEvent
   | { type: "pong"; requestId: string; capabilities?: string[]; compaction?: CompactionSettingsInfo }
   | { type: "session.compacted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo }
   | { type: "session.compactionInterrupted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo; message: string }
@@ -837,6 +839,7 @@ const API_THINKING_LEVELS: Record<ProviderApiType, readonly RunThinkingLevel[]> 
   claude: ["none", "low", "medium", "high", "max"],
   google: GEMINI_THINKING_LEVELS,
   "google-vertex": GEMINI_THINKING_LEVELS,
+  "antigravity-acp": ["low", "medium", "high", "xhigh", "max"],
 };
 
 export function thinkingLevelsForApi(apiType: ProviderApiType = "openai-compatible"): readonly RunThinkingLevel[] {
@@ -949,7 +952,7 @@ const subagentConfig = z.object({
   updatedAt: z.number().int().nonnegative(),
 });
 const commandSchemas: Record<string, z.ZodTypeAny> = {
-  ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas,
+  ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas, ...antigravityCommandSchemas,
   ping: z.object({ type: z.literal("ping"), ...request }),
   "session.create": z.object({ type: z.literal("session.create"), ...request, title: z.string().optional(), workspaceId: id, resumeFrom: id.optional() }),
   "session.side-chat.create": z.object({ type: z.literal("session.side-chat.create"), ...request, sessionId: id, queueItemId: id.optional(), title: id.optional() }),
@@ -1017,7 +1020,7 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
   "model.upsert": z.object({ type: z.literal("model.upsert"), ...request, config: z.object({ id: id.optional(), provider: id, model: id, config: z.record(z.string(), z.unknown()).optional(), enabled: z.boolean().optional(), updatedAt: z.number().optional() }) }),
   "model.delete": z.object({ type: z.literal("model.delete"), ...request, id }),
   "events.replay": z.object({ type: z.literal("events.replay"), ...request, sessionId: id.optional(), afterSequence: z.number().optional() }),
-  "agent.run": z.object({ type: z.literal("agent.run"), ...request, sessionId: id, message: z.string(), goal: z.boolean().optional(), goalContinuation: z.boolean().optional(), continuation: z.boolean().optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), messageId: id.optional(), replaceFromMessageId: id.optional(), model: z.string().optional(), permissionMode: z.enum(["ask", "auto", "full"]).optional(), thinking: z.enum(["none", "minimal", "medium", "high", "xhigh", "max"]).optional(), queueItemId: id.optional(), mcpServerId: id.optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length) && nonMediaAttachmentBytes(run.attachments) <= 140_000_000, "Message or valid attachments required"),
+  "agent.run": z.object({ type: z.literal("agent.run"), ...request, sessionId: id, message: z.string(), goal: z.boolean().optional(), goalContinuation: z.boolean().optional(), continuation: z.boolean().optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), messageId: id.optional(), replaceFromMessageId: id.optional(), model: z.string().optional(), permissionMode: z.enum(["ask", "auto", "full"]).optional(), thinking: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(), queueItemId: id.optional(), mcpServerId: id.optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length) && nonMediaAttachmentBytes(run.attachments) <= 140_000_000, "Message or valid attachments required"),
   "agent.permission-mode.set": z.object({ type: z.literal("agent.permission-mode.set"), ...request, sessionId: id, permissionMode: z.enum(["ask", "auto", "full"]) }),
   "global-prompt.get": z.object({ type: z.literal("global-prompt.get"), ...request }),
   "global-prompt.set": z.object({ type: z.literal("global-prompt.set"), ...request, content: z.string().max(200_000) }),

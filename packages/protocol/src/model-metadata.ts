@@ -1,6 +1,6 @@
 import type { ImageApiFormat } from "./image-model";
 
-export const PROVIDER_API_TYPES = ["openai-compatible", "codex", "claude", "google", "google-vertex"] as const;
+export const PROVIDER_API_TYPES = ["openai-compatible", "codex", "claude", "google", "google-vertex", "antigravity-acp"] as const;
 export type ProviderApiType = (typeof PROVIDER_API_TYPES)[number];
 
 export type ModelCapability = "text" | "image" | "video" | "audio" | "pdf";

@@ -85,8 +85,8 @@ function includesImageMethod(value: string[] | undefined): boolean {
 
 /** Select the image wire format with explicit configuration taking priority. */
 export function detectImageModel(input: ImageModelDetectionInput): ImageModelDetection {
-  // Vertex Gemini currently uses the conversation adapter, not an image-generation endpoint.
-  if (input.apiType === "google-vertex") return { isImageModel: false };
+  // Vertex Gemini 和 Antigravity ACP 均仅走对话执行协议，不走独立图像生成端点。
+  if (input.apiType === "google-vertex" || input.apiType === "antigravity-acp") return { isImageModel: false };
   if (input.manualOutput) {
     if (!includesImage(input.output)) return { isImageModel: false, source: "manual-capability" };
     return { isImageModel: true, format: isImageApiFormat(input.imageApiFormat) ? input.imageApiFormat : inferredImageFormat(input.model, input.provider, input.apiType) ?? "openai-image", source: "manual-capability" };
