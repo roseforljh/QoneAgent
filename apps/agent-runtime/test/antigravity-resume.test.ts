@@ -65,6 +65,23 @@ test("disposing a session forgets its resume record so the next turn starts a ne
   expect(log.some((call) => call.method === "session/resume")).toBe(false);
 });
 
+test("after a restart the context meter shows agy's last reported usage, not a transcript estimate", async () => {
+  const { launcher } = await mockAgy();
+  const store = memoryStore();
+  const first = runtimeFor(launcher, store);
+  await first.run("s3", "hello", { model: "antigravity/m", cwd: os.tmpdir(), runId: "r1", eventSessionId: "s3", permissionMode: "full" });
+  const live = first.getContextUsage("s3", 1_000_000);
+  await first.disposeAll();
+  expect(live.contextWindow).toBe(1048576);
+  expect(live.tokens).toBeGreaterThan(20000);
+
+  const history = [message("user", "x".repeat(400_000), "r1", 1)];
+  const second = runtimeFor(launcher, store);
+  expect(second.getContextUsage("s3", 1_000_000, history)).toEqual(live);
+  await second.disposeSession("s3");
+  expect(second.getContextUsage("s3", 1_000_000, history).tokens).toBe(100_000);
+});
+
 test("bridged tool names fit agy's 64-character limit after the mcp_qone_ prefix", () => {
   const tool = (name: string, qoneToolName?: string) => ({ name, label: name, description: name, parameters: Type.Object({}), execute: async () => ({ content: [] }), ...(qoneToolName ? { qoneToolName } : {}) }) as unknown as ToolDefinition;
   const long = "mcp_claude-dc4dba8fffffba7625f9_firecrawl_search_1l3drq6";

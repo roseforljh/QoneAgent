@@ -29,7 +29,7 @@ interface FileChangeHeaderProps {
 /** Sibling triggers share the disclosure; the source link navigates independently. */
 export function FileChangeHeader({ label, name, path, menuPath, fileRemoved, open, panelId, diffLabel, fileLabel, running, shimmer = false, liveStat = running, failed, waiting, showIcon, changeKind, stat, onOpenFile }: FileChangeHeaderProps) {
   const glowing = running || shimmer;
-  return <div data-slot="file-change-header" className="flex min-w-0 max-w-full items-baseline gap-1.5 py-0.5 text-[13px] text-foreground/60">
+  return <div data-slot="file-change-header" className="q-disclosure-sticky flex min-w-0 max-w-full items-baseline gap-1.5 py-0.5 text-[13px] text-foreground/60">
     <CollapsibleTrigger aria-expanded={open} aria-controls={panelId} aria-label={diffLabel}
       className="flex shrink-0 items-baseline gap-1.5 rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
       {showIcon && <CodexPenLineIcon className="size-3.5 shrink-0 self-center opacity-70" aria-hidden="true" />}

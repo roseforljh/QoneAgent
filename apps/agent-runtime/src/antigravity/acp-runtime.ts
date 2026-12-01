@@ -185,14 +185,14 @@ export class AntigravityAcpRuntime {
     return this.sessions.has(sessionId);
   }
 
-  /** 返回当前 ACP 会话的上下文占用（若尚未运行过则按已持久化历史做估算）。 */
+  /** agy 上报的上下文占用；进程重启后取恢复记录里的最近值，从未在 agy 运行过才按已持久化历史估算。 */
   getContextUsage(
     sessionId: string,
     fallbackContextWindow: number,
     history?: readonly PersistedPiMessage[],
   ): { tokens: number; contextWindow: number } {
-    const slot = this.sessions.get(sessionId);
-    if (slot?.contextUsage) return { ...slot.contextUsage };
+    const reported = this.sessions.get(sessionId)?.contextUsage ?? this.store?.get(sessionId)?.contextUsage;
+    if (reported) return { ...reported };
     return {
       tokens: estimateHistoryTokens(history),
       contextWindow: fallbackContextWindow > 0 ? fallbackContextWindow : 1_000_000,
@@ -380,6 +380,8 @@ export class AntigravityAcpRuntime {
       this.activeTurnsByRun.delete(opts.runId);
       if (opts.freshContext || opts.isolated) {
         await this.disposeSession(sessionId);
+      } else {
+        this.persistSession(sessionId, slot);
       }
     }
   }
@@ -400,7 +402,13 @@ export class AntigravityAcpRuntime {
       await slot.client.prompt(slot.acpSessionId, [{ type: "text", text: "/compact" }]);
     } finally {
       signal?.removeEventListener("abort", onAbort);
+      this.persistSession(sessionId, slot);
     }
+  }
+
+  /** Saves the resume record with agy's latest context usage, unless the session was disposed meanwhile. */
+  private persistSession(sessionId: string, slot: AcpSessionSlot): void {
+    if (this.sessions.get(sessionId) === slot) this.store?.set(sessionId, toSessionRecord(slot));
   }
 
   private buildBridgeCallResolver(sessionId: string): (toolName: string) => BridgeCallContext | undefined {
@@ -490,6 +498,7 @@ export class AntigravityAcpRuntime {
       syncedHistoryKeys: new Set(),
       syncedAt: record?.syncedAt ?? 0,
       catalogKey: record?.catalogKey,
+      contextUsage: record?.contextUsage,
     };
     this.sessions.set(sessionId, slot);
     return { slot, isNew: !record };

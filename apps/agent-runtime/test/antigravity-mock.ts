@@ -7,7 +7,7 @@ export type AcpCall = { method: string; params: { sessionId?: string; prompt?: A
 
 /**
  * Minimal agy stand-in for tests: session/new and session/resume, every call logged to a file,
- * and each prompt echoed back as the agent's reply.
+ * and each prompt echoed back as the agent's reply with agy's usage_update (used/size).
  */
 export async function mockAgy(): Promise<{ launcher: string; calls: () => Promise<AcpCall[]>; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "qone-agy-mock-"));
@@ -28,6 +28,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.method === "session/prompt") {
     const text = msg.params.prompt.map((block) => block.text || "").join("");
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", used: 20000 + text.length, size: 1048576 } } });
     return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
   }
   if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });

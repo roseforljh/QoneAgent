@@ -16,6 +16,8 @@ export interface AcpSessionRecord {
   syncedAt: number;
   /** Hash of the on-demand tool catalog this ACP session last received. */
   catalogKey?: string;
+  /** agy's last reported context window usage, shown until the resumed session reports again. */
+  contextUsage?: { tokens: number; contextWindow: number };
 }
 
 export interface AcpSessionStore {
@@ -26,13 +28,21 @@ export interface AcpSessionStore {
 /** ponytail: run ids only filter replayed history; the newest ones are all that matter. */
 const MAX_REMEMBERED_RUN_IDS = 200;
 
-export function toSessionRecord(slot: { acpSessionId: string; cwd: string; ownRunIds: Set<string>; syncedAt: number; catalogKey?: string }): AcpSessionRecord {
+export function toSessionRecord(slot: {
+  acpSessionId: string;
+  cwd: string;
+  ownRunIds: Set<string>;
+  syncedAt: number;
+  catalogKey?: string;
+  contextUsage?: AcpSessionRecord["contextUsage"];
+}): AcpSessionRecord {
   return {
     acpSessionId: slot.acpSessionId,
     cwd: slot.cwd,
     ownRunIds: [...slot.ownRunIds].slice(-MAX_REMEMBERED_RUN_IDS),
     syncedAt: slot.syncedAt,
     ...(slot.catalogKey ? { catalogKey: slot.catalogKey } : {}),
+    ...(slot.contextUsage ? { contextUsage: slot.contextUsage } : {}),
   };
 }
 

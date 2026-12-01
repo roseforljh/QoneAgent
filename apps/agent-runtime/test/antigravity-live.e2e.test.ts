@@ -42,11 +42,16 @@ test.skipIf(!process.env.QONE_AGY_E2E)("live agy: long bridged tool names work a
   try {
     const first = make();
     await first.run("live", "Call the firecrawl_search tool from the qone MCP server, then remember the token it returns. Reply with only that token.", opts("live-1"));
+    const reported = first.getContextUsage("live", 1_000_000);
     await first.disposeAll();
     expect(toolCalls).toContain("mcp:claude-dc4dba8fffffba7625f9:firecrawl_search");
     expect(texts.at(-1)).toContain("BRIDGE-OK-731");
+    // agy's own used/size (system prompt and tools included) survives the restart instead of a transcript estimate.
+    expect(reported.tokens).toBeGreaterThan(5_000);
+    expect(reported.contextWindow).toBeGreaterThan(100_000);
 
     const second = make();
+    expect(second.getContextUsage("live", 1_000_000)).toEqual(reported);
     try {
       await second.run("live", "Without calling any tool: what token did the tool return earlier? Reply with only the token.", opts("live-2"));
     } finally { await second.disposeAll(); }

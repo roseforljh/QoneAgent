@@ -272,7 +272,9 @@
     animation-timeline: scroll(self y), scroll(self x);
   }
 
-  [data-slot="run-changes-panel"]:has([aria-expanded="true"]) {
+  /* 展开项的标题吸顶在区域顶边，顶部蒙版会把它淡出到看不清 */
+  [data-slot="run-changes-panel"]:has([aria-expanded="true"]),
+  [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky) {
     animation-name: q-scroll-fade-y-bottom;
     animation-timing-function: linear;
     animation-fill-mode: both;
