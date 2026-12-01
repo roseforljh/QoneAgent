@@ -53,7 +53,9 @@ export async function truncateSessionFromMessage(
     if (child.executionSessionId) services.subagentNotificationCoordinator?.dispose(child.executionSessionId);
   }
   await services.generatedArtifacts.removeRuns(sessionId, [...removedRunIds]);
-  services.eventJournal.restore(services.eventRepo.list());
+  if (removedRunIds.size > 0) {
+    services.eventJournal.prune((event) => event.runId !== undefined && removedRunIds.has(event.runId));
+  }
   return { index, kept: history.slice(0, index), removed };
 }
 
@@ -88,6 +90,48 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "skills.list", skills });
       }
       services.send({ type: "claude-code.synced", requestId: cmd.requestId, result });
+      return true;
+    }
+
+    case "antigravity.status": {
+      const status = await services.antigravity.getStatus({ checkUpdate: cmd.checkUpdate, probeModels: cmd.probeModels, force: cmd.force });
+      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+      return true;
+    }
+
+    case "antigravity.install": {
+      const status = await services.antigravity.installOrUpdate(cmd.requestId);
+      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+      return true;
+    }
+
+    case "antigravity.login": {
+      const status = await services.antigravity.login(cmd.requestId, cmd.methodId);
+      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+      return true;
+    }
+
+    case "antigravity.logout": {
+      const status = await services.antigravity.logout(cmd.requestId);
+      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+      return true;
+    }
+
+    case "antigravity.sync": {
+      const status = await services.antigravity.syncModels(cmd.requestId);
+      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+      return true;
+    }
+
+    case "antigravity.configure": {
+      const status = await services.antigravity.configure({ enabled: cmd.enabled, binaryPath: cmd.binaryPath, sandbox: cmd.sandbox });
+      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+      return true;
+    }
+
+    case "antigravity.quota": {
+      const quota = await services.antigravity.getQuota(Boolean(cmd.force));
+      services.send({ type: "antigravity.quota", requestId: cmd.requestId, quota });
       return true;
     }
 

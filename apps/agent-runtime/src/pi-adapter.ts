@@ -53,6 +53,7 @@ import { memoryDeliveryExtension, type MemoryAddition, type MemoryDelivery } fro
 import type { CacheObservation } from "@qone/protocol";
 import type { BackgroundShellJobs } from "./background-shell.js";
 import type { SecretInputs } from "./secret-input.js";
+import type { AntigravityAcpRuntime, AntigravityRuntimeHooks } from "./antigravity/acp-runtime.js";
 
 const log = createLogger("pi-adapter");
 export const PI_REQUEST_OVERRIDES = { httpIdleTimeoutMs: 0 } as const;
@@ -190,6 +191,8 @@ export class PiAdapter {
   private imageModelConfigs = new Map<string, ModelConfigInfo>();
   private speechModelConfigs = new Map<string, ModelConfigInfo>();
   private videoModelConfigs = new Map<string, ModelConfigInfo>();
+  private antigravityModelConfigs = new Map<string, ModelConfigInfo>();
+  private antigravityRuntime?: AntigravityAcpRuntime;
   private generationRunControllers = new Map<string, AbortController>();
   private videoTempDirs = new Map<string, Set<string>>();
   private downloadedVideoPaths = new Map<string, Map<string, string>>();
@@ -321,6 +324,21 @@ export class PiAdapter {
     this.goalBridge = bridge;
   }
 
+  setAntigravityRuntime(runtime: AntigravityAcpRuntime) {
+    this.antigravityRuntime = runtime;
+  }
+
+  antigravityHooks(): AntigravityRuntimeHooks {
+    return {
+      push: (type, payload, sessionId, runId) => this.push(type, payload, sessionId, runId),
+      onMessage: this.hooks.onMessage,
+      onAssistantFinal: this.hooks.onAssistantFinal,
+      onTool: this.hooks.onTool,
+      executionModel: this.hooks.executionModel,
+      usageObserved: this.hooks.usageObserved,
+    };
+  }
+
   async refreshSkills(): Promise<void> {
     this.resourceLoaders.clear();
     this.resourceLoaderLoads.clear();
@@ -344,6 +362,7 @@ export class PiAdapter {
     this.imageModelConfigs = new Map();
     this.speechModelConfigs = new Map();
     this.videoModelConfigs = new Map();
+    this.antigravityModelConfigs = new Map();
     const grouped = new Map<string, ModelConfigInfo[]>();
     this.modelApiTypes = new Map(configs.filter((item) => item.enabled).map((item) => [`${item.provider}/${item.model}`, item.config.apiType as ProviderApiType]));
     this.thinkingLevels = new Map(configs.filter((item) => item.enabled).map((item) => {
@@ -351,7 +370,14 @@ export class PiAdapter {
       const level = configured === "none" ? "off" : configured;
       return [`${item.provider}/${item.model}`, level as ThinkingLevel];
     }));
-    for (const config of configs.filter((item) => item.enabled)) grouped.set(config.provider, [...(grouped.get(config.provider) ?? []), config]);
+    for (const config of configs.filter((item) => item.enabled)) {
+      if (config.config.apiType === "antigravity-acp") {
+        this.antigravityModelConfigs.set(config.id, config);
+        this.antigravityModelConfigs.set(`${config.provider}/${config.model}`, config);
+        continue;
+      }
+      grouped.set(config.provider, [...(grouped.get(config.provider) ?? []), config]);
+    }
     for (const provider of this.modelRuntime.getRegisteredProviderIds()) if (!grouped.has(provider)) this.modelRuntime.unregisterProvider(provider);
     for (const [provider, models] of grouped) {
       const resolved = await Promise.all(models.map((item) => this.modelMetadataResolver.resolve({
@@ -460,6 +486,7 @@ export class PiAdapter {
       this.resourceLoaderLoads.delete(key);
     }
     if (session) await session.dispose();
+    if (this.antigravityRuntime?.hasSession(sessionId)) await this.antigravityRuntime.disposeSession(sessionId);
   }
 
   getSessions(): AgentSession[] { return [...this.sessions.values()]; }
@@ -516,6 +543,16 @@ export class PiAdapter {
   }
 
   async getContextUsage(sessionId: string, cwd: string, modelName: string): Promise<{ tokens: number; contextWindow: number }> {
+    const agyConfig = this.antigravityModelConfigs.get(modelName);
+    if (agyConfig) {
+      const fallbackWindow = typeof agyConfig.config.maxContext === "number" && agyConfig.config.maxContext > 0
+        ? agyConfig.config.maxContext
+        : 1_000_000;
+      const history = this.restoreMessages?.(sessionId);
+      return this.antigravityRuntime
+        ? this.antigravityRuntime.getContextUsage(sessionId, fallbackWindow, history)
+        : { tokens: 0, contextWindow: fallbackWindow };
+    }
     const [provider, modelId] = splitModelName(modelName);
     this.modelRuntime = await this.ensureModelRuntime();
     const model = this.modelRuntime.getModel(provider, modelId);
@@ -557,7 +594,20 @@ export class PiAdapter {
         config.enabled && !this.isDirectGenerationModel(config.id) && this.modelRuntime!.hasConfiguredAuth(config.provider));
       if (fallback) model = this.modelRuntime.getModel(fallback.provider, fallback.model);
     }
-    if (!model) throw new Error("no configured model available for title generation");
+    if (!model) {
+      const agyConfig = (modelName ? this.antigravityModelConfigs.get(modelName) : undefined)
+        ?? [...this.antigravityModelConfigs.values()][0];
+      if (agyConfig && this.antigravityRuntime) {
+        const text = await this.antigravityRuntime.completeText(
+          agyConfig.id,
+          "Generate a concise conversation title from the user's first message in the same language as the message. Reply immediately with ONLY a raw JSON object: {\"title\":\"...\"}. No markdown fences, no explanation, never answer the user. Keep it under 8 words in English or 16 Chinese characters.",
+          prepareTitlePrompt(prompt),
+          signal,
+        );
+        if (text) return text;
+      }
+      throw new Error("no configured model available for title generation");
+    }
     // A title is a real model request, so it lands on the statistics page as `other`; otherwise
     // recorded tokens would not match what the provider actually billed.
     // 标题生成关闭思考且不传 temperature（避免推理模型 400）；同时预留足够上限避免思考块或中文 JSON 被 32 token 截断。
@@ -958,12 +1008,14 @@ export class PiAdapter {
   }
 
   approve(approvalId: string): boolean {
+    if (this.antigravityRuntime?.approve(approvalId)) return true;
     const approved = this.approvals.approve(approvalId);
     if (approved) this.removePendingApproval(approvalId);
     return approved;
   }
 
   reject(approvalId: string): boolean {
+    if (this.antigravityRuntime?.reject(approvalId)) return true;
     const rejected = this.approvals.reject(approvalId);
     if (rejected) this.removePendingApproval(approvalId);
     return rejected;
@@ -971,6 +1023,7 @@ export class PiAdapter {
 
   setPermissionMode(sessionId: string, mode: RunPermissionMode): void {
     this.runModes.set(sessionId, mode);
+    this.antigravityRuntime?.setPermissionMode(sessionId, mode);
     const pending = this.pendingApprovalIds.get(sessionId);
     if (pending) for (const approvalId of pending) this.approvals.reevaluate(approvalId);
   }
@@ -1018,9 +1071,40 @@ export class PiAdapter {
     const configuredImageModel = opts.model ? this.imageModelConfigs.get(opts.model) : undefined;
     const configuredSpeechModel = opts.model ? this.speechModelConfigs.get(opts.model) : undefined;
     const configuredVideoModel = opts.model ? this.videoModelConfigs.get(opts.model) : undefined;
+    const configuredAntigravityModel = opts.model ? this.antigravityModelConfigs.get(opts.model) : undefined;
     const isolated = Boolean(this.isolatedSession(sessionId));
     let session: AgentSession | undefined;
     try {
+      if (configuredAntigravityModel) {
+        if (!this.antigravityRuntime) throw new Error("Antigravity ACP runtime is not initialized");
+        if (this.stoppedRuns.has(runId)) throw new Error("run aborted");
+        const isFresh = Boolean(opts.freshContext || opts.subagentRunId);
+        const history = !isFresh && !isolated ? this.restoreMessages?.(sessionId, runId) : undefined;
+        const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated && !opts.freshContext;
+        const memoryContext = memoryAllowed ? this.hooks.memoryContext?.(sessionId, opts.memoryUserMessage ?? "", opts.model) ?? "" : "";
+        const serverSummary = opts.serverIds?.length ? this.hooks.serverSummary?.(opts.serverIds) ?? "" : "";
+        const extraContext = [serverSummary, memoryContext].filter(Boolean).join("\n\n") || undefined;
+        await this.antigravityRuntime.run(sessionId, message, {
+          model: configuredAntigravityModel.id,
+          modelConfigId: configuredAntigravityModel.id,
+          contextWindow: typeof configuredAntigravityModel.config.maxContext === "number" && configuredAntigravityModel.config.maxContext > 0
+            ? configuredAntigravityModel.config.maxContext
+            : 1_000_000,
+          cwd: opts.cwd || process.cwd(),
+          runId,
+          eventSessionId: opts.eventSessionId ?? sessionId,
+          permissionMode: this.runModes.get(sessionId) ?? opts.permissionMode ?? "ask",
+          thinking: opts.thinking,
+          attachments: opts.attachments,
+          history,
+          extraContext,
+          freshContext: isFresh,
+          isolated,
+          signal: mediaController.signal,
+        });
+        runEmit("agent.prompt_done", { runId });
+        return;
+      }
       if (configuredImageModel) {
         if (this.stoppedRuns.has(runId)) throw new Error("run aborted");
         const modelInputs = await materializeModelInputs(opts.attachments, true, ["image"]);
@@ -1098,7 +1182,10 @@ export class PiAdapter {
           this.runModes.delete(sessionId);
           this.pendingApprovalIds.delete(sessionId);
           try {
-            if (!session || opts.mcpServerId || isolated || opts.freshContext || ((this.restoreMessages || this.staleSessions.has(sessionId)) && session.isIdle)) await this.disposeSession(sessionId);
+            const shouldDispose = configuredAntigravityModel
+              ? Boolean(opts.mcpServerId || isolated || opts.freshContext || opts.subagentRunId)
+              : Boolean(!session || opts.mcpServerId || isolated || opts.freshContext || ((this.restoreMessages || this.staleSessions.has(sessionId)) && session.isIdle));
+            if (shouldDispose) await this.disposeSession(sessionId);
             if (opts.freshContext) this.isolatedServerTargets.delete(runId);
           } finally {
             if (this.mediaRunControllers.get(runId) === mediaController && this.activeRunIds.get(sessionId) === runId) {
@@ -1144,10 +1231,12 @@ export class PiAdapter {
 
   stop(runId: string): boolean {
     const session = this.runs.get(runId);
-    if (!session && ![...this.activeRunIds.values()].includes(runId)) return false;
+    const agyActive = this.antigravityRuntime?.hasActiveRun(runId) ?? false;
+    if (!session && !agyActive && ![...this.activeRunIds.values()].includes(runId)) return false;
     this.stoppedRuns.add(runId);
     this.mediaRunControllers.get(runId)?.abort();
     this.generationRunControllers.get(runId)?.abort();
+    if (agyActive) this.antigravityRuntime?.stop(runId);
     if (session) void session.abort().catch(error => log.warn("session abort failed", { runId, error: String(error) }));
     log.info("run aborted", { runId });
     return true;
@@ -1156,6 +1245,7 @@ export class PiAdapter {
   /** Detach non-cooperating work; only its own resources may be cleaned up later. */
   forceStop(runId: string): boolean {
     if (!this.stop(runId)) return false;
+    this.antigravityRuntime?.forceStop(runId);
     const session = this.runs.get(runId);
     if (session) this.sessionFinalizers.get(session)?.(runId);
     const sessionId = [...this.activeRunIds].find(([, id]) => id === runId)?.[0];
@@ -1174,7 +1264,7 @@ export class PiAdapter {
     return true;
   }
 
-  hasSession(sessionId: string): boolean { return this.sessions.has(sessionId); }
+  hasSession(sessionId: string): boolean { return this.sessions.has(sessionId) || Boolean(this.antigravityRuntime?.hasSession(sessionId)); }
 
   async waitForRun(runId: string, timeoutMs = 10_000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
@@ -1199,6 +1289,9 @@ export class PiAdapter {
   }
 
   async sendToSession(sessionId: string, message: string, mode: "steer" | "follow_up", attachments?: MessageAttachmentInfo[], expectedRunId = this.activeRunIds.get(sessionId)): Promise<boolean> {
+    if (mode === "steer" && this.antigravityRuntime?.hasSession(sessionId) && expectedRunId && this.antigravityRuntime.hasActiveRun(expectedRunId)) {
+      return this.antigravityRuntime.steer(sessionId, message);
+    }
     const owner = expectedRunId ? this.forceRejects.get(expectedRunId) : undefined;
     return this.sessionInputs.run(sessionId, async () => {
       const session = this.activeRunIds.has(sessionId) ? this.sessions.get(sessionId) : undefined;

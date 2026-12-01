@@ -20,6 +20,8 @@ import { PiTeamTurnRunner } from "./team/team-agent-runner.js";
 import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, ExecutionUsageRepo, ExecutionIncidentRepo, ExecutionLessonRepo, GoalRepo, SubagentRunRepo, SubagentNotificationRepo, TurnRepo, WorkspaceRepo, ToolCallRepo, McpServerRepo, ModelConfigRepo, SettingsRepo, PreferencesRepo, QueueRepo, EventRepo, ArtifactRepo, PermissionRepo, SkillRepo, TeamRepo } from "@qone/database";
 import { McpManager } from "@qone/mcp";
 import { DEFAULT_PI_COMPACTION_PREFERENCES, normalizePiCompactionPreferences, PiAdapter, type PiCompactionPreferences } from "./pi-adapter.js";
+import { AntigravityService } from "./antigravity/service.js";
+import type { AcpMcpServerSpec } from "./antigravity/acp-client.js";
 import { ApprovalQueue } from "./permissions.js";
 import path from "node:path";
 import { mkdirSync } from "node:fs";
@@ -521,6 +523,38 @@ const adapter = new PiAdapter((event) => eventBus.emit({
   return [...compacted, ...customEntries.map((rawMessage) => ({ role: "custom", content: "", createdAt: Date.now(), rawMessage }))];
 }, compactionPreferences, douyinBridge, appMediaService, embeddedOpenCli);
 adapter.setSideConversationResolver((sessionId) => Boolean(sideConversations.metadata(sessionId)));
+const antigravity = new AntigravityService({
+  preferencesRepo,
+  modelConfigRepo,
+  hooks: adapter.antigravityHooks(),
+  onModelsChanged: async (configs) => {
+    await adapter.configureModels(configs);
+    send({ type: "model.list", configs });
+  },
+  onProgress: (progress) => send({ type: "antigravity.progress", progress }),
+  onStatusChanged: (status) => send({ type: "antigravity.status", status }),
+  onQuotaChanged: (quota) => send({ type: "antigravity.quota", quota }),
+  getMcpServers: () => mcpServerRepo.list().flatMap((server): AcpMcpServerSpec[] => {
+    if (server.command) {
+      return [{
+        name: server.name || server.id,
+        command: server.command,
+        args: server.args ?? [],
+        env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+      }];
+    }
+    if (server.url) {
+      return [{
+        name: server.name || server.id,
+        type: server.transport === "sse" ? "sse" : "http",
+        url: server.url,
+        headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+      }];
+    }
+    return [];
+  }),
+});
+adapter.setAntigravityRuntime(antigravity.runtime);
 const teamRunner = new PiTeamTurnRunner(adapter);
 const team = new TeamService({
   repo: new TeamRepo(db), runner: teamRunner, send, servers: () => servers.registry.list(),
@@ -948,6 +982,7 @@ function sendSubagentConfig(requestId?: string) {
 export function runtimeCommandServices() {
   return {
     adapter,
+    antigravity,
     backgroundShell,
     memory,
     executionStats, executionAnalysis,
@@ -1073,7 +1108,7 @@ void initializeOptionalIntegrations().catch((error) => {
   schedules.start();
 });
 const stopConfigurationWatch = watchConfiguration(settingsFile, runtimeCommandServices);
-void modelsReady.then(() => { executionAnalysis.start(); return memory.refresh(); }).catch(() => { /* initial configuration already logged */ });
+void modelsReady.then(() => { executionAnalysis.start(); antigravity.warmUp(); return memory.refresh(); }).catch(() => { /* initial configuration already logged */ });
 
 // Read NDJSON commands from stdin.
 const decoder = new TextDecoder();
@@ -1108,6 +1143,7 @@ memory.close();
 executionAnalysis.close();
 executionStats.close();
 await mcp.disconnectAll();
+await antigravity.runtime.disposeAll();
 for (const session of adapter.getSessions()) {
   try { await session.dispose(); } catch (error) { log.warn("Pi session dispose failed", { err: String(error) }); }
 }
