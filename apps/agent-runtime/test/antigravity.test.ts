@@ -17,7 +17,6 @@ import { isQoneBridgeToolName, QoneAcpMcpBridge, sanitizeMcpInputSchema, stripQo
 import { createAntigravityCodemodeTool } from "../src/antigravity/codemode-bridge.js";
 import { captureBeforeSnapshots, collectDiskFileChanges, extractAcpMutationPaths } from "../src/antigravity/file-change-tracker.js";
 import { buildAntigravityChildEnv, parseWindowsProxyRegistryOutput } from "../src/antigravity/proxy-env.js";
-import { restoreCompactedContext } from "../src/session-compaction.js";
 import { createPiSessionEntries } from "../src/pi-attachments.js";
 import { Type } from "typebox";
 import {
@@ -953,69 +952,6 @@ return prev + "|" + a.stdout + "|" + b.stdout;
     expect(persistedEntries).toEqual([
       { type: "custom", customType: "codemode-store", data: { set: { last: "ru-2:uptime" }, delete: [] } },
     ]);
-  });
-
-  test("AntigravityAcpRuntime.compactSession generates compactionSummary compatible with restoreCompactedContext", async () => {
-    const dir = await makeTempDir();
-    const scriptPath = path.join(dir, "mock-compact-acp.mjs");
-    await writeFile(scriptPath, `
-import readline from "node:readline";
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  if (msg.method === "initialize") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
-  } else if (msg.method === "session/new") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_compact", configOptions: [] } });
-  } else if (msg.method === "session/prompt") {
-    send({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Summary: RU-2 server checked and fixed." } } },
-    });
-    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
-  }
-});
-`, "utf8");
-    const launcher = process.platform === "win32"
-      ? path.join(dir, "mock-compact-agy.cmd")
-      : path.join(dir, "mock-compact-agy.sh");
-    if (process.platform === "win32") {
-      await writeFile(launcher, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
-    } else {
-      await writeFile(launcher, `#!/usr/bin/env sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
-    }
-
-    const runtime = new AntigravityAcpRuntime({
-      hooks: { push: () => undefined },
-      resolveBinary: async () => launcher,
-      getSandbox: () => false,
-    });
-
-    try {
-      const history = [
-        { id: "m1", role: "user", content: "检查 RU-2 服务器", createdAt: 100, runId: "r1" },
-        { id: "m2", role: "assistant", content: "RU-2 已检查并修复", createdAt: 101, runId: "r1" },
-      ];
-      const compacted = await runtime.compactSession("sess-c1", "antigravity/gemini-4-neon", history, 1_000_000);
-      expect(compacted).toHaveLength(1);
-      expect(compacted[0]).toMatchObject({
-        role: "compactionSummary",
-        summary: "Summary: RU-2 server checked and fixed.",
-      });
-      expect(runtime.hasSession("sess-c1")).toBe(false);
-
-      const restored = restoreCompactedContext(
-        [...history, { id: "m3", role: "user", content: "继续下一步", createdAt: 200, runId: "r2" }],
-        { throughMessageId: "m2", context: compacted },
-      );
-      expect(restored[0]?.compaction?.summary).toBe("Summary: RU-2 server checked and fixed.");
-      expect(restored[1]?.content).toBe("继续下一步");
-    } finally {
-      await runtime.disposeAll();
-    }
   });
 
   test("heals legacy Antigravity rawMessages missing usage.totalTokens and paired toolResult when switching back to Pi models", () => {

@@ -45,7 +45,7 @@ import { compactionReserveTokens, DEFAULT_PI_COMPACTION_PREFERENCES, normalizePi
 import type { AppMediaService } from "./app-media-service.js";
 import type { EmbeddedOpenCliRunner } from "./browser-sync.js";
 import { promptPiRun } from "./pi-run-prompt.js";
-import { executionContextExtension, stabilizeServerTargets, type ServerExecutionTarget } from "./execution-context.js";
+import { executionContextExtension, formatAntigravityExecutionEnvironment, stabilizeServerTargets, type ServerExecutionTarget } from "./execution-context.js";
 import { captureCompactedContext } from "./session-compaction.js";
 import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
@@ -55,6 +55,8 @@ import type { BackgroundShellJobs } from "./background-shell.js";
 import type { SecretInputs } from "./secret-input.js";
 import type { AntigravityAcpRuntime, AntigravityRuntimeHooks } from "./antigravity/acp-runtime.js";
 import { createAntigravityCodemodeTool } from "./antigravity/codemode-bridge.js";
+import { formatDeferredToolCatalog } from "./antigravity/deferred-tools.js";
+import { readGlobalInstructions } from "./global-instructions.js";
 
 const log = createLogger("pi-adapter");
 export const PI_REQUEST_OVERRIDES = { httpIdleTimeoutMs: 0 } as const;
@@ -547,21 +549,16 @@ export class PiAdapter {
     return undefined;
   }
 
-  async compactSession(sessionId: string, cwd: string, modelName: string): Promise<unknown[]> {
+  /** `undefined`: an Antigravity session compacted its own context with agy's `/compact`, so Qone keeps its transcript as is. */
+  async compactSession(sessionId: string, cwd: string, modelName: string): Promise<unknown[] | undefined> {
     if (this.isRunning(sessionId)) throw new Error("session already has an active run or compaction");
     const agyConfig = this.resolveAntigravityModel(modelName);
     if (agyConfig) {
       if (!this.antigravityRuntime) throw new Error("Antigravity ACP runtime is not initialized");
       this.compactingSessions.add(sessionId);
       try {
-        const contextWindow = typeof agyConfig.config.maxContext === "number" && agyConfig.config.maxContext > 0
-          ? agyConfig.config.maxContext
-          : 1_000_000;
-        const history = this.restoreMessages?.(sessionId);
-        const compacted = await this.antigravityRuntime.compactSession(sessionId, agyConfig.id, history, contextWindow);
-        const summaryTokens = Math.max(1, Math.ceil((compacted[0]?.summary.length ?? 0) / 4));
-        this.push("context.usage", { model: agyConfig.id, tokens: summaryTokens, contextWindow }, sessionId);
-        return compacted;
+        await this.antigravityRuntime.compactSession(sessionId);
+        return undefined;
       } finally {
         this.compactingSessions.delete(sessionId);
       }
@@ -640,17 +637,7 @@ export class PiAdapter {
       if (fallback) model = this.modelRuntime.getModel(fallback.provider, fallback.model);
     }
     if (!model) {
-      const agyConfig = (modelName ? this.antigravityModelConfigs.get(modelName) : undefined)
-        ?? [...this.antigravityModelConfigs.values()][0];
-      if (agyConfig && this.antigravityRuntime) {
-        const text = await this.antigravityRuntime.completeText(
-          agyConfig.id,
-          "Generate a concise conversation title from the user's first message in the same language as the message. Reply immediately with ONLY a raw JSON object: {\"title\":\"...\"}. No markdown fences, no explanation, never answer the user. Keep it under 8 words in English or 16 Chinese characters.",
-          prepareTitlePrompt(prompt),
-          signal,
-        );
-        if (text) return text;
-      }
+      // Antigravity is never used here: its terms forbid running the agy harness as another app's inference backend.
       throw new Error("no configured model available for title generation");
     }
     // A title is a real model request, so it lands on the statistics page as `other`; otherwise
@@ -682,8 +669,6 @@ export class PiAdapter {
   async completeText(modelId: string | undefined, preferredModel: string | undefined, systemPrompt: string, prompt: string, maxTokens: number, signal: AbortSignal): Promise<{ text: string; tokens: number }> {
     await this.modelConfigurationQueue;
     signal.throwIfAborted();
-    const explicitAgy = this.resolveAntigravityModel(modelId);
-    const preferredAgy = !modelId ? this.resolveAntigravityModel(preferredModel) : undefined;
     const runtime = await this.ensureModelRuntime();
     const models = this.configuredModelConfigs.filter(config => supportsMemorySummary(config) && !this.isDirectGenerationModel(config.id) && runtime.hasConfiguredAuth(config.provider));
     // An explicit selection authorizes only that provider/model for conversation history.
@@ -691,12 +676,7 @@ export class PiAdapter {
       : models.find(config => config.id === preferredModel || `${config.provider}/${config.model}` === preferredModel) ?? models[0];
     const model = configured && runtime.getModel(configured.provider, configured.model);
     if (!model) {
-      const agyConfig = explicitAgy ?? preferredAgy ?? (!modelId ? [...this.antigravityModelConfigs.values()][0] : undefined);
-      if (agyConfig && this.antigravityRuntime) {
-        const text = await this.antigravityRuntime.completeText(agyConfig.id, systemPrompt, prompt, signal);
-        if (!text) throw new Error("Antigravity memory completion returned empty text");
-        return { text, tokens: Math.max(1, Math.ceil((systemPrompt.length + prompt.length + text.length) / 4)) };
-      }
+      // supportsMemorySummary() excludes Antigravity: background memory never runs on the agy harness.
       throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for memory");
     }
     // The same per-request rule as a chat turn: the request's own chunks mark the
@@ -1082,7 +1062,7 @@ export class PiAdapter {
       serverIds?: string[];
     },
     history?: readonly PersistedPiMessage[],
-  ): ToolDefinition[] {
+  ): { tools: ToolDefinition[]; serverToolNames: string[]; toolCatalog: string } {
     const eventSessionId = opts.eventSessionId ?? sessionId;
     const subagentDepth = opts.subagentDepth ?? 0;
     const scope = [...new Set(opts.serverIds ?? [])].sort();
@@ -1184,7 +1164,14 @@ export class PiAdapter {
       initialEntries: initialCodemodeEntries,
       onCustomEntry: (entry) => this.hooks.onCustomEntry?.(sessionId, entry),
     });
-    return codemodeTool ? [...wrappedTools, codemodeTool] : wrappedTools;
+    const serverToolNames = serverTools.map((tool) => tool.name);
+    // Same on-demand split as Pi; server tools stay declared because the execution environment names them.
+    const loadout = opts.mcpServerId ? { tools: wrappedTools, namespaces: "" } : applyToolExposure(wrappedTools);
+    return {
+      tools: codemodeTool ? [...loadout.tools, codemodeTool] : loadout.tools,
+      serverToolNames,
+      toolCatalog: formatDeferredToolCatalog(loadout.namespaces),
+    };
   }
 
   approve(approvalId: string): boolean {
@@ -1267,33 +1254,22 @@ export class PiAdapter {
           try { stalePiSession.dispose(); } catch { /* 忽略已释放会话错误 */ }
         }
         const isFresh = Boolean(opts.freshContext || opts.subagentRunId);
-        let history = !isFresh && !isolated ? this.restoreMessages?.(sessionId, runId) : undefined;
+        const history = !isFresh && !isolated ? this.restoreMessages?.(sessionId, runId) : undefined;
         const contextWindow = typeof configuredAntigravityModel.config.maxContext === "number" && configuredAntigravityModel.config.maxContext > 0
           ? configuredAntigravityModel.config.maxContext
           : 1_000_000;
+        // agy compacts its own context with its built-in `/compact`; Qone's transcript and checkpoints stay unchanged.
         const autoCompactAllowed = !isFresh && !isolated && !opts.subagentRunId && !opts.mcpServerId
           && !this.isSideConversation(sessionId)
           && (opts.eventSessionId ?? sessionId) === sessionId
-          && this.compactionPreferences.autoCompactionEnabled
-          && Boolean(this.hooks.onAutomaticCompaction);
-        if (autoCompactAllowed && history && history.length >= 2) {
+          && this.compactionPreferences.autoCompactionEnabled;
+        if (autoCompactAllowed && this.antigravityRuntime.hasSession(sessionId)) {
           const usage = this.antigravityRuntime.getContextUsage(sessionId, contextWindow, history);
           const triggerTokens = Math.ceil(usage.contextWindow * (this.compactionPreferences.compactionThreshold / 100));
           if (usage.tokens >= triggerTokens) {
-            this.push("compaction_start", { reason: "threshold" }, sessionId, runId);
             try {
-              const compacted = await this.antigravityRuntime.compactSession(
-                sessionId,
-                configuredAntigravityModel.id,
-                history,
-                contextWindow,
-                mediaController.signal,
-              );
-              this.hooks.onAutomaticCompaction!(sessionId, runId, compacted);
-              history = this.restoreMessages?.(sessionId, runId);
-              this.push("compaction_end", { reason: "threshold", result: compacted[0] }, sessionId, runId);
+              await this.antigravityRuntime.compactSession(sessionId, mediaController.signal);
             } catch (error) {
-              this.push("compaction_end", { reason: "threshold", aborted: mediaController.signal.aborted }, sessionId, runId);
               if (mediaController.signal.aborted) throw error;
               log.warn("antigravity automatic compaction failed, continuing without compaction", { sessionId, error: String(error) });
             }
@@ -1301,10 +1277,12 @@ export class PiAdapter {
         }
         const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated && !opts.freshContext;
         const memoryContext = memoryAllowed ? this.hooks.memoryContext?.(sessionId, opts.memoryUserMessage ?? "", opts.model) ?? "" : "";
-        const serverSummary = opts.serverIds?.length ? this.hooks.serverSummary?.(opts.serverIds) ?? "" : "";
-        const extraContext = [serverSummary, memoryContext].filter(Boolean).join("\n\n") || undefined;
         const workspacePath = opts.cwd || process.cwd();
-        const bridgedTools = this.buildAntigravityTools(sessionId, workspacePath, configuredAntigravityModel.id, runId, opts, history);
+        const { tools: bridgedTools, serverToolNames, toolCatalog } = this.buildAntigravityTools(sessionId, workspacePath, configuredAntigravityModel.id, runId, opts, history);
+        // agy 看不到 Qone 的系统提示词，必须单独下发执行环境，否则模型拿着服务器 IP 自己在本机 ssh/paramiko 直连。
+        const serverTargets = serverToolNames.length ? this.hooks.serverTargets?.(opts.serverIds ?? []) ?? [] : [];
+        const environment = formatAntigravityExecutionEnvironment({ cwd: workspacePath, serverTools: serverToolNames, servers: serverTargets });
+        const extraContext = [environment, memoryContext].filter(Boolean).join("\n\n") || undefined;
         await this.antigravityRuntime.run(sessionId, message, {
           model: configuredAntigravityModel.id,
           modelConfigId: configuredAntigravityModel.id,
@@ -1317,6 +1295,11 @@ export class PiAdapter {
           attachments: opts.attachments,
           history,
           extraContext,
+          toolCatalog,
+          // Same memory block Pi appends to the user message; `retained` is what this ACP session already saw.
+          memoryAddition: memoryAllowed && opts.memoryUserMessage !== undefined && this.hooks.memoryAddition
+            ? (retained) => mediaController.signal.aborted ? undefined : this.hooks.memoryAddition!(sessionId, runId, { retained, rules: [readGlobalInstructions()] })
+            : undefined,
           tools: bridgedTools,
           freshContext: isFresh,
           isolated,

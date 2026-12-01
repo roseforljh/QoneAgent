@@ -31,6 +31,7 @@ export interface AcpInitializeResult {
   protocolVersion: number;
   agentCapabilities?: {
     loadSession?: boolean;
+    sessionCapabilities?: { resume?: Record<string, unknown> };
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
     mcpCapabilities?: { http?: boolean; sse?: boolean };
     auth?: { logout?: Record<string, unknown> | null };
@@ -293,12 +294,13 @@ export class AntigravityAcpClient {
     return this.request("logout", {}, timeoutMs);
   }
 
-  async createSession(cwd: string, mcpServers: AcpMcpServerSpec[] = []): Promise<AcpSessionNewResult> {
-    return this.request<AcpSessionNewResult>("session/new", { cwd, mcpServers }, 30_000);
+  async createSession(cwd: string, mcpServers: AcpMcpServerSpec[] = [], meta?: Record<string, unknown>): Promise<AcpSessionNewResult> {
+    return this.request<AcpSessionNewResult>("session/new", { cwd, mcpServers, ...(meta ? { _meta: meta } : {}) }, 30_000);
   }
 
-  async loadSession(sessionId: string, cwd: string, mcpServers: AcpMcpServerSpec[] = []): Promise<unknown> {
-    return this.request("session/load", { sessionId, cwd, mcpServers }, 30_000);
+  /** ACP `session/resume`: reattach an earlier session in a new process, keeping its context without replaying it. */
+  async resumeSession(sessionId: string, cwd: string, mcpServers: AcpMcpServerSpec[] = [], meta?: Record<string, unknown>): Promise<AcpSessionNewResult> {
+    return this.request<AcpSessionNewResult>("session/resume", { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) }, 30_000);
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<{ configOptions?: AcpConfigOption[] }> {

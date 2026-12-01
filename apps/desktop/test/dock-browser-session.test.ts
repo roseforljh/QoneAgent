@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { BACKGROUND_BROWSER_BOUNDS } from "../src/lib/background-browser";
 import { acquireNativeOverlayLock, clipBrowserBounds, createDockBrowserSession } from "../src/lib/dock-browser-session";
 
 const bounds = { x: 700, y: 80, w: 400, h: 600 };
@@ -123,6 +124,33 @@ test("animation bounds are coalesced while native creation is pending", async ()
     expect(placed).toEqual([{ browserId: "browser-1", ...bounds, x: 99 }]);
   } finally {
     opening.resolve();
+    session.dispose();
+    await tick();
+  }
+});
+
+test("dragging the dock keeps the selected webpage live as the pane narrows and widens", async () => {
+  const dock = await Bun.file(new URL("../src/components/assistant-ui/workspace-dock.tsx", import.meta.url)).text();
+  expect(dock.match(/<DockBrowserView\b[^>]*\bactive\s*=\s*\{([^}]+)\}/)?.[1]).toBe("active");
+
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const browserId = "browser-resize";
+  const session = createDockBrowserSession(async (command, args) => { calls.push({ command, args }); }, browserId, "https://example.com", () => {}, undefined, undefined, {
+    parkBounds: BACKGROUND_BROWSER_BOUNDS,
+  });
+  try {
+    session.update(bounds, true);
+    await tick();
+    calls.length = 0;
+    const narrower = { ...bounds, x: 760, w: 340 };
+    const wider = { ...bounds, x: 640, w: 460 };
+    session.update(narrower, true);
+    await tick();
+    expect(calls).toEqual([{ command: "browser_bounds", args: { browserId, ...narrower } }]);
+    session.update(wider, true);
+    await tick();
+    expect(calls.slice(1)).toEqual([{ command: "browser_bounds", args: { browserId, ...wider } }]);
+  } finally {
     session.dispose();
     await tick();
   }

@@ -519,7 +519,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       }
       try {
         const context = await services.adapter.compactSession(cmd.sessionId, cwd, cmd.model);
-        try {
+        // undefined: Antigravity compacted its own context with /compact; Qone's transcript stays whole.
+        if (context) try {
           const throughMessageId = history.at(-1)!.id;
           services.settingsRepo.set(`compaction:${cmd.sessionId}`, { throughMessageId, context: context } satisfies SessionCompactionCheckpoint);
           services.messageRepo.pruneCompactedRawMessages(cmd.sessionId, throughMessageId);

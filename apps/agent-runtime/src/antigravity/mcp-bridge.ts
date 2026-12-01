@@ -1,8 +1,9 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createLogger } from "@qone/shared";
 import type { AcpMcpServerSpec } from "./acp-client.js";
+import { BRIDGE_CALL_TOOL, BRIDGE_DISCOVERY_TOOLS, BRIDGE_TOOL_SEARCH, isDeferredTool, searchDeferredTools } from "./deferred-tools.js";
 
 const log = createLogger("antigravity-mcp-bridge");
 
@@ -26,9 +27,21 @@ export interface BridgeCallContext {
 
 interface RegisteredBridgeSession {
   token: string;
+  /** Declared tools: listed to agy. */
   tools: Map<string, ToolDefinition>;
   toolList: ToolDefinition[];
+  /** Deferred tools: reachable only through tool_search / call_tool. */
+  deferred: Map<string, ToolDefinition>;
   resolveCallContext?: (toolName: string) => BridgeCallContext | undefined;
+}
+
+function partitionTools(tools: readonly ToolDefinition[]): Pick<RegisteredBridgeSession, "tools" | "toolList" | "deferred"> {
+  const toolList = tools.filter((tool) => !isDeferredTool(tool));
+  return {
+    tools: new Map(toolList.map((tool) => [tool.name, tool])),
+    toolList,
+    deferred: new Map(tools.filter(isDeferredTool).map((tool) => [tool.name, tool])),
+  };
 }
 
 export function isQoneBridgeToolName(rawName: string | undefined): boolean {
@@ -40,9 +53,32 @@ export function stripQoneBridgeToolPrefix(rawName: string): string {
   return match?.[1] ? match[1] : rawName;
 }
 
+/**
+ * Restart agy only when what it was told changes: the declared tools and whether on-demand tools exist.
+ * Deferred tools are served live by tool_search, so MCP servers connecting or dropping never restart it.
+ */
 export function computeBridgeToolsSignature(tools: readonly ToolDefinition[] | undefined): string {
   if (!tools?.length) return "";
-  return tools.map((tool) => `${tool.name}\0${tool.description ?? ""}`).join("\n");
+  const declared = tools.filter((tool) => !isDeferredTool(tool)).map((tool) => `${tool.name}\0${tool.description ?? ""}`);
+  return [...declared, ...(tools.some(isDeferredTool) ? ["\0deferred"] : [])].join("\n");
+}
+
+/** agy exposes a bridged tool as `mcp_qone_<name>` and silently drops any tool whose full name exceeds 64 characters. */
+const MAX_BRIDGE_TOOL_NAME_LENGTH = 64 - `mcp_${QONE_BRIDGE_MCP_SERVER_NAME}_`.length;
+
+/** Shorten over-long names with a stable hash suffix so every tool survives agy's name limit. */
+export function fitBridgeToolNames(tools: readonly ToolDefinition[]): ToolDefinition[] {
+  const used = new Set(tools.filter((tool) => tool.name.length <= MAX_BRIDGE_TOOL_NAME_LENGTH).map((tool) => tool.name));
+  return tools.map((tool) => {
+    if (tool.name.length <= MAX_BRIDGE_TOOL_NAME_LENGTH) return tool;
+    const hash = createHash("sha1").update(tool.name).digest("hex").slice(0, 8);
+    let name = `${tool.name.slice(0, MAX_BRIDGE_TOOL_NAME_LENGTH - hash.length - 1)}_${hash}`;
+    for (let index = 2; used.has(name); index++) name = `${name.slice(0, MAX_BRIDGE_TOOL_NAME_LENGTH - String(index).length - 1)}_${index}`;
+    used.add(name);
+    // Keep the original name for display and history; only the wire name is shortened.
+    const qoneToolName = (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName ?? tool.name;
+    return { ...tool, name, qoneToolName } as ToolDefinition;
+  });
 }
 
 /** 映射暴露给模型的安全工具名到 QoneAgent 逻辑工具名（如 `mcp:mcp-exa:web_fetch_exa`）。 */
@@ -216,14 +252,7 @@ export class QoneAcpMcpBridge {
     const port = await this.ensureListening();
     const existing = this.sessions.get(sessionId);
     const token = existing?.token ?? randomBytes(24).toString("hex");
-    const toolMap = new Map<string, ToolDefinition>();
-    for (const tool of tools) toolMap.set(tool.name, tool);
-    this.sessions.set(sessionId, {
-      token,
-      tools: toolMap,
-      toolList: [...tools],
-      resolveCallContext,
-    });
+    this.sessions.set(sessionId, { token, ...partitionTools(tools), resolveCallContext });
     return {
       name: QONE_BRIDGE_MCP_SERVER_NAME,
       type: "http",
@@ -239,11 +268,7 @@ export class QoneAcpMcpBridge {
   ): void {
     const existing = this.sessions.get(sessionId);
     if (!existing) return;
-    const toolMap = new Map<string, ToolDefinition>();
-    for (const tool of tools) toolMap.set(tool.name, tool);
-    existing.tools = toolMap;
-    existing.toolList = [...tools];
-    existing.resolveCallContext = resolveCallContext;
+    Object.assign(existing, partitionTools(tools), { resolveCallContext });
   }
 
   unregisterSession(sessionId: string): void {
@@ -342,11 +367,14 @@ export class QoneAcpMcpBridge {
         jsonrpc: "2.0",
         id,
         result: {
-          tools: session.toolList.map((tool) => ({
-            name: tool.name,
-            description: tool.description || tool.label || tool.name,
-            inputSchema: sanitizeMcpInputSchema(tool.parameters),
-          })),
+          tools: [
+            ...session.toolList.map((tool) => ({
+              name: tool.name,
+              description: tool.description || tool.label || tool.name,
+              inputSchema: sanitizeMcpInputSchema(tool.parameters),
+            })),
+            ...(session.deferred.size ? BRIDGE_DISCOVERY_TOOLS : []),
+          ],
         },
       });
       return;
@@ -363,9 +391,27 @@ export class QoneAcpMcpBridge {
     }
 
     if (method === "tools/call") {
-      const toolName = typeof params.name === "string" ? params.name : "";
-      const tool = session.tools.get(toolName);
+      const requested = typeof params.name === "string" ? params.name : "";
+      const requestedArgs = asRecord(params.arguments) ?? {};
+      if (requested === BRIDGE_TOOL_SEARCH && session.deferred.size) {
+        try {
+          const limit = typeof requestedArgs.limit === "number" ? requestedArgs.limit : undefined;
+          const text = await searchDeferredTools(session.deferred, String(requestedArgs.query ?? ""), limit, (tool) => sanitizeMcpInputSchema(tool.parameters));
+          writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
+        } catch (error) {
+          writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true } });
+        }
+        return;
+      }
+      // call_tool runs a deferred tool under its own name, so approvals, timeline cards and results match a direct call.
+      const viaCallTool = requested === BRIDGE_CALL_TOOL && session.deferred.size > 0;
+      const toolName = viaCallTool ? String(requestedArgs.name ?? "") : requested;
+      const tool = viaCallTool ? session.deferred.get(toolName) ?? session.tools.get(toolName) : session.tools.get(toolName);
       if (!tool) {
+        if (viaCallTool) {
+          writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Unknown tool: ${toolName}. Find the exact name with tool_search first.` }], isError: true } });
+          return;
+        }
         writeJson(res, 200, {
           jsonrpc: "2.0",
           id,
@@ -373,7 +419,7 @@ export class QoneAcpMcpBridge {
         });
         return;
       }
-      const args = asRecord(params.arguments) ?? {};
+      const args = viaCallTool ? asRecord(requestedArgs.arguments) ?? {} : requestedArgs;
       const callCtx = session.resolveCallContext?.(toolName);
       const toolCallId = callCtx?.toolCallId ?? crypto.randomUUID();
       try {

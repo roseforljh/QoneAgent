@@ -125,3 +125,30 @@ test("retained main, side and child sessions keep separate targets and refresh l
     service.dispose();
   }
 });
+
+test("Antigravity turns receive the server environment and are steered to bridged server tools", async () => {
+  const values = new Map<string, unknown>([["servers.list", [server("a"), server("b")]]]);
+  const service = new ServerService({ get: (key: string) => structuredClone(values.get(key)), set: (key: string, value: unknown) => values.set(key, value) } as never, () => {}, async () => {});
+  const adapter = new PiAdapter(() => {}, { serverTools: (cwd, ids) => service.tools(cwd, ids), serverTargets: ids => service.executionTargets(ids) });
+  const contexts: Array<string | undefined> = [];
+  adapter.setAntigravityRuntime({
+    hasSession: () => false,
+    setPermissionMode: () => {},
+    run: async (_sessionId: string, _message: string, opts: { extraContext?: string }) => { contexts.push(opts.extraContext); },
+  } as never);
+  try {
+    for (const serverIds of [["a"], []]) {
+      await adapter.run("agy", "inspect", { model: "antigravity/test", cwd: process.cwd(), permissionMode: "full", serverIds }, () => {});
+    }
+    const [scoped, unscoped] = contexts;
+    expect(scoped).toContain("<execution_environment>");
+    expect(scoped).toContain("a.example");
+    expect(scoped).not.toContain("b.example");
+    expect(scoped).toContain("mcp_qone_server_exec");
+    expect(scoped).toContain("Never open your own ssh");
+    expect(unscoped ?? "").not.toContain("execution_environment");
+  } finally {
+    await adapter.disposeSession("agy");
+    service.dispose();
+  }
+});

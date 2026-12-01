@@ -33,6 +33,43 @@ export function stabilizeServerTargets(
   });
 }
 
+/** The `execution_environment` section body, shared by Pi sessions and Antigravity ACP turns. */
+export function formatExecutionEnvironment(input: {
+  cwd: string;
+  localTools: readonly string[];
+  serverTools: readonly string[];
+  servers: readonly ServerExecutionTarget[];
+}): string {
+  const environments = {
+    local: {
+      hostname: hostname(), platform: process.platform, system: type(), release: release(), architecture: arch(),
+      cwd: input.cwd, tools: input.localTools,
+    },
+    servers: input.servers,
+    serverTools: input.serverTools,
+  };
+  return `${TARGET_GUIDANCE}\n\n${JSON.stringify(environments)}`;
+}
+
+/**
+ * agy never sees Qone's system prompt, so each Antigravity turn carries the same environment section.
+ * Server tools are listed under the names agy exposes them by (`mcp_qone_<tool>`).
+ */
+export function formatAntigravityExecutionEnvironment(input: {
+  cwd: string;
+  serverTools: readonly string[];
+  servers: readonly ServerExecutionTarget[];
+}): string {
+  if (!input.servers.length) return "";
+  const body = formatExecutionEnvironment({
+    cwd: input.cwd,
+    localTools: ["Antigravity built-in file and terminal tools"],
+    serverTools: input.serverTools.map((name) => `mcp_qone_${name}`),
+    servers: input.servers,
+  });
+  return `<execution_environment>\n${body}\nRun every command on these servers through mcp_qone_server_exec and the other mcp_qone_server_* tools; they reuse one pooled SSH connection per server. Never open your own ssh, scp, sftp, plink or paramiko connections to these servers from local commands or scripts, and never read their credentials from QoneAgent settings.\n</execution_environment>`;
+}
+
 /** One instance per session: shared resource loaders must not capture another session's targets. */
 export function executionContextExtension(input: {
   localTools: readonly string[];
@@ -48,15 +85,9 @@ export function executionContextExtension(input: {
         ? input.stabilizeServers(rawServers)
         : stabilizeServerTargets(previousServers, rawServers);
       if (!input.stabilizeServers) previousServers = servers;
-      const environments = {
-        local: {
-          hostname: hostname(), platform: process.platform, system: type(), release: release(), architecture: arch(),
-          cwd: options.cwd, tools: input.localTools,
-        },
-        servers,
-        serverTools: input.serverTools,
-      };
-      options.sections.execution_environment = `${TARGET_GUIDANCE}\n\n${JSON.stringify(environments)}`;
+      options.sections.execution_environment = formatExecutionEnvironment({
+        cwd: options.cwd, localTools: input.localTools, serverTools: input.serverTools, servers,
+      });
     });
   };
 }

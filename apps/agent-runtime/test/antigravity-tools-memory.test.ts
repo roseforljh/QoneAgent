@@ -1,0 +1,141 @@
+import os from "node:os";
+import { afterEach, expect, test } from "bun:test";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { AntigravityAcpRuntime } from "../src/antigravity/acp-runtime.js";
+import { computeBridgeToolsSignature, QoneAcpMcpBridge } from "../src/antigravity/mcp-bridge.js";
+import { formatDeferredToolCatalog } from "../src/antigravity/deferred-tools.js";
+import { applyToolExposure } from "../src/tool-exposure.js";
+import { supportsMemorySummary } from "@qone/protocol";
+import { memoryStore, mockAgy as createMockAgy, promptText } from "./antigravity-mock.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+const mockAgy = async () => { const mock = await createMockAgy(); cleanups.push(mock.cleanup); return mock; };
+
+const tool = (name: string, description: string, extra: Record<string, unknown> = {}, run?: (args: unknown) => string) => ({
+  name, label: name, description,
+  parameters: Type.Object({ city: Type.Optional(Type.String({ description: "City name" })) }),
+  execute: async (_id: string, args: unknown) => ({ content: [{ type: "text", text: run ? run(args) : name }], details: undefined }),
+  ...extra,
+}) as unknown as ToolDefinition;
+
+const mcpTool = (server: string, name: string, description: string, run?: (args: unknown) => string) =>
+  tool(`mcp_${server}_${name}`, description, { qoneToolName: `mcp:${server}:${name}`, qoneMcpServerName: server }, run);
+
+async function rpc(spec: { url?: string; headers?: Array<{ name: string; value: string }> }, method: string, params: unknown) {
+  const response = await fetch(spec.url!, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...Object.fromEntries((spec.headers ?? []).map((h) => [h.name, h.value])) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return (await response.json()) as { result?: { tools?: Array<{ name: string }>; content?: Array<{ text: string }>; isError?: boolean } };
+}
+
+test("the bridge lists declared tools plus tool_search/call_tool and serves deferred tools on demand", async () => {
+  const contexts: string[] = [];
+  const weather = mcpTool("weather", "city_forecast", "Get the weather forecast for a city.", (args) => `forecast:${JSON.stringify(args)}`);
+  const { tools } = applyToolExposure([
+    tool("server_exec", "Run a command on an SSH server."),
+    weather,
+    mcpTool("notes", "list_pages", "List pages in the notes workspace."),
+  ]);
+  const bridge = new QoneAcpMcpBridge();
+  try {
+    const spec = await bridge.registerSession("s", tools, (name) => { contexts.push(name); return { toolCallId: `call-${name}` }; });
+    const listed = (await rpc(spec, "tools/list", {})).result?.tools?.map((item) => item.name);
+    expect(listed).toEqual(["server_exec", "tool_search", "call_tool"]);
+
+    const found = (await rpc(spec, "tools/call", { name: "tool_search", arguments: { query: "weather forecast city", limit: 1 } })).result?.content?.[0]?.text ?? "";
+    expect(found).toContain("## mcp_weather_city_forecast");
+    expect(found).toContain("\"city\"");
+    expect(found).not.toContain("list_pages");
+
+    const called = await rpc(spec, "tools/call", { name: "call_tool", arguments: { name: "mcp_weather_city_forecast", arguments: { city: "Paris" } } });
+    expect(called.result?.content?.[0]?.text).toBe("forecast:{\"city\":\"Paris\"}");
+    expect(contexts).toEqual(["mcp_weather_city_forecast"]);
+
+    const unknown = await rpc(spec, "tools/call", { name: "call_tool", arguments: { name: "nope" } });
+    expect(unknown.result?.isError).toBe(true);
+  } finally { await bridge.close(); }
+});
+
+test("deferred tools changing never changes the bridge signature that restarts agy", () => {
+  const declared = tool("server_exec", "Run a command on an SSH server.");
+  const one = applyToolExposure([declared, mcpTool("a", "x", "Tool x.")]).tools;
+  const two = applyToolExposure([declared, mcpTool("a", "x", "Tool x."), mcpTool("b", "y", "Tool y.")]).tools;
+  const none = applyToolExposure([declared]).tools;
+  expect(computeBridgeToolsSignature(one)).toBe(computeBridgeToolsSignature(two));
+  expect(computeBridgeToolsSignature(one)).not.toBe(computeBridgeToolsSignature(none));
+});
+
+test("catalog, Qone.md and memory reach agy once and only again when they change", async () => {
+  const { launcher, calls } = await mockAgy();
+  const store = memoryStore();
+  const pushed: Array<{ type: string; payload: { message?: { role?: string; content?: string } } }> = [];
+  let qoneMd = "## Qone.md\n\nrule one";
+  const runtime = new AntigravityAcpRuntime({
+    resolveBinary: async () => launcher, getSandbox: () => false, store, systemPrompt: () => qoneMd,
+    hooks: { push: (type, payload) => pushed.push({ type, payload: payload as { message?: { role?: string; content?: string } } }) },
+  });
+  const catalog = formatDeferredToolCatalog("- mcp_weather: MCP server weather");
+  const retainedSeen: unknown[][] = [];
+  const memoryAddition = (retained: readonly unknown[]) => {
+    retainedSeen.push([...retained]);
+    // Mirrors memoryAddition(): nothing new once this session saw preference p1.
+    const sent = retained.some((raw) => (raw as { qoneMemoryPreferences?: object }).qoneMemoryPreferences);
+    return sent ? undefined : { text: "<qone-memory>\npreferences: {\"p1\":\"reply briefly\"}\n</qone-memory>", preferences: { p1: { scope: "global" as const, text: "reply briefly" } } };
+  };
+  const base = { model: "antigravity/m", cwd: os.tmpdir(), eventSessionId: "s", permissionMode: "full" as const, toolCatalog: catalog, memoryAddition };
+  try {
+    await runtime.run("s", "first", { ...base, runId: "r1" });
+    const userRaw = pushed.find((event) => event.type === "message.completed" && event.payload.message?.role === "user")?.payload.message;
+    expect(userRaw).toMatchObject({ role: "user", qoneMemoryPreferences: { p1: { text: "reply briefly" } } });
+    expect(userRaw?.content).toContain("first\n\n<qone-memory>");
+
+    const history = [{ id: "u1", role: "user", content: "first", runId: "r1", createdAt: 1, rawMessage: userRaw }] as never;
+    await runtime.run("s", "second", { ...base, runId: "r2", history });
+    qoneMd = "## Qone.md\n\nrule two";
+    await runtime.run("s", "third", { ...base, runId: "r3", history, toolCatalog: formatDeferredToolCatalog("- mcp_notes: MCP server notes") });
+  } finally { await runtime.disposeAll(); }
+
+  const log = await calls();
+  const prompts = log.filter((call) => call.method === "session/prompt").map(promptText);
+  expect(prompts[0]).toContain("mcp_qone_tool_search");
+  expect(prompts[0]).toContain("<qone-memory>");
+  expect(prompts[1]).not.toContain("<on-demand-tools>");
+  expect(prompts[1]).not.toContain("<qone-memory>");
+  expect(prompts[2]).toContain("mcp_notes");
+  expect(retainedSeen[0]).toEqual([]);
+  expect(retainedSeen[1]).toHaveLength(1);
+  // Qone.md travels in agy's own system prompt; editing it resumes the same ACP session with the new text.
+  expect(log.find((call) => call.method === "session/new")?.params._meta).toEqual({ antigravity: { systemPrompt: { append: "## Qone.md\n\nrule one" } } });
+  const resumed = log.find((call) => call.method === "session/resume");
+  expect(resumed?.params._meta).toEqual({ antigravity: { systemPrompt: { append: "## Qone.md\n\nrule two" } } });
+});
+
+test("compaction asks agy's own /compact inside the conversation and never runs a separate summarizer session", async () => {
+  const { launcher, calls } = await mockAgy();
+  const store = memoryStore();
+  const runtime = new AntigravityAcpRuntime({ resolveBinary: async () => launcher, getSandbox: () => false, store, hooks: { push: () => {} } });
+  try {
+    await expect(runtime.compactSession("none")).rejects.toThrow("no Antigravity context");
+    await runtime.run("c", "hello", { model: "antigravity/m", cwd: os.tmpdir(), runId: "c1", eventSessionId: "c", permissionMode: "full" });
+    await runtime.compactSession("c");
+    await runtime.disposeAll();
+    // After a restart, compaction resumes the recorded ACP session instead of opening a new one.
+    await runtime.compactSession("c");
+  } finally { await runtime.disposeAll(); }
+  const log = await calls();
+  expect(log.filter((call) => call.method === "session/new")).toHaveLength(1);
+  const prompts = log.filter((call) => call.method === "session/prompt");
+  expect(prompts.map(promptText)).toEqual(["hello", "/compact", "/compact"]);
+  expect(new Set(prompts.map((call) => call.params.sessionId)).size).toBe(1);
+});
+
+test("Antigravity models are never offered as the background memory model", async () => {
+  const agy = { id: "antigravity/gemini-4-neon", provider: "antigravity", model: "gemini-4-neon", enabled: true, config: { apiType: "antigravity-acp" } } as never;
+  const api = { id: "openai/gpt", provider: "openai", model: "gpt", enabled: true, config: { apiType: "openai-compatible" } } as never;
+  expect(supportsMemorySummary(agy)).toBe(false);
+  expect(supportsMemorySummary(api)).toBe(true);
+});

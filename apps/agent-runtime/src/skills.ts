@@ -272,6 +272,15 @@ export async function createResourceLoader(cwd: string, additionalInstructions?:
   return { loader, skills: [...builtinSkills, ...loader.getSkills().skills.filter((skill) => !isBuiltinSkillName(skill.name)).map(toInfo)] };
 }
 
+/**
+ * QoneAgent's part of the system prompt for Antigravity sessions: the same Qone.md and configuration
+ * guide Pi appends. agy loads the workspace's AGENTS.md on its own.
+ */
+export function antigravitySystemPrompt(): string {
+  const instructions = readGlobalInstructions().trim();
+  return [qoneConfigurationGuide(), ...(instructions ? [`## Qone.md\n\n${instructions}`] : [])].join("\n\n");
+}
+
 /** Tells the agent it configures Qone by editing files, which the app applies the moment they are saved. */
 export function qoneConfigurationGuide(): string {
   return [

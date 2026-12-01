@@ -30,7 +30,9 @@ function blockedIPv4(address: string): boolean {
   return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99))) ||
-    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    // 198.18.0.0/15 is deliberately allowed: it is the fake-IP pool of TUN proxies (Clash/mihomo, sing-box,
+    // Surge), so under such a proxy every public hostname resolves there; it is never a real LAN range.
+    (a === 198 && b === 51 && c === 100) ||
     (a === 203 && b === 0 && c === 113) || a >= 224;
 }
 

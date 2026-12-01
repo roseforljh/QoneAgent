@@ -17,9 +17,8 @@ import {
   AntigravityAcpClient,
   isAcpAuthRequiredError,
   parseAcpConfigOptions,
-  type AcpMcpServerSpec,
 } from "./acp-client.js";
-import { AntigravityAcpRuntime, type AntigravityRuntimeHooks } from "./acp-runtime.js";
+import { AntigravityAcpRuntime, type AcpSessionStore, type AntigravityRuntimeHooks } from "./acp-runtime.js";
 import {
   compareSemver,
   fetchAntigravityManifest,
@@ -57,7 +56,8 @@ export interface AntigravityServiceDeps {
   onProgress: (progress: AntigravityProgressInfo) => void;
   onStatusChanged?: (status: AntigravityStatusInfo) => void;
   onQuotaChanged?: (quota: AntigravityQuotaInfo) => void;
-  getMcpServers?: () => AcpMcpServerSpec[];
+  sessionStore?: AcpSessionStore;
+  systemPrompt?: () => string;
   fetchImpl?: typeof fetch;
 }
 
@@ -89,7 +89,8 @@ export class AntigravityService {
         return found;
       },
       getSandbox: () => this.getConfig().sandbox,
-      getMcpServers: deps.getMcpServers,
+      store: deps.sessionStore,
+      systemPrompt: deps.systemPrompt,
     });
   }
 

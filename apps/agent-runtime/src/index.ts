@@ -21,6 +21,8 @@ import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, 
 import { McpManager } from "@qone/mcp";
 import { DEFAULT_PI_COMPACTION_PREFERENCES, normalizePiCompactionPreferences, PiAdapter, type PiCompactionPreferences } from "./pi-adapter.js";
 import { AntigravityService } from "./antigravity/service.js";
+import type { AcpSessionRecord } from "./antigravity/acp-runtime.js";
+import { antigravitySystemPrompt } from "./skills.js";
 import { ApprovalQueue } from "./permissions.js";
 import path from "node:path";
 import { mkdirSync } from "node:fs";
@@ -533,6 +535,14 @@ const antigravity = new AntigravityService({
   onProgress: (progress) => send({ type: "antigravity.progress", progress }),
   onStatusChanged: (status) => send({ type: "antigravity.status", status }),
   onQuotaChanged: (quota) => send({ type: "antigravity.quota", quota }),
+  // SQLite, not settings.json: one small record per conversation lets agy resume its own context after restarts.
+  sessionStore: {
+    get: (sessionId) => settingsRepo.get<AcpSessionRecord>(`antigravity.acp:${sessionId}`) ?? undefined,
+    set: (sessionId, record) => record
+      ? settingsRepo.set(`antigravity.acp:${sessionId}`, record)
+      : settingsRepo.deletePrefix(`antigravity.acp:${sessionId}`),
+  },
+  systemPrompt: antigravitySystemPrompt,
 });
 adapter.setAntigravityRuntime(antigravity.runtime);
 const teamRunner = new PiTeamTurnRunner(adapter);

@@ -62,7 +62,7 @@ export function namespaceFor(tool: ToolDefinition, servers?: Namespace): Namespa
   return undefined;
 }
 
-export interface ToolLoadout { tools: ToolDefinition[]; catalog: string }
+export interface ToolLoadout { tools: ToolDefinition[]; catalog: string; namespaces: string }
 
 const firstSentence = (text: string) => text.trim().split(/(?<=[.!?。])\s|\n/)[0]!.trim().slice(0, 160);
 
@@ -97,10 +97,11 @@ export function applyToolExposure(tools: ToolDefinition[], servers?: Namespace):
     const { promptSnippet: _snippet, promptGuidelines: _guidelines, ...rest } = tool as ToolDefinition & { promptSnippet?: unknown; promptGuidelines?: unknown };
     return { ...rest, exposure: "deferred", namespace } as ToolDefinition;
   });
-  const catalog = [...groups].map(([name, description]) => `- ${name}: ${description}`).join("\n");
+  const namespaces = [...groups].map(([name, description]) => `- ${name}: ${description}`).join("\n");
   return {
     tools: result,
-    catalog: catalog && `<on-demand-tools>\nFind tools by task with the tool_search tool, or inside one codemode script with searchTools(query, { namespace }) and tools[name](args); scripts have no tools.tool_search. Available namespaces:\n${catalog}\n</on-demand-tools>`,
+    namespaces,
+    catalog: namespaces && `<on-demand-tools>\nFind tools by task with the tool_search tool, or inside one codemode script with searchTools(query, { namespace }) and tools[name](args); scripts have no tools.tool_search. Available namespaces:\n${namespaces}\n</on-demand-tools>`,
   };
 }
 

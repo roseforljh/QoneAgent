@@ -4,16 +4,6 @@ import { extractTextContent } from "../pi-message-utils.js";
 
 const HISTORY_MAX_MESSAGES = 40;
 const HISTORY_MAX_CHARS = 48_000;
-const COMPACTION_MAX_CHARS = 120_000;
-
-export const COMPACTION_SYSTEM_PROMPT = [
-  "Summarize the conversation history into a concise, high-signal continuation checkpoint.",
-  "Preserve:",
-  "- User goals, explicit constraints, and confirmed decisions",
-  "- Exact file paths, commands, server names/hosts, error codes, and verified facts",
-  "- Completed work vs remaining/open tasks",
-  "Omit repetitive tool output and filler. Reply with the structured summary only.",
-].join("\n");
 
 function persistedMessageKey(msg: PersistedPiMessage): string {
   const withId = msg as PersistedPiMessage & { id?: unknown };
@@ -147,34 +137,4 @@ export function buildAntigravityHistoryContext(
     ? "The following is the prior conversation history from this thread. Continue directly from this context when answering the latest user message."
     : "Additional messages exchanged in this thread via another model since your last turn:";
   return `<conversation_history>\n${heading}\n\n${selected.join("\n\n---\n\n")}\n</conversation_history>`;
-}
-
-/** 将会话历史整理为压缩摘要输入文本（优先保留最新内容并保留已有压缩摘要）。 */
-export function buildAntigravityCompactionTranscript(history: readonly PersistedPiMessage[] | undefined): string {
-  if (!history?.length) return "";
-  const entries: string[] = [];
-  for (const msg of history) {
-    if (msg.compaction?.summary) {
-      entries.push(`Previous Summary:\n${msg.compaction.summary.trim()}`);
-      continue;
-    }
-    if (msg.role !== "user" && msg.role !== "assistant") continue;
-    const text = persistedMessageText(msg);
-    if (!text) continue;
-    const label = msg.role === "user" ? "User" : "Assistant";
-    const capped = text.length > 10_000 ? `${text.slice(0, 10_000)}\n...[truncated]` : text;
-    entries.push(`${label}:\n${capped}`);
-  }
-  if (!entries.length) return "";
-
-  const selected: string[] = [];
-  let totalChars = 0;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]!;
-    if (selected.length > 0 && totalChars + entry.length > COMPACTION_MAX_CHARS) break;
-    selected.push(entry);
-    totalChars += entry.length;
-  }
-  selected.reverse();
-  return selected.join("\n\n---\n\n");
 }
