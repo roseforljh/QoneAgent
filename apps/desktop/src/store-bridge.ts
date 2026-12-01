@@ -32,6 +32,7 @@ import { douyinRequests, releaseAllAppOpenCliRequests, releaseAppOpenCliRequest,
 import { restoreProviderProfilesFromModelConfigs } from "./lib/model-picker-data";
 import { settleModelConfigSave } from "./lib/model-config-save";
 import { handleFeatureEvent, resetFeatureRequests } from "./store/feature-events";
+import { isTruncatingSession } from "./lib/user-message-edit";
 import { setTeamTransport, useTeamStore } from "./lib/team/store";
 function subagentChange(state: AgentState, subagents: AgentState["subagents"], trackActivity: boolean): Partial<AgentState> {
   return subagents === state.subagents ? state : { subagents, ...(trackActivity ? subagentActivity(state, subagents) : {}) };
@@ -486,11 +487,31 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           eventStore.setState((st) => {
             const pendingIds = new Set([...pendingAgentRuns.values()].filter((pending) => pending.sessionId === msg.sessionId).map((pending) => pending.userMessageId));
             if (st.chatRunError) pendingIds.add(st.chatRunError.userMessageId);
+            // 截断确认回包不会改动保留的前缀消息，复用既有对象引用避免全量转换与闪烁。
+            const reusableById = isTruncatingSession(msg.sessionId) && !msg.requestId && !live
+              ? new Map(st.messages.filter((item) => item.persisted !== false).map((item) => [item.id, item]))
+              : undefined;
+            const syncedMessages = reusableById
+              ? messages.map((incoming) => {
+                  const existing = reusableById.get(incoming.id);
+                  return existing
+                    && existing.role === incoming.role
+                    && existing.content === incoming.content
+                    && existing.runId === incoming.runId
+                    && existing.goalId === incoming.goalId
+                    && existing.createdAt === incoming.createdAt
+                    ? existing
+                    : incoming;
+                })
+              : messages;
             // A long history must not compare every live row against every
             // saved row; one id set makes the merge linear.
-            const savedIds = new Set(messages.map((message) => message.id));
-            const merged = pendingIds.size === 0 ? messages
-              : [...messages, ...st.messages.filter((message) => pendingIds.has(message.id) && !savedIds.has(message.id))];
+            const savedIds = new Set(syncedMessages.map((message) => message.id));
+            const rawMerged = pendingIds.size === 0 ? syncedMessages
+              : [...syncedMessages, ...st.messages.filter((message) => pendingIds.has(message.id) && !savedIds.has(message.id))];
+            const merged = rawMerged.length === st.messages.length && rawMerged.every((item, index) => item === st.messages[index])
+              ? st.messages
+              : rawMerged;
             return { messagesLoadingSessionId: undefined, messages: merged, compactions: msg.compactions ?? [], toolCalls: alignToolCallIds(st.toolCalls, merged),
               ...(live ? {
                 streaming: live.content,

@@ -69,9 +69,14 @@ export function UserMessageActions() {
       composer: getDraftComposer({ thread }),
       isActive: () => useStore.getState().currentSessionId === sessionId || Boolean(useStore.getState().sideChats[sessionId]),
       focusComposer: () => {
+        const input = threadEl?.querySelector<HTMLElement>(".aui-lexical-input");
+        if (input?.isConnected) {
+          input.focus({ preventScroll: true });
+          return;
+        }
         requestAnimationFrame(() => {
           if (!threadEl?.isConnected) return;
-          threadEl.querySelector<HTMLElement>(".aui-lexical-input")?.focus();
+          threadEl.querySelector<HTMLElement>(".aui-lexical-input")?.focus({ preventScroll: true });
         });
       },
       goalLabel: t("composer.toolGoal"),

@@ -56,4 +56,16 @@ export class SequencedEventJournal<E extends { sequence: number; sessionId?: str
     const highest = ordered.at(-1)?.sequence;
     if (highest !== undefined) this.nextSequence = Math.max(this.nextSequence, highest + 1);
   }
+
+  /** 按条件原地移除内存日志中的事件，保持其余事件顺序与 nextSequence 不变。 */
+  prune(predicate: (event: E) => boolean): void {
+    if (this.events.length === 0) return;
+    const kept: E[] = [];
+    for (let i = 0; i < this.events.length; i++) {
+      const event = this.events[(this.oldest + i) % this.events.length]!;
+      if (!predicate(event)) kept.push(event);
+    }
+    this.events = kept;
+    this.oldest = 0;
+  }
 }

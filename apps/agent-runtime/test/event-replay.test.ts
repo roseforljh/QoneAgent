@@ -49,4 +49,21 @@ describe("event ordering and reconnect replay", () => {
     expect(journal.replay()).toEqual([]);
     expect(() => new SequencedEventJournal(0, -1)).toThrow(RangeError);
   });
+
+  test("prune drops matching wrapped entries in order without resetting next sequence", () => {
+    const journal = new SequencedEventJournal<{ sequence: number; sessionId: string; runId: string }>(0, 4);
+    journal.record((sequence) => ({ sequence, sessionId: "a", runId: "r1" }));
+    journal.record((sequence) => ({ sequence, sessionId: "a", runId: "r2" }));
+    journal.record((sequence) => ({ sequence, sessionId: "a", runId: "r3" }));
+    journal.record((sequence) => ({ sequence, sessionId: "b", runId: "r4" }));
+    // 触发环形缓冲区绕回（覆盖 sequence 0）
+    journal.record((sequence) => ({ sequence, sessionId: "a", runId: "r3" }));
+    journal.prune((event) => event.runId === "r3");
+    expect(journal.replay().map((event) => [event.sequence, event.runId])).toEqual([
+      [1, "r2"],
+      [3, "r4"],
+    ]);
+    expect(journal.next).toBe(5);
+    expect(journal.record((sequence) => ({ sequence, sessionId: "a", runId: "r5" })).sequence).toBe(5);
+  });
 });

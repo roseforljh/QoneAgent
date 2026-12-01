@@ -178,3 +178,120 @@ test("returnUserMessageToComposer reverts unpersisted failed messages locally wi
   expect(useStore.getState().chatRunError).toBeUndefined();
   expect(runtime.thread.composer.getState().text).toBe("failed prompt");
 });
+
+test("returnUserMessageToComposer restores draft and focuses immediately before truncate ack, and queues immediate resend", async () => {
+  const runtime = createRuntime();
+  const sent: RuntimeCommand[] = [];
+  let resolveTruncate: (() => void) | undefined;
+  const origWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { electronBridge: {} };
+  try {
+    useStore.setState({
+      connected: true,
+      currentSessionId: "session-1",
+      running: false,
+      workspaces: [{ id: "ws-1", name: "repo", path: "C:\\Repo", createdAt: 1, updatedAt: 1 }],
+      sessions: [{ id: "session-1", title: "Chat", workspaceId: "ws-1", createdAt: 1, updatedAt: 1 }],
+      messages: [
+        { id: "user-1", role: "user", content: "first", persisted: true, createdAt: 1 },
+        { id: "assistant-1", role: "assistant", content: "reply", persisted: true, createdAt: 2 },
+        { id: "user-2", role: "user", content: "edit me", persisted: true, createdAt: 3 },
+        { id: "assistant-2", role: "assistant", content: "reply 2", persisted: true, createdAt: 4 },
+      ],
+      send: async (cmd) => {
+        sent.push(cmd);
+        if (cmd.type === "session.truncate") {
+          resolveTruncate = () => handleTruncateEvent({ type: "pong", requestId: cmd.requestId });
+        }
+        return true;
+      },
+    });
+
+    let focused = false;
+    const pendingEdit = returnUserMessageToComposer({
+      sessionId: "session-1",
+      messageId: "user-2",
+      composer: getDraftComposer(runtime),
+      isActive: () => true,
+      focusComposer: () => { focused = true; },
+    });
+
+    // 后端尚未确认截断时，草稿恢复、焦点与本地消息裁剪均已同步生效。
+    expect(focused).toBe(true);
+    expect(runtime.thread.composer.getState().text).toBe("edit me");
+    expect(useStore.getState().messages.map((m) => m.id)).toEqual(["user-1", "assistant-1"]);
+    expect(sent.map((c) => c.type)).toEqual(["session.truncate"]);
+
+    // 截断尚未返回时立刻重新发送，agent.run 应等待截断完成后再发出。
+    expect(useStore.getState().runAgent("edited prompt")).toBe(true);
+    expect(sent.map((c) => c.type)).toEqual(["session.truncate"]);
+
+    resolveTruncate?.();
+    expect(await pendingEdit).toBe(true);
+    await Promise.resolve();
+    expect(sent.map((c) => c.type)).toEqual(["session.truncate", "agent.run"]);
+  } finally {
+    (globalThis as { window?: unknown }).window = origWindow;
+  }
+});
+
+test("returnUserMessageToComposer rolls back optimistic state when backend truncate fails", async () => {
+  const runtime = createRuntime();
+  useStore.setState({
+    connected: true,
+    currentSessionId: "session-1",
+    running: false,
+    messages: [
+      { id: "user-1", role: "user", content: "keep", persisted: true, createdAt: 1 },
+      { id: "user-2", role: "user", content: "fail edit", persisted: true, createdAt: 2 },
+    ],
+    send: async (cmd) => {
+      if (cmd.type === "session.truncate") {
+        queueMicrotask(() => handleTruncateEvent({ type: "error", requestId: cmd.requestId, message: "truncate failed" }));
+      }
+      return true;
+    },
+  });
+
+  const ok = await returnUserMessageToComposer({
+    sessionId: "session-1",
+    messageId: "user-2",
+    composer: getDraftComposer(runtime),
+    isActive: () => true,
+  });
+
+  expect(ok).toBe(false);
+  expect(useStore.getState().messages.map((m) => m.id)).toEqual(["user-1", "user-2"]);
+  expect(runtime.thread.composer.getState().text).toBe("");
+  expect(useStore.getState().lastError).toBeTruthy();
+});
+
+test("returnUserMessageToComposer preserves user edits in composer if truncate fails after typing", async () => {
+  const runtime = createRuntime();
+  let failTruncate: (() => void) | undefined;
+  useStore.setState({
+    connected: true,
+    currentSessionId: "session-1",
+    running: false,
+    messages: [{ id: "user-1", role: "user", content: "original", persisted: true, createdAt: 1 }],
+    send: async (cmd) => {
+      if (cmd.type === "session.truncate") {
+        failTruncate = () => handleTruncateEvent({ type: "error", requestId: cmd.requestId, message: "boom" });
+      }
+      return true;
+    },
+  });
+
+  const pending = returnUserMessageToComposer({
+    sessionId: "session-1",
+    messageId: "user-1",
+    composer: getDraftComposer(runtime),
+    isActive: () => true,
+  });
+  runtime.thread.composer.setText("original + typed");
+  failTruncate?.();
+
+  expect(await pending).toBe(false);
+  expect(useStore.getState().messages.map((m) => m.id)).toEqual(["user-1"]);
+  expect(runtime.thread.composer.getState().text).toBe("original + typed");
+});

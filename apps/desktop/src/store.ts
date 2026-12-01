@@ -16,6 +16,7 @@ import { updateConversationServers, updateWorkspaceServers } from "./store/serve
 import { defaultThinkingForModel, normalizeThinkingLevel } from "./lib/model-settings";
 import { getLanguageSetting, resolveLocale, translate, translateCurrent as t } from "./localization";
 import { trackWorkspaceRequest, untrackWorkspaceRequest, useWorkspaceViewStore } from "./lib/workspace-view-state";
+import { getPendingTruncate } from "./lib/user-message-edit";
 
 const displayRuntimeError = (message: string) => message === "MCP_NPX_UNAVAILABLE"
   ? translate(resolveLocale(getLanguageSetting()), "mcp.nodeRequired")
@@ -733,14 +734,40 @@ export const useStore = create<AgentState>((set, get, api) => {
     serverIds ??= [...(options?.serverIds ?? [])];
     const requestId = rid();
     pendingAgentRuns.set(requestId, { requestId, sessionId: sid, userMessageId: messageId, queueItemId });
-    get().send(goal
-      ? { type: "goal.start", requestId, sessionId: sid, objective: message, queueItemId, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, model, permissionMode, thinking, serverIds }
-      : { type: "agent.run", requestId, sessionId: sid, message, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, queueItemId, model, permissionMode, thinking, serverIds, mcpServerId: mcpCommand?.serverId, continuation });
-    if (shouldGenerateTitle) {
-      const titleRequestId = rid();
-      pendingTitleRequests.set(titleRequestId, sid);
-      const promptParts = [plainInlineQuotes(mcpCommand ? mcpCommand.text : message).trim(), quote?.text.trim(), attachments?.map((attachment) => attachment.name.trim()).filter(Boolean).join(", ")].filter(Boolean);
-      get().send({ type: "session.generate-title", requestId: titleRequestId, sessionId: sid, prompt: promptParts.join("\n") || t("attachment.image"), model });
+    const dispatchRun = () => {
+      get().send(goal
+        ? { type: "goal.start", requestId, sessionId: sid, objective: message, queueItemId, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, model, permissionMode, thinking, serverIds }
+        : { type: "agent.run", requestId, sessionId: sid, message, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, queueItemId, model, permissionMode, thinking, serverIds, mcpServerId: mcpCommand?.serverId, continuation });
+      if (shouldGenerateTitle) {
+        const titleRequestId = rid();
+        pendingTitleRequests.set(titleRequestId, sid);
+        const promptParts = [plainInlineQuotes(mcpCommand ? mcpCommand.text : message).trim(), quote?.text.trim(), attachments?.map((attachment) => attachment.name.trim()).filter(Boolean).join(", ")].filter(Boolean);
+        get().send({ type: "session.generate-title", requestId: titleRequestId, sessionId: sid, prompt: promptParts.join("\n") || t("attachment.image"), model });
+      }
+    };
+    const pendingTruncate = getPendingTruncate(sid);
+    if (pendingTruncate) {
+      // 乐观编辑撤回尚未完成时，等后端截断确认后再发新回合，防止撞上 startingRunSessions 报并发错误。
+      void pendingTruncate.then((truncated) => {
+        if (!pendingAgentRuns.has(requestId)) return;
+        if (!truncated || stopRequestedSessionIds.has(sid)) {
+          pendingAgentRuns.delete(requestId);
+          set((s) => ({
+            running: false,
+            activeRunId: undefined,
+            stoppingRunId: undefined,
+            runningSessionIds: s.runningSessionIds.filter((id) => id !== sid),
+            titleGeneratingSessionIds: s.titleGeneratingSessionIds.filter((id) => id !== sid),
+            messages: s.messages.filter((item) => item.id !== messageId),
+          }));
+          if (!truncated) requestSessionMessages(sid);
+          else finishStopRequest(sid);
+          return;
+        }
+        dispatchRun();
+      });
+    } else {
+      dispatchRun();
     }
     return true;
   },
@@ -804,7 +831,7 @@ export const useStore = create<AgentState>((set, get, api) => {
     if (running || messagesLoadingSessionId === currentSessionId || !messages.length || compactionStatuses[currentSessionId]) return;
     const requestId = rid();
     set((state) => ({ compactionStatuses: { ...state.compactionStatuses, [currentSessionId]: { requestId, throughMessageId: messages.at(-1)!.id, startedAt: Date.now() } }, contextUsage: undefined, contextUsageRequestId: undefined, lastError: undefined }));
-    void get().send({ type: "session.compact", requestId, sessionId: currentSessionId, model: selectedModelId }).then((sent) => {
+    const sendCompact = () => void get().send({ type: "session.compact", requestId, sessionId: currentSessionId, model: selectedModelId }).then((sent) => {
       if (!sent) set((state) => {
         if (state.compactionStatuses[currentSessionId]?.requestId !== requestId) return state;
         const compactionStatuses = { ...state.compactionStatuses };
@@ -812,6 +839,24 @@ export const useStore = create<AgentState>((set, get, api) => {
         return { compactionStatuses };
       });
     });
+    const pendingTruncate = getPendingTruncate(currentSessionId);
+    if (pendingTruncate) {
+      void pendingTruncate.then((truncated) => {
+        if (get().compactionStatuses[currentSessionId]?.requestId !== requestId) return;
+        if (!truncated) {
+          set((state) => {
+            if (state.compactionStatuses[currentSessionId]?.requestId !== requestId) return state;
+            const compactionStatuses = { ...state.compactionStatuses };
+            delete compactionStatuses[currentSessionId];
+            return { compactionStatuses };
+          });
+          return;
+        }
+        sendCompact();
+      });
+    } else {
+      sendCompact();
+    }
   },
   refreshContextUsage: (sessionId) => {
     const { getState: get, setState: set } = sessionStore(useStore, sessionId);

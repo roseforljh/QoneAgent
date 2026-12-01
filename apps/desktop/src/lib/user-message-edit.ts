@@ -9,6 +9,7 @@ import { appendInlineQuote } from "./inline-quote";
 import { attachmentsFromMessageInfo } from "./message-attachments";
 import { withoutMessageQuote } from "./message-quote";
 import { sessionStore } from "./session-execution-state";
+import { subagentActivity } from "./subagent-state";
 
 type PendingTruncate = {
   sessionId: string;
@@ -19,14 +20,24 @@ type PendingTruncate = {
 
 const TRUNCATE_TIMEOUT_MS = 15_000;
 const pendingTruncates = new Map<string, PendingTruncate>();
-const truncatingSessions = new Set<string>();
+const pendingTruncatePromises = new Map<string, Promise<boolean>>();
+
+/** 查询会话是否有正在进行的后端截断请求，供发送新消息等写操作串行等待。 */
+export function getPendingTruncate(sessionId: string): Promise<boolean> | undefined {
+  return pendingTruncatePromises.get(sessionId);
+}
+
+/** 会话是否处于截断确认中。 */
+export function isTruncatingSession(sessionId: string): boolean {
+  return pendingTruncatePromises.has(sessionId);
+}
 
 function finishTruncate(requestId: string, truncated: boolean) {
   const pending = pendingTruncates.get(requestId);
   if (!pending) return;
   clearTimeout(pending.timer);
   pendingTruncates.delete(requestId);
-  truncatingSessions.delete(pending.sessionId);
+  pendingTruncatePromises.delete(pending.sessionId);
   if (truncated) {
     // 若该回合曾伴随 chatRunError，session.messages 合并时会短暂保留它；在同批次 pong 中同步清掉。
     sessionStore(useStore, pending.sessionId).setState((st) => {
@@ -84,10 +95,9 @@ export function userMessageDraft(
 }
 
 export function requestSessionTruncate(sessionId: string, messageId: string): Promise<boolean> {
-  if (truncatingSessions.has(sessionId)) return Promise.resolve(false);
+  if (pendingTruncatePromises.has(sessionId)) return Promise.resolve(false);
   const requestId = crypto.randomUUID();
-  truncatingSessions.add(sessionId);
-  return new Promise((resolve) => {
+  const promise = new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
       useStore.setState({ lastError: t("error.runtimeUnavailable") });
       finishTruncate(requestId, false);
@@ -97,9 +107,19 @@ export function requestSessionTruncate(sessionId: string, messageId: string): Pr
       if (!sent) finishTruncate(requestId, false);
     });
   });
+  pendingTruncatePromises.set(sessionId, promise);
+  return promise;
 }
 
-/** 真实撤回该用户消息及其后续回合，并将原始草稿与附件直接放回底部输入框。 */
+function sameDraft(current: ComposerDraft | undefined, expected: ComposerDraft): boolean {
+  return Boolean(current)
+    && current!.text === expected.text
+    && current!.quote === expected.quote
+    && current!.attachments.length === expected.attachments.length
+    && current!.attachments.every((item, idx) => item.id === expected.attachments[idx]?.id);
+}
+
+/** 真实撤回该用户消息及其后续回合，并将原始草稿与附件立即放回底部输入框。 */
 export async function returnUserMessageToComposer(input: {
   sessionId: string;
   messageId: string;
@@ -110,7 +130,7 @@ export async function returnUserMessageToComposer(input: {
 }): Promise<boolean> {
   const owner = sessionStore(useStore, input.sessionId);
   const state = owner.getState();
-  if (state.running || useStore.getState().compactionStatuses[input.sessionId]) return false;
+  if (state.running || useStore.getState().compactionStatuses[input.sessionId] || pendingTruncatePromises.has(input.sessionId)) return false;
   const hasDraft = Boolean(input.composer.text.trim() || input.composer.attachments.length > 0 || input.composer.quote !== undefined);
   if (hasDraft || state.editingQueueItem) {
     useStore.setState({ lastError: t("chat.editMessageDraftBlocked") });
@@ -119,38 +139,70 @@ export async function returnUserMessageToComposer(input: {
   const index = state.messages.findIndex((item) => item.id === input.messageId && item.role === "user" && !item.communication);
   if (index < 0) return false;
   const source = state.messages[index]!;
+  if (source.persisted !== false && !useStore.getState().connected) {
+    useStore.setState({ lastError: t("error.runtimeDisconnected") });
+    return false;
+  }
   const goalKickoff = Boolean(source.goalId && !state.messages.slice(0, index).some((item) => item.goalId === source.goalId));
   const draft = userMessageDraft(source, { goalKickoff, goalLabel: input.goalLabel });
 
-  if (source.persisted === false) {
-    if (!input.composer.restoreDraft(draft)) return false;
-    const kept = state.messages.slice(0, index);
-    const keptRunIds = new Set(kept.flatMap((item) => item.runId ? [item.runId] : []));
-    owner.setState((st) => ({
+  // 立即恢复草稿、乐观裁剪本地回合状态并聚焦输入框，避免等待后端截断往返造成点击卡顿。
+  if (!input.composer.restoreDraft(draft)) return false;
+
+  const kept = state.messages.slice(0, index);
+  const removed = state.messages.slice(index);
+  const keptRunIds = new Set(kept.flatMap((item) => item.runId ? [item.runId] : []));
+  const clearedGoal = Boolean(
+    state.goal
+    && removed.some((message) => message.goalId === state.goal?.id)
+    && !kept.some((message) => message.goalId === state.goal?.id),
+  );
+  const snapshot = {
+    messages: state.messages,
+    compactions: state.compactions,
+    toolCalls: state.toolCalls,
+    runs: state.runs,
+    subagents: state.subagents,
+    subagentRunningSessionIds: state.subagentRunningSessionIds,
+    goal: state.goal,
+    chatRunError: state.chatRunError,
+    contextUsage: state.contextUsage,
+    contextUsageRequestId: state.contextUsageRequestId,
+    titleGeneratingSessionIds: state.titleGeneratingSessionIds,
+  };
+  owner.setState((st) => {
+    const subagents = st.subagents.filter((item) => keptRunIds.has(item.parentRunId));
+    return {
       messages: kept,
       compactions: st.compactions.filter((marker) => kept.some((item) => item.id === marker.throughMessageId)),
       toolCalls: st.toolCalls.filter((call) => keptRunIds.has(call.runId)),
       runs: st.runs.filter((run) => keptRunIds.has(run.id)),
+      subagents,
+      ...subagentActivity(st, subagents),
+      ...(clearedGoal ? { goal: undefined } : {}),
       chatRunError: undefined,
       contextUsage: undefined,
       contextUsageRequestId: undefined,
       ...(kept.length === 0 ? { titleGeneratingSessionIds: st.titleGeneratingSessionIds.filter((id) => id !== input.sessionId) } : {}),
-    }));
-    input.focusComposer?.();
-    return true;
-  }
+    };
+  });
+  input.focusComposer?.();
 
-  if (!useStore.getState().connected) {
-    useStore.setState({ lastError: t("error.runtimeDisconnected") });
-    return false;
-  }
+  if (source.persisted === false) return true;
+
   const truncated = await requestSessionTruncate(input.sessionId, input.messageId);
-  if (!truncated) return false;
-  if (input.isActive()) {
-    if (input.composer.restoreDraft(draft)) input.focusComposer?.();
-    else if (!composerDrafts.get(input.sessionId)) composerDrafts.set(input.sessionId, draft);
-  } else if (!composerDrafts.get(input.sessionId)) {
-    composerDrafts.set(input.sessionId, draft);
+  if (!truncated) {
+    // 后端截断失败时回滚乐观状态；若用户期间已修改草稿则保留新输入，仅撤回未改动的草稿。
+    owner.setState((st) => st.messages === kept ? snapshot : st);
+    const active = input.isActive();
+    const currentDraft: ComposerDraft | undefined = active
+      ? { text: input.composer.text, attachments: input.composer.attachments, quote: input.composer.quote }
+      : composerDrafts.get(input.sessionId);
+    if (sameDraft(currentDraft, draft)) {
+      if (active) input.composer.retractDraft(draft);
+      else composerDrafts.set(input.sessionId, { text: "", attachments: [], quote: undefined });
+    }
+    return false;
   }
   return true;
 }
