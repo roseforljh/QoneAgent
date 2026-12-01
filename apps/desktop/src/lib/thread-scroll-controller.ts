@@ -2,6 +2,7 @@ import {
   nextThreadFollowMode, THREAD_BOTTOM_SCROLL_DURATION_MS, THREAD_BOTTOM_TOLERANCE_PX,
   THREAD_RESERVE_RELEASE_DURATION_MS, type ThreadFollowSnapshot, type ThreadPhase,
 } from "./thread-scroll-policy";
+import { COLLAPSE_ANIMATING_ATTR, disclosureRevealDelta, openingDisclosure, type DisclosureReveal } from "./scroll-region";
 
 export interface ThreadScrollTurn { turnId?: string; running: boolean; phase: ThreadPhase }
 interface ControllerOptions {
@@ -92,6 +93,7 @@ export function mountThreadScrollController(options: ControllerOptions) {
   let touchY: number | undefined;
   let pointerActive = false;
   let pointerStartTop = viewport.scrollTop;
+  let reveal: DisclosureReveal | null = null;
 
   const geometry = () => measureThreadBottom(options);
   const isFollowing = () => mode === "prework_follow" || mode === "user_follow";
@@ -117,12 +119,14 @@ export function mountThreadScrollController(options: ControllerOptions) {
   const bottomTop = () => viewport.scrollTop + geometry().nativeDistance;
   const hold = () => {
     stopSettling();
+    reveal = null;
     held = true;
     mode = nextThreadFollowMode(mode, { type: "hold" });
     cancelAnimation();
   };
   const followBottom = () => {
     stopSettling();
+    reveal = null;
     held = false;
     mode = nextThreadFollowMode(mode, { type: "bottom", phase: turn.phase });
     cancelAnimation();
@@ -131,6 +135,7 @@ export function mountThreadScrollController(options: ControllerOptions) {
   };
   const scrollToBottom = () => {
     stopSettling();
+    reveal = null;
     held = false;
     mode = nextThreadFollowMode(mode, { type: "bottom", phase: turn.phase });
     cancelAnimation();
@@ -168,6 +173,21 @@ export function mountThreadScrollController(options: ControllerOptions) {
       return;
     }
     const { distance } = geometry();
+    if (reveal?.source.isConnected) {
+      // A disclosure the user opened grows downward: reveal its panel above the
+      // footer, but never push its header past the sticky line to chase the tail.
+      const delta = disclosureRevealDelta(reveal, viewport.getBoundingClientRect().top, footer.getBoundingClientRect().top);
+      if (delta > 0) writeTop(viewport.scrollTop + delta);
+      if (!reveal.source.hasAttribute(COLLAPSE_ANIMATING_ATTR)) {
+        reveal = null;
+        // Content still below the fold would snap the header away on the next growth.
+        if (isFollowing() && geometry().distance > THREAD_BOTTOM_TOLERANCE_PX) hold();
+      }
+      publish();
+      previousTop = viewport.scrollTop;
+      return;
+    }
+    reveal = null;
     if (!held) {
       mode = nextThreadFollowMode(mode, { type: "content", phase: turn.phase, overflow: distance });
     }
@@ -233,9 +253,12 @@ export function mountThreadScrollController(options: ControllerOptions) {
     pointerActive = true;
     pointerStartTop = viewport.scrollTop;
     // Cancel smooth navigation on any pointer gesture. A disclosure click is
-    // not a scroll gesture: keep bottom following active so its height
-    // animation remains visible above the sticky footer.
+    // not a scroll gesture; its reveal is handled on click.
     cancelAnimation();
+  };
+  const click = (event: MouseEvent) => {
+    const next = openingDisclosure(event.target, viewport);
+    if (next) { reveal = next; schedule(); }
   };
   const pointerUp = () => { pointerActive = false; };
   const touchStart = (event: TouchEvent) => { touchY = event.touches[0]?.clientY; };
@@ -248,6 +271,7 @@ export function mountThreadScrollController(options: ControllerOptions) {
   viewport.addEventListener("scroll", scroll, { passive: true });
   viewport.addEventListener("wheel", wheel, { passive: true });
   viewport.addEventListener("keydown", key);
+  viewport.addEventListener("click", click);
   viewport.addEventListener("pointerdown", pointerDown, { passive: true });
   viewport.addEventListener("pointerup", pointerUp, { passive: true });
   viewport.addEventListener("pointercancel", pointerUp, { passive: true });
@@ -386,6 +410,7 @@ export function mountThreadScrollController(options: ControllerOptions) {
       viewport.removeEventListener("scroll", scroll);
       viewport.removeEventListener("wheel", wheel);
       viewport.removeEventListener("keydown", key);
+      viewport.removeEventListener("click", click);
       viewport.removeEventListener("pointerdown", pointerDown);
       viewport.removeEventListener("pointerup", pointerUp);
       viewport.removeEventListener("pointercancel", pointerUp);

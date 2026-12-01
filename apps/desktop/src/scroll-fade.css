@@ -272,13 +272,40 @@
     animation-timeline: scroll(self y), scroll(self x);
   }
 
-  /* 展开项的标题吸顶在区域顶边，顶部蒙版会把它淡出到看不清 */
+  /* 蒙版会连吸顶标题一起淡出，这类容器改用压在内容上、垫在标题下的背景渐隐。 */
   [data-slot="run-changes-panel"]:has([aria-expanded="true"]),
   [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky) {
     animation-name: q-scroll-fade-y-bottom;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self y);
+  }
+  /* 区域顶边渐隐：未滚动时透明，滚动后淡化滚上去的内容；层级低于吸顶标题。 */
+  [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky)::before {
+    content: "";
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    display: block;
+    height: var(--q-scroll-fade-size, 28px);
+    margin-bottom: calc(-1 * var(--q-scroll-fade-size, 28px));
+    pointer-events: none;
+    background: linear-gradient(to bottom, var(--q-chat-bg, var(--background)), transparent);
+    animation: q-sticky-header-fade linear both;
+    animation-timeline: scroll(nearest y);
+  }
+  /* 标题真正吸顶时，渐隐接在标题下沿，标题本身保持清晰可点。 */
+  [data-scroll-region] .q-disclosure-sticky { container-type: scroll-state; }
+  @container scroll-state(stuck: top) {
+    [data-scroll-region] .q-disclosure-sticky::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      top: 100%;
+      height: var(--q-scroll-fade-size, 28px);
+      pointer-events: none;
+      background: linear-gradient(to bottom, var(--q-chat-bg, var(--background)), transparent);
+    }
   }
   /* 设置页吸顶标题下方渐隐仅在实际向下滚动后显现，未滚动时不遮挡首项卡片 */
   .settings-page-header::after {

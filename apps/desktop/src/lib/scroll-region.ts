@@ -1,3 +1,44 @@
+/** Set by MeasuredCollapse while its height animates. */
+export const COLLAPSE_ANIMATING_ATTR = "data-collapse-animating";
+
+export interface DisclosureReveal {
+  /** Must stay at or below its sticky line while the panel is revealed. */
+  header: Element;
+  /** Its bottom should end up above the scroller's visible bottom. */
+  panel: Element;
+  /** The collapse that was toggled; the reveal lasts while it animates. */
+  source: Element;
+}
+
+/** The disclosure a click is about to open, measured at the level of `scroller`. */
+export function openingDisclosure(target: EventTarget | null, scroller: Element): DisclosureReveal | null {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return null;
+  const trigger = target.closest("[aria-controls][aria-expanded='false']");
+  const id = trigger?.getAttribute("aria-controls");
+  const source = id ? trigger!.ownerDocument.getElementById(id) : null;
+  if (!trigger || !source || !scroller.contains(source)) return null;
+  let header: Element = trigger.closest(".q-disclosure-sticky") ?? trigger;
+  let panel: Element = source;
+  // A nested region's growth reaches this scroller only through that region,
+  // so its owning disclosure header is what this scroller must keep in view.
+  let region = header.parentElement?.closest("[data-scroll-region]");
+  while (region && region !== scroller && scroller.contains(region)) {
+    header = region.closest("[data-slot='collapsible']")?.querySelector(":scope > .q-disclosure-sticky") ?? region;
+    panel = region;
+    region = header.parentElement?.closest("[data-scroll-region]");
+  }
+  return { header, panel, source };
+}
+
+/** Scroll that brings an opening panel above `visibleBottom` without pushing
+ * its header past the sticky line, so disclosures always open downward. */
+export function disclosureRevealDelta({ header, panel }: DisclosureReveal, visibleTop: number, visibleBottom: number): number {
+  const stickyTop = Number.parseFloat(getComputedStyle(header).top) || 0;
+  const room = header.getBoundingClientRect().top - (visibleTop + stickyTop);
+  const overflow = panel.getBoundingClientRect().bottom - visibleBottom;
+  return Math.max(0, Math.min(room, overflow));
+}
+
 export interface ScrollRegionOptions {
   autoFollow?: () => boolean;
   onEdgesChange: (edges: { top: boolean; bottom: boolean }) => void;
@@ -79,9 +120,27 @@ export function bindScrollRegion(
     touchY = next;
   };
   const onTouchEnd = () => { touchY = undefined; };
+  let reveal: DisclosureReveal | null = null;
+  const onClick = (event: MouseEvent) => {
+    if (ownsGesture(event.target)) reveal = openingDisclosure(event.target, element) ?? reveal;
+  };
   const onPointerDown = () => { pointerActive = true; };
   const onPointerUp = () => { pointerActive = false; };
   const observer = new ResizeObserver(() => {
+    if (reveal && reveal.source.isConnected) {
+      // A disclosure the user opened grows downward instead of being pinned to the tail.
+      const rect = element.getBoundingClientRect();
+      const delta = disclosureRevealDelta(reveal, rect.top, rect.bottom);
+      if (delta > 0) element.scrollTo({ top: element.scrollTop + delta, behavior: "instant" });
+      if (!reveal.source.hasAttribute(COLLAPSE_ANIMATING_ATTR)) {
+        reveal = null;
+        following = atBottom(element);
+      }
+      previousScrollHeight = element.scrollHeight;
+      scheduleEdges();
+      return;
+    }
+    reveal = null;
     // Stream following belongs only to this region. Reaching its bottom during
     // a resize is NOT user intent to jump the entire conversation to the end.
     if (element.clientHeight > 0 && options.autoFollow?.() && following && !atBottom(element)) {
@@ -99,6 +158,7 @@ export function bindScrollRegion(
   element.addEventListener("touchmove", onTouchMove, { passive: true });
   element.addEventListener("touchend", onTouchEnd, { passive: true });
   element.addEventListener("touchcancel", onTouchEnd, { passive: true });
+  element.addEventListener("click", onClick);
   element.addEventListener("pointerdown", onPointerDown, { passive: true });
   element.addEventListener("pointerup", onPointerUp, { passive: true });
   element.addEventListener("pointercancel", onPointerUp, { passive: true });
@@ -112,6 +172,7 @@ export function bindScrollRegion(
     element.removeEventListener("touchmove", onTouchMove);
     element.removeEventListener("touchend", onTouchEnd);
     element.removeEventListener("touchcancel", onTouchEnd);
+    element.removeEventListener("click", onClick);
     element.removeEventListener("pointerdown", onPointerDown);
     element.removeEventListener("pointerup", onPointerUp);
     element.removeEventListener("pointercancel", onPointerUp);

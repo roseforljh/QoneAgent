@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useId, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { useAuiState, type ReasoningMessagePartComponent } from "@assistant-ui/react";
 import ReactMarkdown from "react-markdown";
@@ -36,6 +36,7 @@ export const Reasoning: ReasoningMessagePartComponent = () => {
   const running = hasText && messageRunning && part?.status.type === "running";
   const [open, setOpen] = useState(false);
   const [overflow, setOverflow] = useState(false);
+  const panelId = useId();
   const preview = useReasoningPreview(part?.text ?? "", running);
 
   if (!part || !hasText) return null;
@@ -51,11 +52,11 @@ export const Reasoning: ReasoningMessagePartComponent = () => {
   }
 
   return <Collapsible open={open} onOpenChange={setOpen} className="q-reasoning" data-slot="reasoning" data-running={running} data-expandable="true">
-    <div className="q-disclosure-sticky"><CollapsibleTrigger title={label} aria-label={label} className="q-reasoning-trigger group/reasoning">
+    <div className="q-disclosure-sticky"><CollapsibleTrigger title={label} aria-label={label} aria-controls={panelId} className="q-reasoning-trigger group/reasoning">
       {preview.text ? <ReasoningPreviewLabel preview={preview} running={running} onOverflowChange={setOverflow} /> : label}
       <CodexChevronRightIcon className="q-reasoning-chevron size-3.5 shrink-0" />
     </CollapsibleTrigger></div>
-    <MeasuredCollapse open={open}>
+    <MeasuredCollapse id={panelId} open={open}>
       <motion.div
         initial={false}
         animate={{ y: open || reduceMotion ? 0 : -4 }}
