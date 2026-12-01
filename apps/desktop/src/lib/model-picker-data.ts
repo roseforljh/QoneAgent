@@ -1,4 +1,4 @@
-import { detectImageModel, PROVIDER_API_TYPES, type ImageApiFormat, type ModelConfigInfo, type ModelMetadata, type ProviderApiType } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, detectImageModel, PROVIDER_API_TYPES, type ImageApiFormat, type ModelConfigInfo, type ModelMetadata, type ProviderApiType } from "@qone/protocol";
 import { defaultModelSettings, withProviderInputDefaults, type ModelSettings, type ProviderModel, type ProviderProfile } from "./model-settings";
 
 export const PROVIDERS_STORAGE_KEY = "qone-model-providers";
@@ -23,7 +23,7 @@ export function providerProfilesFromModelConfigs(configs: ModelConfigInfo[]): Pr
       baseUrl: typeof baseUrl === "string" ? baseUrl : "",
       updatedAt: config.updatedAt,
     };
-    const apiType = current.apiType === "google-vertex" ? current.apiType : modelApiType ?? current.apiType;
+    const apiType = current.apiType === "google-vertex" || current.apiType === "antigravity-acp" ? current.apiType : modelApiType ?? current.apiType;
     const detectedImage = detectImageModel({
       model: config.model,
       provider: config.provider,
@@ -55,7 +55,7 @@ export function providerProfilesFromModelConfigs(configs: ModelConfigInfo[]): Pr
   }
   return [...grouped.entries()].map(([id, value]) => ({
     id,
-    name: id,
+    name: id === ANTIGRAVITY_PROVIDER_ID ? "Google Antigravity" : id,
     apiType: value.apiType,
     baseUrl: value.baseUrl,
     models: value.models,

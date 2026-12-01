@@ -1,4 +1,5 @@
 import openai from "@lobehub/icons-static-svg/icons/openai.svg";
+import antigravity from "../../assets/antigravity-logo.svg";
 import gemini from "@lobehub/icons-static-svg/icons/gemini-color.svg";
 import claude from "@lobehub/icons-static-svg/icons/claude-color.svg";
 import qwen from "@lobehub/icons-static-svg/icons/qwen-color.svg";
@@ -16,16 +17,17 @@ import baidu from "@lobehub/icons-static-svg/icons/baidu-color.svg";
 import siliconcloud from "@lobehub/icons-static-svg/icons/siliconcloud-color.svg";
 
 export type ProviderBrand =
-  | "openai" | "gemini" | "claude" | "qwen" | "alibaba" | "kimi" | "zhipu" | "minimax"
+  | "openai" | "antigravity" | "gemini" | "claude" | "qwen" | "alibaba" | "kimi" | "zhipu" | "minimax"
   | "deepseek" | "groq" | "mistral" | "meta" | "doubao" | "hunyuan" | "baidu" | "siliconcloud";
 
 export const providerBrandIcons: Record<ProviderBrand, string> = {
-  openai, gemini, claude, qwen, alibaba, kimi, zhipu, minimax, deepseek,
+  openai, antigravity, gemini, claude, qwen, alibaba, kimi, zhipu, minimax, deepseek,
   groq, mistral, meta, doubao, hunyuan, baidu, siliconcloud,
 };
 
 const brandRules: { brand: ProviderBrand; name: string[]; host: string[] }[] = [
   { brand: "openai", name: ["openai", "chatgpt", "gpt"], host: ["openai.com", "chatgpt.com"] },
+  { brand: "antigravity", name: ["antigravity", "反重力"], host: ["antigravity.google"] },
   { brand: "gemini", name: ["gemini", "google ai", "vertex ai", "谷歌", "Google"], host: ["googleapis.com", "ai.google", "aistudio.google.com"] },
   { brand: "claude", name: ["anthropic", "claude"], host: ["anthropic.com"] },
   { brand: "qwen", name: ["qwen", "通义", "千问"], host: ["dashscope.aliyuncs.com"] },

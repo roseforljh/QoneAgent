@@ -56,8 +56,8 @@ export type ProviderModel = { id: string; label: string; settings?: ModelSetting
 export type ProviderProfile = { id: string; name: string; apiType: ProviderApiType; baseUrl: string; logoUrl?: string; models: ProviderModel[]; updatedAt: number };
 
 export function modelApiTypeForProvider(provider: ProviderProfile, settings?: ModelSettings): ProviderApiType {
-  // Vertex's project/Express endpoint and key use the same protocol for every model.
-  return provider.apiType === "google-vertex" ? provider.apiType : settings?.apiType ?? provider.apiType;
+  // Vertex 与 Antigravity ACP 固定按服务商级协议运行，禁止单模型改写。
+  return provider.apiType === "google-vertex" || provider.apiType === "antigravity-acp" ? provider.apiType : settings?.apiType ?? provider.apiType;
 }
 
 export function modelConfigForProvider(provider: ProviderProfile, model: ProviderModel): ModelConfigInfo {
@@ -110,7 +110,7 @@ function isGeminiProvider(apiType?: ProviderApiType): boolean {
 }
 
 export function defaultModelSettings(apiType?: ProviderApiType): ModelSettings {
-  return { maxOutput: 8192, maxContext: 128000, thinking: "none", input: isGeminiProvider(apiType) ? [...capabilities] : ["text"], output: ["text"], autoMetadata: true, metadataSources: { maxOutput: "default", maxContext: "default", thinking: "default", input: "default", output: "default" } };
+  return { maxOutput: 8192, maxContext: 128000, thinking: apiType === "antigravity-acp" ? "high" : "none", input: apiType === "antigravity-acp" ? ["text", "image"] : isGeminiProvider(apiType) ? [...capabilities] : ["text"], output: ["text"], autoMetadata: true, metadataSources: { maxOutput: "default", maxContext: "default", thinking: "default", input: "default", output: "default" } };
 }
 
 export function withProviderInputDefaults(settings: ModelSettings, apiType: ProviderApiType): ModelSettings {

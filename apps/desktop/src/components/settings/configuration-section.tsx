@@ -1,5 +1,5 @@
 import { localizeError } from "../../lib/error-localization";
-import { VERTEX_AI_DEFAULT_BASE_URL, vertexProjectBaseUrl, vertexProjectFromBaseUrl, type ProviderApiType } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, VERTEX_AI_DEFAULT_BASE_URL, vertexProjectBaseUrl, vertexProjectFromBaseUrl, type ProviderApiType } from "@qone/protocol";
 import { PROVIDERS_STORAGE_KEY, ACTIVE_PROVIDER_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, providerProfilesFromModelConfigs } from "../../lib/model-picker-data";
 import { fetchProviderModelCatalog } from "../../lib/provider-model-catalog";
 import { saveModelConfig } from "../../lib/model-config-save";
@@ -17,6 +17,7 @@ import { loadProviderProfiles, saveProviderProfiles, providerId, normalizeBaseUr
 import { SectionHeader, SettingsPageHeader } from "./settings-chrome";
 import { ProviderLogo } from "./ProviderLogo";
 import { VertexLocationSelect } from "./vertex-location-select";
+import { AntigravitySection } from "./AntigravitySection";
 
 function ModelSyncDialog({ open, fetched, existing, onClose, onAdd, onRemove }: { open: boolean; fetched: ProviderModel[]; existing: ProviderModel[]; onClose: () => void; onAdd: (models: ProviderModel[]) => void; onRemove: (ids: string[]) => void }) {
   const { t } = useLocale();
@@ -239,7 +240,7 @@ function ProviderConfigDialog({ open, initial, onClose, onSaved, onDeleted }: { 
         <div className="settings-subdialog-header"><div><span>{t("provider.configuration")}</span><h3>{initial ? t("provider.editConfiguration") : t("provider.newConfiguration")}</h3></div><button type="button" className="settings-dialog-close" disabled={saving || removing} onClick={onClose} aria-label={t("common.close")}><X size={17} /></button></div>
         <div className="settings-form-grid">
           {!isVertex && <label>{t("provider.name")}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("provider.namePlaceholder")} /></label>}
-          <label>{t("provider.apiType")}<QoneSelect value={apiType} onChange={(value) => { setApiType(value as ProviderApiType); setStatus(null); }} options={Object.entries(providerApiLabelKeys).map(([value, key]) => ({ value, label: t(key) }))} ariaLabel={t("provider.apiType")} /></label>
+          <label>{t("provider.apiType")}<QoneSelect value={apiType} onChange={(value) => { setApiType(value as ProviderApiType); setStatus(null); }} options={Object.entries(providerApiLabelKeys).filter(([value]) => value !== "antigravity-acp").map(([value, key]) => ({ value, label: t(key) }))} ariaLabel={t("provider.apiType")} /></label>
           {isVertex && <label>{t("provider.vertexMode")}
             <QoneSelect value={vertex.mode} ariaLabel={t("provider.vertexMode")} onChange={(mode) => { setVertex((current) => ({ ...current, mode: mode as VertexMode })); setStatus(null); }} options={[
               { value: "project", label: t("provider.vertexProjectMode") }, { value: "express", label: t("provider.vertexExpress") },
@@ -347,9 +348,10 @@ export function ConfigurationSection() {
     window.dispatchEvent(new Event(MODEL_CONFIG_CHANGE_EVENT));
   };
   const openProvider = (profile: ProviderProfile) => { setEditing(profile); setDialogOpen(true); };
+  const merchantProfiles = profiles.filter((profile) => profile.apiType !== "antigravity-acp");
   return <>
-    <SettingsPageHeader><SectionHeader eyebrow={t("nav.configuration")} title={t("nav.configuration")} /><div className="settings-section-toolbar"><div><strong>{t("provider.configuration")}</strong><span>{profiles.length ? t("provider.configuredProviders", { count: profiles.length }) : t("provider.noProviders")}</span></div><button type="button" className="settings-primary-action" onClick={() => { setEditing(undefined); setDialogOpen(true); }}><Plus size={15} />{t("provider.newProvider")}</button></div></SettingsPageHeader>
-    <div className="settings-provider-grid" role="radiogroup" aria-label={t("provider.configuration")}>{profiles.map((profile) => {
+    <SettingsPageHeader><SectionHeader eyebrow={t("nav.configuration")} title={t("nav.configuration")} /><div className="settings-section-toolbar"><div><strong>{t("provider.configuration")}</strong><span>{merchantProfiles.length ? t("provider.configuredProviders", { count: merchantProfiles.length }) : t("provider.noProviders")}</span></div><button type="button" className="settings-primary-action" onClick={() => { setEditing(undefined); setDialogOpen(true); }}><Plus size={15} />{t("provider.newProvider")}</button></div></SettingsPageHeader>
+    <div className="settings-provider-grid" role="radiogroup" aria-label={t("provider.configuration")}>{merchantProfiles.map((profile) => {
       const selected = profile.id === selectedProviderId;
       return <div
         className={cn("settings-provider-card", selected && "is-selected")}
@@ -367,7 +369,12 @@ export function ConfigurationSection() {
           <span className="settings-provider-radio" aria-hidden="true" />
         </button>
       </div>;
-    })}{profiles.length === 0 && <p className="settings-empty">{t("provider.noProviders")}</p>}</div>
+    })}
+    <AntigravitySection
+      selected={selectedProviderId === ANTIGRAVITY_PROVIDER_ID}
+      onSelect={() => selectProvider(ANTIGRAVITY_PROVIDER_ID)}
+    />
+    </div>
     <ProviderConfigDialog open={dialogOpen} initial={editing} onClose={() => setDialogOpen(false)} onSaved={saveProfile} onDeleted={deleteProfile} />
   </>;
 }

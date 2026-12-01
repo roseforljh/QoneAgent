@@ -35,6 +35,7 @@ import { CodexIcon } from "../ui/CodexIcon";
 import paperclipIcon from "../../assets/codex-icons/paperclip-light-20.svg";
 import { cn } from "../../lib/utils";
 import { ModelPicker } from "./model-picker";
+import { AntigravityQuotaRing } from "./antigravity-quota";
 import { RunOptionsPopover } from "./run-options-popover";
 import { ConversationMapAui } from "./elements/conversation-map.aui";
 import { ContextCompactionMarker } from "./context-compaction-marker";
@@ -428,6 +429,7 @@ const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServers
         {toolsMenu}
         <RunOptionsPopover />
         <ComposerServers open={serversOpen} onOpenChange={onServersOpenChange} />
+        <AntigravityQuotaRing />
       </div>
       <div className="q-composer-actions-trailing flex min-w-0 flex-1 items-center justify-end gap-1">
         <AssistantContext />

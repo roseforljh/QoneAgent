@@ -70,9 +70,15 @@ const BUILTIN_TOOLS: Record<string, ToolIntegration> = {
 };
 
 function mcpServerId(toolName: string): string | undefined {
-  if (!toolName.startsWith("mcp:")) return undefined;
-  const separator = toolName.indexOf(":", 4);
-  return separator > 4 ? toolName.slice(4, separator) : undefined;
+  if (toolName.startsWith("mcp:")) {
+    const separator = toolName.indexOf(":", 4);
+    return separator > 4 ? toolName.slice(4, separator) : undefined;
+  }
+  if (toolName.startsWith("mcp_")) {
+    const separator = toolName.indexOf("_", 4);
+    return separator > 4 ? toolName.slice(4, separator) : undefined;
+  }
+  return undefined;
 }
 
 /** Resolve a tool to the same integration identity used by the MCP settings. */
@@ -84,7 +90,13 @@ export function toolIntegration(
   const builtin = Object.hasOwn(BUILTIN_TOOLS, toolName) ? BUILTIN_TOOLS[toolName] : undefined;
   if (builtin) return builtin.id === "web" ? { ...builtin, name: translate(locale, "chat.toolSourceWeb") } : builtin;
 
-  const configuredServer = servers.find((item) => toolName.startsWith(`mcp:${item.id}:`));
+  const lowerTool = toolName.toLowerCase();
+  const configuredServer = servers.find((item) => {
+    if (toolName.startsWith(`mcp:${item.id}:`)) return true;
+    if (!lowerTool.startsWith("mcp_")) return false;
+    const candidates = [item.id, item.name].filter(Boolean).map((value) => value.toLowerCase().replace(/[^a-z0-9_-]+/g, "_"));
+    return candidates.some((prefix) => lowerTool.startsWith(`mcp_${prefix}_`));
+  });
   const serverId = configuredServer?.id ?? mcpServerId(toolName);
   if (!serverId) return undefined;
   return {

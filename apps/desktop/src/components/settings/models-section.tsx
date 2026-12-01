@@ -165,7 +165,7 @@ function ModelEditorDialog({ open, provider, model, onClose, onSaved, onDeleted 
         <ModelSourceSummary settings={settings} isImageModel={isImageModel} />
         <div className="settings-form-grid">
           <label className="is-wide">{t("model.name")}<input value={name} onChange={(event) => updateName(event.target.value)} placeholder={t("model.namePlaceholder")} /></label>
-          <label className="is-wide">{t("model.apiType")}<QoneSelect value={apiType} disabled={provider.apiType === "google-vertex"} onChange={(value) => updateApiType(value as ProviderApiType)} options={Object.entries(providerApiLabelKeys).map(([value, key]) => ({ value, label: t(key) }))} ariaLabel={t("model.apiType")} /></label>
+          <label className="is-wide">{t("model.apiType")}<QoneSelect value={apiType} disabled={provider.apiType === "google-vertex" || provider.apiType === "antigravity-acp"} onChange={(value) => updateApiType(value as ProviderApiType)} options={Object.entries(providerApiLabelKeys).filter(([value]) => provider.apiType === "antigravity-acp" || value !== "antigravity-acp").map(([value, key]) => ({ value, label: t(key) }))} ariaLabel={t("model.apiType")} /></label>
           {!isImageModel && <>
             <label>{t("model.maxOutput")}<input type="number" min="1" value={settings.maxOutput} onChange={(event) => update("maxOutput", Math.max(1, Number(event.target.value) || 1))} /></label>
             <label>{t("model.maxContext")}<input type="number" min="1" value={settings.maxContext} onChange={(event) => update("maxContext", Math.max(1, Number(event.target.value) || 1))} /></label>

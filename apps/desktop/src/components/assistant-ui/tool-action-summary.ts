@@ -37,14 +37,22 @@ const OPERATION_LABELS = new Map<string, readonly [MessageKey, MessageKey]>([
   ["wait_subagent", ["chat.toolWaitingSubagent", "chat.toolWaitedSubagent"]],
   [ACTIVITY_TITLE_TOOL, ["chat.toolUpdatingStageTitle", "chat.toolUpdatedStageTitle"]],
   ["read", ["chat.toolReading", "chat.toolRead"]],
+  ["read_file", ["chat.toolReading", "chat.toolRead"]],
   ["grep", ["chat.toolSearching", "chat.toolSearched"]],
+  ["grep_search", ["chat.toolSearching", "chat.toolSearched"]],
   ["find", ["chat.toolFinding", "chat.toolFound"]],
+  ["find_by_name", ["chat.toolFinding", "chat.toolFound"]],
   ["glob", ["chat.toolFinding", "chat.toolFound"]],
   ["ls", ["chat.toolListing", "chat.toolListed"]],
+  ["list_dir", ["chat.toolListing", "chat.toolListed"]],
   ["write", ["chat.toolWriting", "chat.toolWritten"]],
+  ["write_file", ["chat.toolWriting", "chat.toolWritten"]],
+  ["write_to_file", ["chat.toolWriting", "chat.toolWritten"]],
   ["edit", ["chat.toolEditing", "chat.toolEdited"]],
+  ["edit_file", ["chat.toolEditing", "chat.toolEdited"]],
   ["apply_patch", ["chat.toolPatching", "chat.toolPatched"]],
   ["web_search", ["chat.toolSearchingWeb", "chat.toolSearchedWeb"]],
+  ["search_web", ["chat.toolSearchingWeb", "chat.toolSearchedWeb"]],
   ["qone_browser_open", ["chat.browserOpening", "chat.browserOpened"]],
   ["qone_browser_state", ["chat.browserReading", "chat.browserRead"]],
   ["qone_browser_get", ["chat.browserReading", "chat.browserRead"]],
@@ -96,7 +104,7 @@ export function toolPreparationLabel(part: ToolActionPart, step: { verb: string;
 export function commandForTool(part: ToolActionPart, call?: ToolCall): string | undefined {
   if (!isCommandTool(part)) return undefined;
   const args = { ...asObject(part.args), ...asObject(call?.args) };
-  const command = firstString([args.command, args.cmd, args.script, args.code, args.shellCommand]);
+  const command = firstString([args.command, args.CommandLine, args.commandLine, args.command_line, args.cmd, args.script, args.code, args.shellCommand, args.title]);
   if (command) return command;
   return firstString([call?.args, part.args]);
 }
@@ -110,8 +118,8 @@ export function toolTarget(part: ToolActionPart, call?: ToolCall): string {
   const isSearchOrFind = QUERY_TOOLS.has(toolName);
 
   if (isSearchOrFind) {
-    const pattern = firstString([args.pattern, args.query]);
-    const path = firstString([args.path, args.file]);
+    const pattern = firstString([args.pattern, args.Pattern, args.query, args.Query]);
+    const path = firstString([args.path, args.Path, args.SearchPath, args.file]);
     if (pattern) {
       if (path) {
         const normalized = path.trim().replace(/[\\/]+$/, "");
@@ -122,12 +130,12 @@ export function toolTarget(part: ToolActionPart, call?: ToolCall): string {
     }
   }
 
-  const path = firstString([args.path, args.file]);
+  const path = firstString([args.path, args.Path, args.TargetFile, args.AbsolutePath, args.filePath, args.file_path, args.DirectoryPath, args.file]);
   if (path) {
     const normalized = path.trim().replace(/[\\/]+$/, "");
     return compactText(normalized.split(/[\\/]/).at(-1) || normalized);
   }
-  return compactText(firstString([args.pattern, args.query, args.url, args.name, args.command, args.cmd]) ?? "");
+  return compactText(firstString([args.pattern, args.Pattern, args.query, args.Query, args.url, args.name, args.title, args.command, args.CommandLine, args.cmd]) ?? "");
 }
 
 export function toolFullTarget(part: ToolActionPart, call?: ToolCall): string {
@@ -139,16 +147,16 @@ export function toolFullTarget(part: ToolActionPart, call?: ToolCall): string {
   const isSearchOrFind = QUERY_TOOLS.has(toolName);
 
   if (isSearchOrFind) {
-    const pattern = firstString([args.pattern, args.query]);
-    const path = firstString([args.path, args.file]);
+    const pattern = firstString([args.pattern, args.Pattern, args.query, args.Query]);
+    const path = firstString([args.path, args.Path, args.SearchPath, args.file]);
     if (pattern && path) return `${pattern} in ${path}`;
     if (pattern) return pattern;
   }
 
-  const path = firstString([args.path, args.file]);
+  const path = firstString([args.path, args.Path, args.TargetFile, args.AbsolutePath, args.filePath, args.file_path, args.DirectoryPath, args.file]);
   if (path) return path;
 
-  return firstString([args.pattern, args.query, args.url, args.name, args.command, args.cmd]) ?? "";
+  return firstString([args.pattern, args.Pattern, args.query, args.Query, args.url, args.name, args.title, args.command, args.CommandLine, args.cmd]) ?? "";
 }
 
 function elapsedSeconds(call: ToolCall | undefined, now: number): number | undefined {

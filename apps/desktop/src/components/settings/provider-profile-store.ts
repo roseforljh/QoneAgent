@@ -9,6 +9,7 @@ export const providerApiLabelKeys = {
   claude: "provider.claude",
   google: "provider.google",
   "google-vertex": "provider.vertexAi",
+  "antigravity-acp": "provider.antigravityAcp",
 } as const;
 
 export function loadProviderProfiles(): ProviderProfile[] {
@@ -34,6 +35,7 @@ export function normalizeBaseUrl(value: string) {
 }
 
 export function providerEndpointPreview(apiType: ProviderApiType, baseUrl: string) {
+  if (apiType === "antigravity-acp") return "";
   try { return apiType === "google-vertex" ? modelBaseUrl(apiType, baseUrl) : modelListUrl(apiType, baseUrl); } catch { return ""; }
 }
 

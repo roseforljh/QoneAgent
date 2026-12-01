@@ -225,7 +225,26 @@ export function detectToolPresentation(toolName: string, result: unknown, args?:
   const path = toolArg(args, "path");
   if (commandTool) {
     const command = commandForTool({ toolName, args });
-    return { kind: "terminal", ...(command ? { command } : {}), output: text ?? "" };
+    const details = asRecord(asRecord(parseJson(result))?.details);
+    const exitCode = typeof details?.exit_code === "number"
+      ? details.exit_code
+      : typeof details?.exitCode === "number"
+        ? details.exitCode
+        : undefined;
+    const stderr = typeof details?.stderr === "string" && details.stderr.trim()
+      ? limitPreviewText(details.stderr)
+      : undefined;
+    const timedOut = details?.timed_out === true || details?.timedOut === true;
+    const truncated = details?.truncated === true;
+    return {
+      kind: "terminal",
+      ...(command ? { command } : {}),
+      output: text ?? "",
+      ...(stderr ? { stderr } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(timedOut ? { timedOut: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
+    };
   }
   switch (toolName) {
     case "write": {
