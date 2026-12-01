@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { AntigravityProgressInfo } from "@qone/protocol";
+import { resolveAntigravityFetchProxy } from "./proxy-env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -121,7 +122,9 @@ export async function fetchAntigravityManifest(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetchImpl(manifestUrl, { signal: controller.signal });
+    const proxy = fetchImpl === fetch && process.versions.bun ? await resolveAntigravityFetchProxy(manifestUrl) : undefined;
+    const init: RequestInit & { proxy?: string } = { signal: controller.signal, ...(proxy ? { proxy } : {}) };
+    const response = await fetchImpl(manifestUrl, init);
     if (!response.ok) throw new Error(`Manifest request failed (${response.status})`);
     const data = await response.json() as Partial<AntigravityReleaseManifest>;
     if (!data || typeof data.version !== "string" || typeof data.url !== "string" || typeof data.sha512 !== "string") {
@@ -157,7 +160,8 @@ export async function installLatestAntigravity(options: InstallAntigravityOption
   const manifest = await fetchAntigravityManifest(fetchImpl);
   emit("downloading", `Downloading Antigravity CLI v${manifest.version}...`, 0, manifest.version);
 
-  const response = await fetchImpl(manifest.url);
+  const downloadProxy = fetchImpl === fetch && process.versions.bun ? await resolveAntigravityFetchProxy(manifest.url) : undefined;
+  const response = await fetchImpl(manifest.url, downloadProxy ? ({ proxy: downloadProxy } as RequestInit) : undefined);
   if (!response.ok || !response.body) {
     throw new Error(`Failed to download Antigravity CLI (${response.status})`);
   }

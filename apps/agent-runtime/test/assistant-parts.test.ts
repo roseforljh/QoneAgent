@@ -70,13 +70,14 @@ test("a response before finalization is persisted as commentary", () => {
 });
 
 test("raw user, tool result and assistant messages restore one ordered Pi transcript", () => {
+  const zeroUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const rawUser = { role: "user", content: "读文件", timestamp: 1 };
   const rawToolCall = { role: "assistant", api: "openai-completions", provider: "test", model: "m1", stopReason: "toolUse",
-    content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a" } }], timestamp: 2 };
+    usage: zeroUsage, content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a" } }], timestamp: 2 };
   const rawToolResult = { role: "toolResult", toolCallId: "call-1", toolName: "read", isError: false,
     content: [{ type: "text", text: "file body" }], timestamp: 3 };
   const rawFinal = { role: "assistant", api: "openai-completions", provider: "test", model: "m1", stopReason: "stop",
-    content: [{ type: "text", text: "完成" }], timestamp: 4 };
+    usage: zeroUsage, content: [{ type: "text", text: "完成" }], timestamp: 4 };
 
   const entries = createPiSessionEntries("C:/work/app", [
     { role: "user", content: "读文件", createdAt: 1, rawMessage: rawUser },

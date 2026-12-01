@@ -256,6 +256,10 @@ export class AntigravityService {
         lastCheckedAt: Date.now(),
       };
       this.saveSnapshot(status);
+      // 探测到的官方模型列表若与数据库不一致（例如 Google 轮换新模型），自动落库并通知前端同步，避免运行时报 configured model not found。
+      if (config.enabled && authenticated && models.length > 0 && this.modelsDifferFromRepo(models)) {
+        await this.syncModelsToRepo(models, true);
+      }
       return status;
     })();
     this.statusInFlight = operation;
@@ -466,6 +470,24 @@ export class AntigravityService {
           ? item.config.supportedThinkingLevels as AntigravityModelOption["thinkingLevels"]
           : undefined,
       }));
+  }
+
+  private modelsDifferFromRepo(models: readonly AntigravityModelOption[]): boolean {
+    const saved = this.deps.modelConfigRepo
+      .list()
+      .filter((item) => item.provider === ANTIGRAVITY_PROVIDER_ID && item.enabled);
+    if (saved.length !== models.length) return true;
+    const savedMap = new Map(saved.map((item) => [item.model, item]));
+    for (const model of models) {
+      const item = savedMap.get(model.id);
+      if (!item) return true;
+      const displayName = typeof item.config.displayName === "string" ? item.config.displayName : item.model;
+      if (displayName !== model.label) return true;
+      const prevThinking = Array.isArray(item.config.supportedThinkingLevels) ? item.config.supportedThinkingLevels.join(",") : "";
+      const nextThinking = model.thinkingLevels?.join(",") ?? "";
+      if (prevThinking !== nextThinking) return true;
+    }
+    return false;
   }
 
   private async syncModelsToRepo(models: AntigravityModelOption[], enabled: boolean): Promise<void> {

@@ -1,4 +1,8 @@
 import { ACTIVITY_TITLE_MAX_LENGTH, ACTIVITY_TITLE_TOOL, type ToolFileChange } from "@qone/protocol";
+import type { AcpPermissionOption, AcpPermissionRequest } from "./acp-client.js";
+import { stripQoneBridgeToolPrefix } from "./mcp-bridge.js";
+
+const PROTECTED_PATH_RE = /(?:^|[/\\])(?:\.ssh|\.aws|\.gnupg)(?:[/\\]|$)/i;
 
 /**
  * 将官方 `agy acp` 推送的工具名与参数规范化为 QoneAgent 前端时间线可直接渲染的标准格式。
@@ -60,7 +64,7 @@ export function cleanAcpCommandOutput(text: string): string {
 }
 
 export function normalizeAcpToolName(rawName: string | undefined, kind?: string): string {
-  const name = (rawName ?? "").trim();
+  const name = stripQoneBridgeToolPrefix((rawName ?? "").trim());
   if (name) {
     const mapped = TOOL_NAME_MAP[name.toLowerCase()];
     if (mapped) return mapped;
@@ -359,4 +363,75 @@ export function extractAcpFileChanges(
     }
   }
   return changes;
+}
+
+/** 从 ACP 内容块（text / content / diff）递归提取纯文本。 */
+export function extractAcpContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map(extractAcpContentText).filter(Boolean).join("\n");
+  }
+  const obj = asRecord(content);
+  if (!obj) return "";
+  if (obj.type === "text" && typeof obj.text === "string") return obj.text;
+  if (obj.type === "content" && obj.content) return extractAcpContentText(obj.content);
+  if (obj.type === "diff") {
+    const filePath = typeof obj.path === "string" ? obj.path : "";
+    const newText = typeof obj.newText === "string" ? obj.newText : "";
+    return filePath ? `Edited ${filePath}\n${newText}` : newText;
+  }
+  if (typeof obj.text === "string") return obj.text;
+  return "";
+}
+
+/** 将 ACP 工具输出整理为 QoneAgent 标准的 `{ content, isError?, details? }` 结构。 */
+export function formatAcpToolResult(
+  toolName: string,
+  rawOutput: unknown,
+  content: unknown,
+  isError: boolean,
+  fileChanges?: readonly unknown[],
+): { content: Array<{ type: "text"; text: string }>; isError?: boolean; details?: unknown } {
+  const rawRecord = asRecord(rawOutput);
+  const rawOutputText = typeof rawOutput === "string"
+    ? rawOutput
+    : typeof rawRecord?.output === "string"
+      ? rawRecord.output
+      : rawOutput !== undefined && rawOutput !== null
+        ? JSON.stringify(rawOutput, null, 2)
+        : "";
+  const rawText = extractAcpContentText(content) || rawOutputText;
+  const text = toolName === "run_command" ? cleanAcpCommandOutput(rawText) : rawText;
+  const hasFileChanges = Boolean(fileChanges?.length);
+  const details = hasFileChanges
+    ? (rawRecord ? { ...rawRecord, fileChanges } : { ...(rawOutput !== undefined && rawOutput !== null ? { rawOutput } : {}), fileChanges })
+    : (rawOutput !== undefined && rawOutput !== null ? rawOutput : undefined);
+  return {
+    content: [{ type: "text", text: text || (isError ? "Tool execution failed" : "Done") }],
+    ...(isError ? { isError: true } : {}),
+    ...(details !== undefined ? { details } : {}),
+  };
+}
+
+export function pickAcpPermissionOption(options: AcpPermissionOption[], approve: boolean): AcpPermissionOption | undefined {
+  if (approve) {
+    return options.find((item) => item.kind === "allow_once")
+      ?? options.find((item) => item.kind === "allow_always")
+      ?? options.find((item) => /allow|approve|yes/i.test(`${item.kind ?? ""} ${item.name}`));
+  }
+  return options.find((item) => item.kind === "reject_once")
+    ?? options.find((item) => item.kind === "reject_always")
+    ?? options.find((item) => /reject|deny|cancel|no/i.test(`${item.kind ?? ""} ${item.name}`));
+}
+
+export function isAcpAutoSafeToolKind(request: AcpPermissionRequest): boolean {
+  const kind = (request.toolCall.kind ?? "").toLowerCase();
+  if (kind !== "read" && kind !== "search" && kind !== "think") return false;
+  for (const location of request.toolCall.locations ?? []) {
+    if (location.path && PROTECTED_PATH_RE.test(location.path.replaceAll("\\", "/"))) return false;
+  }
+  const serialized = typeof request.toolCall.rawInput === "string"
+    ? request.toolCall.rawInput
+    : request.toolCall.rawInput ? JSON.stringify(request.toolCall.rawInput) : "";
+  return !serialized || !PROTECTED_PATH_RE.test(serialized.replaceAll("\\", "/"));
 }

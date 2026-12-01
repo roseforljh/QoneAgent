@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from "react";
-import { HoverCard } from "radix-ui";
+import { Popover } from "radix-ui";
 import { RefreshCw } from "lucide-react";
 import {
   ANTIGRAVITY_PROVIDER_ID,
@@ -170,14 +170,14 @@ export const AntigravityQuotaRing: FC = () => {
 
   return (
     <div data-slot="composer-antigravity-quota" className="flex shrink-0 items-center">
-      <HoverCard.Root openDelay={120} closeDelay={180} onOpenChange={handleOpenChange}>
-        <HoverCard.Trigger asChild>
+      <Popover.Root onOpenChange={handleOpenChange}>
+        <Popover.Trigger asChild>
           <button
             type="button"
             aria-label={t("antigravity.quotaTrigger")}
-            onClick={() => void fetchQuota(true)}
+            title={t("antigravity.quotaTrigger")}
             className={cn(
-              "inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              "inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground data-[state=open]:bg-accent/70 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
               isLow && "text-red-500 hover:text-red-500 dark:text-red-400",
               isMedium && "text-amber-500 hover:text-amber-500 dark:text-amber-400",
               loading && !hasFraction && "animate-pulse motion-reduce:animate-none",
@@ -206,14 +206,14 @@ export const AntigravityQuotaRing: FC = () => {
               />
             </svg>
           </button>
-        </HoverCard.Trigger>
-        <HoverCard.Portal>
-          <HoverCard.Content
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
             side="top"
             align="start"
             sideOffset={8}
             collisionPadding={12}
-            className="z-50 w-72 rounded-2xl border border-foreground/10 bg-popover p-3.5 text-popover-foreground shadow-xl origin-(--radix-hover-card-content-transform-origin) animate-in fade-in-0 zoom-in-95 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 motion-reduce:animate-none"
+            className="z-50 w-72 rounded-2xl border border-foreground/10 bg-popover p-3.5 text-popover-foreground shadow-xl origin-(--radix-popover-content-transform-origin) animate-in fade-in-0 zoom-in-95 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 motion-reduce:animate-none"
           >
             <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border/70">
               <div className="flex min-w-0 items-center gap-2">
@@ -326,9 +326,9 @@ export const AntigravityQuotaRing: FC = () => {
                 )}
               </div>
             )}
-          </HoverCard.Content>
-        </HoverCard.Portal>
-      </HoverCard.Root>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
     </div>
   );
 };

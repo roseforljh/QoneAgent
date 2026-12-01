@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ANTIGRAVITY_PROVIDER_ID,
   normalizeThinkingLevelForApi,
@@ -9,30 +10,50 @@ import {
 import { createLogger } from "@qone/shared";
 import { ApprovalQueue } from "../permissions.js";
 import type { PersistedPiMessage } from "../pi-attachments.js";
-import { extractTextContent } from "../pi-message-utils.js";
 import type { ProviderUsageReport } from "../usage-capture.js";
+import {
+  buildAntigravityCompactionTranscript,
+  buildAntigravityHistoryContext,
+  COMPACTION_SYSTEM_PROMPT,
+  estimateHistoryTokens,
+} from "./history.js";
+export { buildAntigravityHistoryContext } from "./history.js";
 import {
   AntigravityAcpClient,
   parseAcpConfigOptions,
   type AcpConfigOption,
   type AcpMcpServerSpec,
   type AcpParsedConfigOptions,
-  type AcpPermissionOption,
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
 } from "./acp-client.js";
 import {
-  cleanAcpCommandOutput,
+  extractAcpContentText,
   extractAcpFileChanges,
+  formatAcpToolResult,
+  isAcpAutoSafeToolKind,
   isAcpToolTerminalStatus,
   normalizeAcpToolArgs,
   normalizeAcpToolName,
+  pickAcpPermissionOption,
   type AcpLocation,
 } from "./acp-tool-normalizer.js";
+import {
+  buildBridgeDisplayNameMap,
+  computeBridgeToolsSignature,
+  isQoneBridgeToolName,
+  QoneAcpMcpBridge,
+  type BridgeCallContext,
+  type BridgeNativeToolResult,
+} from "./mcp-bridge.js";
+import {
+  captureBeforeSnapshots,
+  collectDiskFileChanges,
+  extractAcpMutationPaths,
+} from "./file-change-tracker.js";
+import { resolveAntigravityChildEnv } from "./proxy-env.js";
 
 const log = createLogger("antigravity-runtime");
-
-const PROTECTED_PATH_RE = /(?:^|[/\\])(?:\.ssh|\.aws|\.gnupg)(?:[/\\]|$)/i;
 
 export interface AntigravityRuntimeHooks {
   push(type: string, payload: unknown, sessionId: string, runId?: string): void;
@@ -65,6 +86,7 @@ export interface AntigravityRunOptions {
   attachments?: MessageAttachmentInfo[];
   history?: readonly PersistedPiMessage[];
   extraContext?: string;
+  tools?: ToolDefinition[];
   freshContext?: boolean;
   isolated?: boolean;
   signal?: AbortSignal;
@@ -75,10 +97,14 @@ interface AcpSessionSlot {
   acpSessionId: string;
   cwd: string;
   sandbox: boolean;
+  proxyKey: string;
+  toolsSignature: string;
+  toolDisplayNames: Map<string, string>;
   parsedConfig: AcpParsedConfigOptions;
   ownRunIds: Set<string>;
   syncedHistoryKeys: Set<string>;
   contextUsage?: { tokens: number; contextWindow: number };
+  hasContextUsageUpdate?: boolean;
   activeTurn?: ActiveTurnState;
 }
 
@@ -90,6 +116,9 @@ interface TrackedTool {
   startedAt: number;
   emittedStart: boolean;
   finished: boolean;
+  bridgeResult?: BridgeNativeToolResult;
+  accumulatedContent: unknown[];
+  fileSnapshots: Map<string, string | null>;
 }
 
 interface ActiveTurnState {
@@ -113,152 +142,6 @@ interface ActiveTurnState {
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; cacheReported: boolean };
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function extractTextFromContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content.map(extractTextFromContent).filter(Boolean).join("\n");
-  }
-  const obj = asRecord(content);
-  if (!obj) return "";
-  if (obj.type === "text" && typeof obj.text === "string") return obj.text;
-  if (obj.type === "content" && obj.content) return extractTextFromContent(obj.content);
-  if (obj.type === "diff") {
-    const filePath = typeof obj.path === "string" ? obj.path : "";
-    const newText = typeof obj.newText === "string" ? obj.newText : "";
-    return filePath ? `Edited ${filePath}\n${newText}` : newText;
-  }
-  if (typeof obj.text === "string") return obj.text;
-  return "";
-}
-
-function formatToolResult(
-  toolName: string,
-  rawOutput: unknown,
-  content: unknown,
-  isError: boolean,
-  fileChanges?: readonly unknown[],
-): { content: Array<{ type: "text"; text: string }>; isError?: boolean; details?: unknown } {
-  const rawRecord = asRecord(rawOutput);
-  const rawOutputText = typeof rawOutput === "string"
-    ? rawOutput
-    : typeof rawRecord?.output === "string"
-      ? rawRecord.output
-      : rawOutput !== undefined && rawOutput !== null
-        ? JSON.stringify(rawOutput, null, 2)
-        : "";
-  const rawText = extractTextFromContent(content) || rawOutputText;
-  const text = toolName === "run_command" ? cleanAcpCommandOutput(rawText) : rawText;
-  const hasFileChanges = Boolean(fileChanges?.length);
-  const details = hasFileChanges
-    ? (rawRecord ? { ...rawRecord, fileChanges } : { ...(rawOutput !== undefined && rawOutput !== null ? { rawOutput } : {}), fileChanges })
-    : (rawOutput !== undefined && rawOutput !== null ? rawOutput : undefined);
-  return {
-    content: [{ type: "text", text: text || (isError ? "Tool execution failed" : "Done") }],
-    ...(isError ? { isError: true } : {}),
-    ...(details !== undefined ? { details } : {}),
-  };
-}
-
-function pickPermissionOption(options: AcpPermissionOption[], approve: boolean): AcpPermissionOption | undefined {
-  if (approve) {
-    return options.find((item) => item.kind === "allow_once")
-      ?? options.find((item) => item.kind === "allow_always")
-      ?? options.find((item) => /allow|approve|yes/i.test(`${item.kind ?? ""} ${item.name}`));
-  }
-  return options.find((item) => item.kind === "reject_once")
-    ?? options.find((item) => item.kind === "reject_always")
-    ?? options.find((item) => /reject|deny|cancel|no/i.test(`${item.kind ?? ""} ${item.name}`));
-}
-
-function touchesProtectedLocation(request: AcpPermissionRequest): boolean {
-  for (const location of request.toolCall.locations ?? []) {
-    if (location.path && PROTECTED_PATH_RE.test(location.path.replaceAll("\\", "/"))) return true;
-  }
-  const serialized = typeof request.toolCall.rawInput === "string"
-    ? request.toolCall.rawInput
-    : request.toolCall.rawInput ? JSON.stringify(request.toolCall.rawInput) : "";
-  return Boolean(serialized && PROTECTED_PATH_RE.test(serialized.replaceAll("\\", "/")));
-}
-
-function isAutoSafeToolKind(request: AcpPermissionRequest): boolean {
-  const kind = (request.toolCall.kind ?? "").toLowerCase();
-  return (kind === "read" || kind === "search" || kind === "think") && !touchesProtectedLocation(request);
-}
-
-const HISTORY_MAX_MESSAGES = 40;
-const HISTORY_MAX_CHARS = 48_000;
-
-function persistedMessageKey(msg: PersistedPiMessage): string {
-  const withId = msg as PersistedPiMessage & { id?: unknown };
-  if (typeof withId.id === "string" && withId.id) return withId.id;
-  const body = msg.compaction?.summary || msg.content || "";
-  return `${msg.role}:${msg.createdAt}:${body.slice(0, 64)}`;
-}
-
-function persistedMessageRunId(msg: PersistedPiMessage): string | undefined {
-  const withRun = msg as PersistedPiMessage & { runId?: unknown };
-  return typeof withRun.runId === "string" && withRun.runId ? withRun.runId : undefined;
-}
-
-function persistedMessageText(msg: PersistedPiMessage): string {
-  if (msg.compaction?.summary) return `[Compacted conversation summary]\n${msg.compaction.summary.trim()}`;
-  const direct = typeof msg.content === "string" ? msg.content.trim() : "";
-  if (direct) return direct;
-  if (msg.rawMessage) return extractTextContent(msg.rawMessage).trim();
-  return "";
-}
-
-/** 将尚未进入当前 ACP 会话的历史对话整理为紧凑上下文块（优先保留最新轮次）。 */
-export function buildAntigravityHistoryContext(
-  history: readonly PersistedPiMessage[] | undefined,
-  ownRunIds: ReadonlySet<string>,
-  syncedHistoryKeys: Set<string>,
-  isNewSession: boolean,
-): string {
-  if (!history?.length) return "";
-  const pendingEntries: Array<{ roleLabel: string; text: string }> = [];
-  for (const msg of history) {
-    const key = persistedMessageKey(msg);
-    if (syncedHistoryKeys.has(key)) continue;
-    syncedHistoryKeys.add(key);
-
-    const runId = persistedMessageRunId(msg);
-    if (!isNewSession && runId && ownRunIds.has(runId)) continue;
-
-    if (msg.compaction?.summary) {
-      pendingEntries.push({ roleLabel: "Summary", text: msg.compaction.summary.trim() });
-      continue;
-    }
-    if (msg.role !== "user" && msg.role !== "assistant") continue;
-    const text = persistedMessageText(msg);
-    if (!text) continue;
-    pendingEntries.push({
-      roleLabel: msg.role === "user" ? "User" : "Assistant",
-      text: text.length > 8_000 ? `${text.slice(0, 8_000)}\n...[truncated]` : text,
-    });
-  }
-  if (!pendingEntries.length) return "";
-
-  const selected: string[] = [];
-  let totalChars = 0;
-  for (let i = pendingEntries.length - 1; i >= 0 && selected.length < HISTORY_MAX_MESSAGES; i--) {
-    const item = pendingEntries[i]!;
-    const formatted = `${item.roleLabel}:\n${item.text}`;
-    if (selected.length > 0 && totalChars + formatted.length > HISTORY_MAX_CHARS) break;
-    selected.push(formatted);
-    totalChars += formatted.length;
-  }
-  selected.reverse();
-  const heading = isNewSession
-    ? "The following is the prior conversation history from this thread. Continue directly from this context when answering the latest user message."
-    : "Additional messages exchanged in this thread via another model since your last turn:";
-  return `<conversation_history>\n${heading}\n\n${selected.join("\n\n---\n\n")}\n</conversation_history>`;
-}
-
 /**
  * Antigravity ACP 会话管理器：
  * 将 QoneAgent 的对话、子代理与审批体系桥接到官方 `agy acp` 协议，
@@ -270,6 +153,7 @@ export class AntigravityAcpRuntime {
   private readonly activeTurnsByRun = new Map<string, { sessionId: string; slot: AcpSessionSlot; turn: ActiveTurnState }>();
   private readonly pendingApprovalsBySession = new Map<string, Set<string>>();
   private readonly approvals = new ApprovalQueue();
+  private readonly mcpBridge = new QoneAcpMcpBridge();
   private readonly hooks: AntigravityRuntimeHooks;
   private readonly resolveBinary: () => Promise<string>;
   private readonly getSandbox: () => boolean;
@@ -303,13 +187,8 @@ export class AntigravityAcpRuntime {
   ): { tokens: number; contextWindow: number } {
     const slot = this.sessions.get(sessionId);
     if (slot?.contextUsage) return { ...slot.contextUsage };
-    let chars = 0;
-    for (const msg of history ?? []) {
-      const text = persistedMessageText(msg);
-      if (text) chars += text.length;
-    }
     return {
-      tokens: chars > 0 ? Math.ceil(chars / 4) : 0,
+      tokens: estimateHistoryTokens(history),
       contextWindow: fallbackContextWindow > 0 ? fallbackContextWindow : 1_000_000,
     };
   }
@@ -374,6 +253,7 @@ export class AntigravityAcpRuntime {
   async disposeSession(sessionId: string): Promise<void> {
     const slot = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
+    this.mcpBridge.unregisterSession(sessionId);
     const pending = this.pendingApprovalsBySession.get(sessionId);
     if (pending) {
       for (const approvalId of pending) this.approvals.reject(approvalId);
@@ -394,13 +274,14 @@ export class AntigravityAcpRuntime {
     if (this.closingClients.size > 0) {
       await Promise.all([...this.closingClients]);
     }
+    await this.mcpBridge.close();
   }
 
   async run(sessionId: string, message: string, opts: AntigravityRunOptions): Promise<void> {
     const modelId = opts.model.startsWith(`${ANTIGRAVITY_PROVIDER_ID}/`)
       ? opts.model.slice(ANTIGRAVITY_PROVIDER_ID.length + 1)
       : opts.model;
-    const { slot, isNew } = await this.ensureSession(sessionId, opts.cwd, Boolean(opts.freshContext));
+    const { slot, isNew } = await this.ensureSession(sessionId, opts.cwd, Boolean(opts.freshContext), opts.tools);
     const historyBlock = !opts.freshContext && !opts.isolated
       ? buildAntigravityHistoryContext(opts.history, slot.ownRunIds, slot.syncedHistoryKeys, isNew)
       : "";
@@ -527,19 +408,90 @@ export class AntigravityAcpRuntime {
     }
   }
 
-  private async ensureSession(sessionId: string, cwd: string, freshContext: boolean): Promise<{ slot: AcpSessionSlot; isNew: boolean }> {
+  /**
+   * 压缩 Antigravity 会话历史：使用当前官方 ACP 模型生成续接摘要并释放旧 ACP 进程，
+   * 返回与 QoneAgent `SessionCompactionCheckpoint` 兼容的 `compactionSummary` 结构。
+   */
+  async compactSession(
+    sessionId: string,
+    modelName: string,
+    history: readonly PersistedPiMessage[] | undefined,
+    fallbackContextWindow: number,
+    signal?: AbortSignal,
+  ): Promise<Array<{ role: "compactionSummary"; summary: string; tokensBefore: number; timestamp: number }>> {
+    const transcript = buildAntigravityCompactionTranscript(history);
+    if (!transcript) throw new Error("There is no session content to compact");
+    const tokensBefore = this.getContextUsage(sessionId, fallbackContextWindow, history).tokens;
+    const summary = await this.completeText(
+      modelName,
+      COMPACTION_SYSTEM_PROMPT,
+      `Please compact the following conversation into a continuation summary:\n\n${transcript}`,
+      signal,
+    );
+    if (!summary?.trim()) throw new Error("Antigravity compaction returned an empty summary");
+    await this.disposeSession(sessionId);
+    return [{
+      role: "compactionSummary",
+      summary: summary.trim(),
+      tokensBefore,
+      timestamp: Date.now(),
+    }];
+  }
+
+  private buildBridgeCallResolver(sessionId: string): (toolName: string) => BridgeCallContext | undefined {
+    return (toolName: string) => {
+      const slot = this.sessions.get(sessionId);
+      const turn = slot?.activeTurn;
+      if (!turn) return undefined;
+      const displayName = slot.toolDisplayNames.get(toolName) ?? toolName;
+      let matched: TrackedTool | undefined;
+      for (const tracked of turn.tools.values()) {
+        if ((tracked.name === displayName || tracked.name === toolName) && !tracked.finished) matched = tracked;
+      }
+      const toolCallId = matched?.toolCallId ?? crypto.randomUUID();
+      return {
+        toolCallId,
+        signal: turn.abortController.signal,
+        onUpdate: (partial) => {
+          this.hooks.push("tool.updated", { toolCallId, toolName: displayName, update: partial }, turn.eventSessionId, turn.runId);
+          this.hooks.onTool?.(turn.eventSessionId, turn.runId, "update", displayName, undefined, partial, toolCallId);
+        },
+        onCompleted: (result) => {
+          if (matched) matched.bridgeResult = result;
+        },
+      };
+    };
+  }
+
+  private async ensureSession(
+    sessionId: string,
+    cwd: string,
+    freshContext: boolean,
+    tools?: readonly ToolDefinition[],
+  ): Promise<{ slot: AcpSessionSlot; isNew: boolean }> {
     const sandbox = this.getSandbox();
+    const { env, proxyKey } = await resolveAntigravityChildEnv();
+    const toolsSignature = computeBridgeToolsSignature(tools);
+    const toolDisplayNames = buildBridgeDisplayNameMap(tools);
     const existing = this.sessions.get(sessionId);
-    if (!freshContext && existing && existing.client.isAlive && existing.cwd === cwd && existing.sandbox === sandbox) {
+    const resolver = this.buildBridgeCallResolver(sessionId);
+    if (!freshContext && existing && existing.client.isAlive && existing.cwd === cwd && existing.sandbox === sandbox && existing.proxyKey === proxyKey && existing.toolsSignature === toolsSignature) {
+      existing.toolDisplayNames = toolDisplayNames;
+      if (tools?.length) this.mcpBridge.updateSession(sessionId, tools, resolver);
       return { slot: existing, isNew: false };
     }
     if (existing) await this.disposeSession(sessionId);
 
     const binaryPath = await this.resolveBinary();
+    const mcpServers: AcpMcpServerSpec[] = [...this.getMcpServers()];
+    if (tools?.length) {
+      mcpServers.push(await this.mcpBridge.registerSession(sessionId, tools, resolver));
+    }
     const client = new AntigravityAcpClient({
       binaryPath,
       cwd,
       sandbox,
+      env,
       onSessionUpdate: (_acpSessionId, update) => {
         const slot = this.sessions.get(sessionId);
         if (slot) this.handleSessionUpdate(slot, update);
@@ -551,16 +503,22 @@ export class AntigravityAcpRuntime {
       },
       onExit: () => {
         const current = this.sessions.get(sessionId);
-        if (current?.client === client) this.sessions.delete(sessionId);
+        if (current?.client === client) {
+          this.sessions.delete(sessionId);
+          this.mcpBridge.unregisterSession(sessionId);
+        }
       },
     });
     await client.start();
-    const created = await client.createSession(cwd, this.getMcpServers());
+    const created = await client.createSession(cwd, mcpServers);
     const slot: AcpSessionSlot = {
       client,
       acpSessionId: created.sessionId,
       cwd,
       sandbox,
+      proxyKey,
+      toolsSignature,
+      toolDisplayNames,
       parsedConfig: parseAcpConfigOptions(created.configOptions),
       ownRunIds: new Set(),
       syncedHistoryKeys: new Set(),
@@ -634,14 +592,14 @@ export class AntigravityAcpRuntime {
 
     if (turn.isolated && turn.runId.startsWith("antigravity-oneshot-")) {
       if (kind === "agent_message_chunk") {
-        const delta = extractTextFromContent(update.content);
+        const delta = extractAcpContentText(update.content);
         if (delta) turn.textParts.push(delta);
       }
       return;
     }
 
     if (kind === "agent_thought_chunk") {
-      const delta = extractTextFromContent(update.content);
+      const delta = extractAcpContentText(update.content);
       if (!delta) return;
       this.ensureMessageStarted(turn);
       if (turn.activeBlock !== "reasoning") {
@@ -655,7 +613,7 @@ export class AntigravityAcpRuntime {
     }
 
     if (kind === "agent_message_chunk") {
-      const delta = extractTextFromContent(update.content);
+      const delta = extractAcpContentText(update.content);
       if (!delta) return;
       this.ensureMessageStarted(turn);
       if (turn.activeBlock !== "text") {
@@ -671,12 +629,12 @@ export class AntigravityAcpRuntime {
     }
 
     if (kind === "tool_call") {
-      this.handleToolCall(turn, update, false);
+      this.handleToolCall(slot, turn, update, false);
       return;
     }
 
     if (kind === "tool_call_update") {
-      this.handleToolCall(turn, update, true);
+      this.handleToolCall(slot, turn, update, true);
       return;
     }
 
@@ -685,16 +643,17 @@ export class AntigravityAcpRuntime {
     }
   }
 
-  private handleToolCall(turn: ActiveTurnState, update: Record<string, unknown>, isUpdate: boolean): void {
+  private handleToolCall(slot: AcpSessionSlot, turn: ActiveTurnState, update: Record<string, unknown>, isUpdate: boolean): void {
     const toolCallId = typeof update.toolCallId === "string" && update.toolCallId ? update.toolCallId : crypto.randomUUID();
     const existing = turn.tools.get(toolCallId);
     const kind = typeof update.kind === "string" ? update.kind : existing?.kind;
     const rawName = typeof update.name === "string" && update.name ? update.name : undefined;
     const title = typeof update.title === "string" && update.title ? update.title : undefined;
     const locations = Array.isArray(update.locations) ? update.locations as AcpLocation[] : undefined;
-    const toolName = rawName
+    const normalizedName = rawName
       ? normalizeAcpToolName(rawName, kind)
       : existing?.name ?? normalizeAcpToolName(undefined, kind);
+    const toolName = slot.toolDisplayNames.get(normalizedName) ?? normalizedName;
 
     const rawInput = update.rawInput !== undefined && update.rawInput !== null
       ? update.rawInput
@@ -714,11 +673,22 @@ export class AntigravityAcpRuntime {
       startedAt: Date.now(),
       emittedStart: false,
       finished: false,
+      accumulatedContent: [],
+      fileSnapshots: new Map(),
     };
     const argsImproved = existing && JSON.stringify(existing.args) !== JSON.stringify(normalizedArgs);
     tracked.name = toolName;
     tracked.args = normalizedArgs;
     if (kind) tracked.kind = kind;
+    if (update.content !== undefined && update.content !== null) {
+      if (Array.isArray(update.content)) tracked.accumulatedContent.push(...update.content);
+      else tracked.accumulatedContent.push(update.content);
+    }
+    const terminal = isAcpToolTerminalStatus(status);
+    if (!terminal && !tracked.finished) {
+      const mutationPaths = extractAcpMutationPaths(tracked.name, tracked.kind, tracked.args, slot.cwd, locations);
+      if (mutationPaths.length) captureBeforeSnapshots(tracked.fileSnapshots, mutationPaths);
+    }
     turn.tools.set(toolCallId, tracked);
 
     if (!tracked.emittedStart) {
@@ -750,15 +720,24 @@ export class AntigravityAcpRuntime {
       this.hooks.push("tool.started", { toolCallId, toolName: tracked.name, args: normalizedArgs }, turn.eventSessionId, turn.runId);
     }
 
-    const terminal = isAcpToolTerminalStatus(status);
     if (terminal) {
       if (tracked.finished) return;
       tracked.finished = true;
-      const isError = terminal === "failed";
-      const fileChanges = !isError
-        ? extractAcpFileChanges(tracked.name, tracked.kind, tracked.args, update.content, update.rawOutput)
+      const bridgeResult = tracked.bridgeResult;
+      const isError = terminal === "failed" || Boolean(bridgeResult?.isError);
+      const diskChanges = !bridgeResult?.details ? collectDiskFileChanges(tracked.fileSnapshots) : [];
+      const diffContent = tracked.accumulatedContent.length ? tracked.accumulatedContent : update.content;
+      const acpChanges = !isError && !bridgeResult?.details
+        ? extractAcpFileChanges(tracked.name, tracked.kind, tracked.args, diffContent, update.rawOutput)
         : [];
-      const result = formatToolResult(tracked.name, update.rawOutput, update.content, isError, fileChanges);
+      const fileChanges = diskChanges.length ? diskChanges : acpChanges;
+      const result = bridgeResult
+        ? {
+            content: bridgeResult.content,
+            ...(bridgeResult.details !== undefined ? { details: bridgeResult.details } : {}),
+            ...(isError ? { isError: true } : {}),
+          }
+        : formatAcpToolResult(tracked.name, update.rawOutput, update.content, isError, fileChanges);
       const durationMs = Math.max(0, Date.now() - tracked.startedAt);
       this.hooks.push(isError ? "tool.failed" : "tool.completed", {
         toolCallId,
@@ -767,12 +746,24 @@ export class AntigravityAcpRuntime {
         isError,
         durationMs,
       }, turn.eventSessionId, turn.runId);
+      // 同步写入标准 Pi toolResult 记录（含 details），保证跨模型切换与中断恢复均可完整还原。
+      this.hooks.push("message.completed", {
+        message: {
+          role: "toolResult",
+          toolCallId,
+          toolName: tracked.name,
+          content: result.content,
+          ...(result.details !== undefined ? { details: result.details } : {}),
+          isError,
+          timestamp: Date.now(),
+        },
+      }, turn.eventSessionId, turn.runId);
       this.hooks.onTool?.(turn.eventSessionId, turn.runId, "end", tracked.name, tracked.args, result, toolCallId, undefined, durationMs);
       return;
     }
 
     if (isUpdate && (update.content !== undefined || update.rawOutput !== undefined)) {
-      const partial = formatToolResult(tracked.name, update.rawOutput, update.content, false);
+      const partial = formatAcpToolResult(tracked.name, update.rawOutput, update.content, false);
       this.hooks.push("tool.updated", { toolCallId, toolName: tracked.name, update: partial }, turn.eventSessionId, turn.runId);
       this.hooks.onTool?.(turn.eventSessionId, turn.runId, "update", tracked.name, undefined, partial, toolCallId);
     }
@@ -781,9 +772,12 @@ export class AntigravityAcpRuntime {
   private async handlePermissionRequest(turn: ActiveTurnState, request: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     if (turn.abortController.signal.aborted) return { outcome: "cancelled" };
 
+    // QoneAgent 桥接工具（mcp_qone_*）在桥接层已完整执行 withPermission 审批策略，此处直接放行避免双重弹窗。
     // 完全放行模式，或 auto 模式下的纯只读非敏感操作直接放行。
-    if (turn.permissionMode === "full" || (turn.permissionMode === "auto" && isAutoSafeToolKind(request))) {
-      const allowOption = pickPermissionOption(request.options, true);
+    if (isQoneBridgeToolName(request.toolCall.name)
+      || turn.permissionMode === "full"
+      || (turn.permissionMode === "auto" && isAcpAutoSafeToolKind(request))) {
+      const allowOption = pickAcpPermissionOption(request.options, true);
       return allowOption ? { outcome: "selected", optionId: allowOption.optionId } : { outcome: "cancelled" };
     }
 
@@ -808,7 +802,7 @@ export class AntigravityAcpRuntime {
       turn.abortController.signal,
       () => {
         if (turn.permissionMode === "full") return "allow";
-        if (turn.permissionMode === "auto" && isAutoSafeToolKind(request)) return "allow";
+        if (turn.permissionMode === "auto" && isAcpAutoSafeToolKind(request)) return "allow";
         return "ask";
       },
     );
@@ -828,7 +822,7 @@ export class AntigravityAcpRuntime {
     }, turn.eventSessionId, turn.runId);
 
     if (turn.abortController.signal.aborted) return { outcome: "cancelled" };
-    const chosen = pickPermissionOption(request.options, approved);
+    const chosen = pickAcpPermissionOption(request.options, approved);
     return chosen ? { outcome: "selected", optionId: chosen.optionId } : { outcome: "cancelled" };
   }
 
@@ -860,12 +854,33 @@ export class AntigravityAcpRuntime {
     for (const call of turn.pendingToolCalls) {
       content.push({ type: "toolCall", id: call.id, name: call.name, arguments: call.arguments });
     }
+    const usage = turn.usage
+      ? {
+          input: turn.usage.input,
+          output: turn.usage.output,
+          cacheRead: turn.usage.cacheRead,
+          cacheWrite: turn.usage.cacheWrite,
+          totalTokens: turn.usage.total,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        }
+      : {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        };
     this.hooks.push("message.completed", {
       message: {
         role: "assistant",
         content,
+        api: "antigravity-acp",
+        provider: ANTIGRAVITY_PROVIDER_ID,
+        model: turn.modelId,
+        usage,
         stopReason,
-        ...(turn.usage ? { usage: turn.usage } : {}),
+        timestamp: Date.now(),
       },
     }, turn.eventSessionId, turn.runId);
 
@@ -892,6 +907,17 @@ export class AntigravityAcpRuntime {
         isError: cancelled,
         durationMs: Math.max(0, Date.now() - tracked.startedAt),
       }, turn.eventSessionId, turn.runId);
+      this.hooks.push("message.completed", {
+        message: {
+          role: "toolResult",
+          toolCallId: tracked.toolCallId,
+          toolName: tracked.name,
+          content: result.content,
+          ...(result.details !== undefined ? { details: result.details } : {}),
+          isError: cancelled,
+          timestamp: Date.now(),
+        },
+      }, turn.eventSessionId, turn.runId);
     }
   }
 
@@ -915,8 +941,17 @@ export class AntigravityAcpRuntime {
       turn.usage = { input, output, cacheRead, cacheWrite, total, cacheReported };
     }
 
-    const contextTokens = rawUsed ?? (input + cacheRead + cacheWrite > 0 ? Math.round(input + cacheRead + cacheWrite + output) : undefined);
+    // ACP usage_update 的 used/size 才是真实上下文窗口占用；
+    // session/prompt 返回的 usage 是本轮多步工具调用的累计计费 Token（可能数倍于窗口），绝不能覆盖真实窗口占用。
+    if (isContextUpdate && rawUsed !== undefined && rawUsed > 0) {
+      slot.hasContextUsageUpdate = true;
+    }
     const contextWindow = rawSize ?? slot.contextUsage?.contextWindow ?? turn.contextWindow;
+    const contextTokens = rawUsed !== undefined
+      ? (rawUsed === 0 && (slot.contextUsage?.tokens ?? 0) > 0 ? slot.contextUsage!.tokens : rawUsed)
+      : (!slot.hasContextUsageUpdate && input + cacheRead + cacheWrite > 0
+          ? Math.min(contextWindow, Math.round(input + cacheRead + cacheWrite + output))
+          : undefined);
     if (contextTokens !== undefined && contextWindow > 0) {
       const prev = slot.contextUsage;
       if (!prev || prev.tokens !== contextTokens || prev.contextWindow !== contextWindow) {

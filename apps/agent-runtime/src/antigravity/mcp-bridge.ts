@@ -1,0 +1,422 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createLogger } from "@qone/shared";
+import type { AcpMcpServerSpec } from "./acp-client.js";
+
+const log = createLogger("antigravity-mcp-bridge");
+
+export const QONE_BRIDGE_MCP_SERVER_NAME = "qone";
+
+const QONE_BRIDGE_PREFIX_RE = /^mcp(?:_qone_|__qone__|:qone:)(.+)$/i;
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+export interface BridgeNativeToolResult {
+  content: Array<Record<string, unknown>>;
+  details?: unknown;
+  isError?: boolean;
+}
+
+export interface BridgeCallContext {
+  toolCallId: string;
+  signal?: AbortSignal;
+  onUpdate?: (partial: unknown) => void;
+  onCompleted?: (result: BridgeNativeToolResult) => void;
+}
+
+interface RegisteredBridgeSession {
+  token: string;
+  tools: Map<string, ToolDefinition>;
+  toolList: ToolDefinition[];
+  resolveCallContext?: (toolName: string) => BridgeCallContext | undefined;
+}
+
+export function isQoneBridgeToolName(rawName: string | undefined): boolean {
+  return Boolean(rawName && QONE_BRIDGE_PREFIX_RE.test(rawName.trim()));
+}
+
+export function stripQoneBridgeToolPrefix(rawName: string): string {
+  const match = QONE_BRIDGE_PREFIX_RE.exec(rawName.trim());
+  return match?.[1] ? match[1] : rawName;
+}
+
+export function computeBridgeToolsSignature(tools: readonly ToolDefinition[] | undefined): string {
+  if (!tools?.length) return "";
+  return tools.map((tool) => `${tool.name}\0${tool.description ?? ""}`).join("\n");
+}
+
+/** 映射暴露给模型的安全工具名到 QoneAgent 逻辑工具名（如 `mcp:mcp-exa:web_fetch_exa`）。 */
+export function buildBridgeDisplayNameMap(tools: readonly ToolDefinition[] | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const tool of tools ?? []) {
+    const logical = (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName;
+    if (typeof logical === "string" && logical) map.set(tool.name, logical);
+  }
+  return map;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function sanitizeSchemaNode(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(sanitizeSchemaNode);
+  const obj = asRecord(node);
+  if (!obj) return node;
+
+  // TypeBox 的 Type.Union([Type.Literal("a"), Type.Literal("b")]) 转为通用 JSON Schema enum，提升 Gemini/MCP 兼容性。
+  if (Array.isArray(obj.anyOf) && obj.anyOf.length > 0) {
+    const literalValues: string[] = [];
+    let allStringLiterals = true;
+    for (const branch of obj.anyOf) {
+      const rec = asRecord(branch);
+      if (rec && typeof rec.const === "string") {
+        literalValues.push(rec.const);
+      } else {
+        allStringLiterals = false;
+        break;
+      }
+    }
+    if (allStringLiterals) {
+      const result: Record<string, unknown> = { type: "string", enum: literalValues };
+      if (typeof obj.description === "string") result.description = obj.description;
+      if (obj.default !== undefined) result.default = obj.default;
+      return result;
+    }
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === "$schema" || value === undefined) continue;
+    out[key] = sanitizeSchemaNode(value);
+  }
+  return out;
+}
+
+/** 将 TypeBox 参数 Schema 规范化为标准 MCP JSON Schema 对象。 */
+export function sanitizeMcpInputSchema(parameters: unknown): Record<string, unknown> {
+  const cleaned = asRecord(sanitizeSchemaNode(parameters));
+  if (!cleaned) return { type: "object", properties: {} };
+  return {
+    ...cleaned,
+    type: typeof cleaned.type === "string" ? cleaned.type : "object",
+    properties: asRecord(cleaned.properties) ?? {},
+  };
+}
+
+function safeTokenEqual(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function normalizeNativeResult(raw: unknown): BridgeNativeToolResult {
+  const rec = asRecord(raw);
+  const rawContent = Array.isArray(rec?.content) ? rec.content : undefined;
+  const content: Array<Record<string, unknown>> = [];
+  if (rawContent) {
+    for (const item of rawContent) {
+      const block = asRecord(item);
+      if (!block) continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        content.push({ type: "text", text: block.text });
+      } else if (block.type === "image" && typeof block.data === "string") {
+        content.push({
+          type: "image",
+          data: block.data,
+          mimeType: typeof block.mimeType === "string" ? block.mimeType : "image/png",
+        });
+      }
+    }
+  }
+  if (!content.length) {
+    const fallback = typeof raw === "string"
+      ? raw
+      : raw !== undefined && raw !== null
+        ? JSON.stringify(raw)
+        : "Done";
+    content.push({ type: "text", text: fallback });
+  }
+  return {
+    content,
+    ...(rec && "details" in rec && rec.details !== undefined ? { details: rec.details } : {}),
+    ...(rec?.isError === true ? { isError: true } : {}),
+  };
+}
+
+function readRequestBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(new Error("Request body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function writeJson(res: ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {
+  res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
+  res.end(JSON.stringify(body));
+}
+
+/**
+ * 进程内只监听 127.0.0.1 的标准 Streamable HTTP MCP 桥接服务：
+ * 将 QoneAgent 的内置专属工具（SSH 服务器、内置浏览器、子代理、媒体、密钥、记忆写入、目标等）
+ * 通过官方 `agy acp` 的 `session/new` `mcpServers` 参数合规暴露给 Antigravity 会话。
+ */
+export class QoneAcpMcpBridge {
+  private server: Server | undefined;
+  private port: number | undefined;
+  private starting: Promise<number> | undefined;
+  private readonly sessions = new Map<string, RegisteredBridgeSession>();
+
+  private async ensureListening(): Promise<number> {
+    if (this.port !== undefined && this.server?.listening) return this.port;
+    if (this.starting) return this.starting;
+    this.starting = new Promise<number>((resolve, reject) => {
+      const server = createServer((req, res) => {
+        void this.handleHttp(req, res).catch((error) => {
+          log.warn("mcp bridge request failed", { error: String(error) });
+          if (!res.headersSent) writeJson(res, 500, { jsonrpc: "2.0", error: { code: -32603, message: "Internal error" } });
+        });
+      });
+      server.on("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          server.close();
+          reject(new Error("Failed to bind Antigravity MCP bridge"));
+          return;
+        }
+        this.server = server;
+        this.port = address.port;
+        resolve(address.port);
+      });
+    }).finally(() => {
+      this.starting = undefined;
+    });
+    return this.starting;
+  }
+
+  async registerSession(
+    sessionId: string,
+    tools: readonly ToolDefinition[],
+    resolveCallContext?: (toolName: string) => BridgeCallContext | undefined,
+  ): Promise<AcpMcpServerSpec> {
+    const port = await this.ensureListening();
+    const existing = this.sessions.get(sessionId);
+    const token = existing?.token ?? randomBytes(24).toString("hex");
+    const toolMap = new Map<string, ToolDefinition>();
+    for (const tool of tools) toolMap.set(tool.name, tool);
+    this.sessions.set(sessionId, {
+      token,
+      tools: toolMap,
+      toolList: [...tools],
+      resolveCallContext,
+    });
+    return {
+      name: QONE_BRIDGE_MCP_SERVER_NAME,
+      type: "http",
+      url: `http://127.0.0.1:${port}/mcp/${encodeURIComponent(sessionId)}`,
+      headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+    };
+  }
+
+  updateSession(
+    sessionId: string,
+    tools: readonly ToolDefinition[],
+    resolveCallContext?: (toolName: string) => BridgeCallContext | undefined,
+  ): void {
+    const existing = this.sessions.get(sessionId);
+    if (!existing) return;
+    const toolMap = new Map<string, ToolDefinition>();
+    for (const tool of tools) toolMap.set(tool.name, tool);
+    existing.tools = toolMap;
+    existing.toolList = [...tools];
+    existing.resolveCallContext = resolveCallContext;
+  }
+
+  unregisterSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
+  async close(): Promise<void> {
+    this.sessions.clear();
+    const server = this.server;
+    this.server = undefined;
+    this.port = undefined;
+    if (!server) return;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const rawUrl = req.url ?? "";
+    const pathname = rawUrl.split("?")[0] ?? "";
+    const match = /^\/mcp\/([^/]+)$/.exec(pathname);
+    if (!match) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const sessionId = decodeURIComponent(match[1]!);
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!bearer || !safeTokenEqual(session.token, bearer)) {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+
+    if (req.method === "DELETE") {
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+
+    const bodyText = await readRequestBody(req);
+    let msg: Record<string, unknown>;
+    try {
+      msg = asRecord(JSON.parse(bodyText || "{}")) ?? {};
+    } catch {
+      writeJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+
+    const id = msg.id;
+    const method = typeof msg.method === "string" ? msg.method : "";
+    const params = asRecord(msg.params) ?? {};
+
+    // JSON-RPC 通知（如 notifications/initialized）无 id，按 MCP 规范返回 202。
+    if (id === undefined || id === null) {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+
+    if (method === "initialize") {
+      const protocolVersion = typeof params.protocolVersion === "string" && params.protocolVersion
+        ? params.protocolVersion
+        : "2025-03-26";
+      writeJson(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: QONE_BRIDGE_MCP_SERVER_NAME, version: "1.0.0" },
+        },
+      }, { "mcp-session-id": sessionId });
+      return;
+    }
+
+    if (method === "ping") {
+      writeJson(res, 200, { jsonrpc: "2.0", id, result: {} });
+      return;
+    }
+
+    if (method === "tools/list") {
+      writeJson(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          tools: session.toolList.map((tool) => ({
+            name: tool.name,
+            description: tool.description || tool.label || tool.name,
+            inputSchema: sanitizeMcpInputSchema(tool.parameters),
+          })),
+        },
+      });
+      return;
+    }
+
+    if (method === "resources/list") {
+      writeJson(res, 200, { jsonrpc: "2.0", id, result: { resources: [] } });
+      return;
+    }
+
+    if (method === "prompts/list") {
+      writeJson(res, 200, { jsonrpc: "2.0", id, result: { prompts: [] } });
+      return;
+    }
+
+    if (method === "tools/call") {
+      const toolName = typeof params.name === "string" ? params.name : "";
+      const tool = session.tools.get(toolName);
+      if (!tool) {
+        writeJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Unknown tool: ${toolName}` },
+        });
+        return;
+      }
+      const args = asRecord(params.arguments) ?? {};
+      const callCtx = session.resolveCallContext?.(toolName);
+      const toolCallId = callCtx?.toolCallId ?? crypto.randomUUID();
+      try {
+        const rawResult = await tool.execute(
+          toolCallId,
+          args as never,
+          callCtx?.signal,
+          callCtx?.onUpdate,
+          undefined as never,
+        );
+        const normalized = normalizeNativeResult(rawResult);
+        callCtx?.onCompleted?.(normalized);
+        writeJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: normalized.content,
+            ...(normalized.isError ? { isError: true } : {}),
+          },
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const failed: BridgeNativeToolResult = {
+          content: [{ type: "text", text: message }],
+          isError: true,
+        };
+        callCtx?.onCompleted?.(failed);
+        writeJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: failed.content,
+            isError: true,
+          },
+        });
+      }
+      return;
+    }
+
+    writeJson(res, 200, {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    });
+  }
+}

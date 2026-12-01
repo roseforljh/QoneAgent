@@ -71,7 +71,8 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
 
   const providers = useMemo(() => providerData.all.length ? providerData.all : providerProfilesFromModelConfigs(modelConfigs), [providerData.all, modelConfigs]);
   // Each conversation keeps its own model, so its provider follows that model, not the global default.
-  const sessionProviderId = modelConfigs.find((config) => config.id === selectedModelId)?.provider;
+  const sessionProviderId = modelConfigs.find((config) => config.id === selectedModelId)?.provider
+    ?? (selectedModelId?.includes("/") ? selectedModelId.slice(0, selectedModelId.indexOf("/")) : undefined);
   const provider = providers.find((item) => item.id === sessionProviderId) ?? providerData.current ?? providers[0];
   const models = useMemo(() => getPickerModels(provider, modelConfigs), [provider, modelConfigs]);
   const providerChoices = useMemo(() => providers
@@ -207,7 +208,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
           <div ref={simpleRef} className="q-model-picker-simple" aria-hidden={view !== "simple"} inert={view !== "simple"} data-active={view === "simple"}>
             <div className="q-model-picker-card-head">
               <button type="button" className="q-model-picker-provider-button" onClick={showProviders} aria-label={`${t("model.switchProvider")}：${provider?.name ?? ""}`} title={provider ? `${t("model.switchProvider")}：${provider.name}` : t("model.switchProvider")}>
-                <ModelLogo modelName={activeModel?.modelName ?? ""} label={activeModel?.label} size={17} />
+                {provider ? <ProviderLogo name={provider.name} baseUrl={provider.baseUrl ?? ""} logoUrl={provider.logoUrl} /> : <ModelLogo modelName={activeModel?.modelName ?? ""} label={activeModel?.label} size={17} />}
               </button>
               <button type="button" className="q-model-picker-model-button" onClick={showModels} aria-label={`${t("chat.selectModel")}：${displayLabel}`}>
                 <span className="q-model-picker-model-content">

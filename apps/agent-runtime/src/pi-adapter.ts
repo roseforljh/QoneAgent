@@ -15,7 +15,7 @@ import {
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
-import { detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
 import { installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
@@ -54,6 +54,7 @@ import type { CacheObservation } from "@qone/protocol";
 import type { BackgroundShellJobs } from "./background-shell.js";
 import type { SecretInputs } from "./secret-input.js";
 import type { AntigravityAcpRuntime, AntigravityRuntimeHooks } from "./antigravity/acp-runtime.js";
+import { createAntigravityCodemodeTool } from "./antigravity/codemode-bridge.js";
 
 const log = createLogger("pi-adapter");
 export const PI_REQUEST_OVERRIDES = { httpIdleTimeoutMs: 0 } as const;
@@ -371,7 +372,7 @@ export class PiAdapter {
       return [`${item.provider}/${item.model}`, level as ThinkingLevel];
     }));
     for (const config of configs.filter((item) => item.enabled)) {
-      if (config.config.apiType === "antigravity-acp") {
+      if (config.config.apiType === "antigravity-acp" || config.provider === ANTIGRAVITY_PROVIDER_ID) {
         this.antigravityModelConfigs.set(config.id, config);
         this.antigravityModelConfigs.set(`${config.provider}/${config.model}`, config);
         continue;
@@ -519,8 +520,52 @@ export class PiAdapter {
     return this.imageModelConfigs.has(modelName) || this.videoModelConfigs.has(modelName) || this.speechModelConfigs.has(modelName);
   }
 
+  /** 解析 Antigravity 模型配置；若后台刚探测到新模型尚未完成落库同步，仍按 antigravity-acp 兜底路由而非错误回落到 Pi。 */
+  private resolveAntigravityModel(modelName: string | undefined): ModelConfigInfo | undefined {
+    if (!modelName) return undefined;
+    const direct = this.antigravityModelConfigs.get(modelName);
+    if (direct) return direct;
+    const prefix = `${ANTIGRAVITY_PROVIDER_ID}/`;
+    if (modelName.startsWith(prefix) && this.antigravityRuntime) {
+      const modelId = modelName.slice(prefix.length).trim();
+      if (modelId) {
+        return {
+          id: modelName,
+          provider: ANTIGRAVITY_PROVIDER_ID,
+          model: modelId,
+          enabled: true,
+          updatedAt: Date.now(),
+          config: {
+            providerApiType: "antigravity-acp",
+            apiType: "antigravity-acp",
+            baseUrl: "",
+            maxContext: 1_000_000,
+          },
+        };
+      }
+    }
+    return undefined;
+  }
+
   async compactSession(sessionId: string, cwd: string, modelName: string): Promise<unknown[]> {
     if (this.isRunning(sessionId)) throw new Error("session already has an active run or compaction");
+    const agyConfig = this.resolveAntigravityModel(modelName);
+    if (agyConfig) {
+      if (!this.antigravityRuntime) throw new Error("Antigravity ACP runtime is not initialized");
+      this.compactingSessions.add(sessionId);
+      try {
+        const contextWindow = typeof agyConfig.config.maxContext === "number" && agyConfig.config.maxContext > 0
+          ? agyConfig.config.maxContext
+          : 1_000_000;
+        const history = this.restoreMessages?.(sessionId);
+        const compacted = await this.antigravityRuntime.compactSession(sessionId, agyConfig.id, history, contextWindow);
+        const summaryTokens = Math.max(1, Math.ceil((compacted[0]?.summary.length ?? 0) / 4));
+        this.push("context.usage", { model: agyConfig.id, tokens: summaryTokens, contextWindow }, sessionId);
+        return compacted;
+      } finally {
+        this.compactingSessions.delete(sessionId);
+      }
+    }
     this.compactingSessions.add(sessionId);
     try {
       const session = await this.getSession(sessionId, cwd, modelName);
@@ -543,7 +588,7 @@ export class PiAdapter {
   }
 
   async getContextUsage(sessionId: string, cwd: string, modelName: string): Promise<{ tokens: number; contextWindow: number }> {
-    const agyConfig = this.antigravityModelConfigs.get(modelName);
+    const agyConfig = this.resolveAntigravityModel(modelName);
     if (agyConfig) {
       const fallbackWindow = typeof agyConfig.config.maxContext === "number" && agyConfig.config.maxContext > 0
         ? agyConfig.config.maxContext
@@ -637,13 +682,23 @@ export class PiAdapter {
   async completeText(modelId: string | undefined, preferredModel: string | undefined, systemPrompt: string, prompt: string, maxTokens: number, signal: AbortSignal): Promise<{ text: string; tokens: number }> {
     await this.modelConfigurationQueue;
     signal.throwIfAborted();
+    const explicitAgy = this.resolveAntigravityModel(modelId);
+    const preferredAgy = !modelId ? this.resolveAntigravityModel(preferredModel) : undefined;
     const runtime = await this.ensureModelRuntime();
     const models = this.configuredModelConfigs.filter(config => supportsMemorySummary(config) && !this.isDirectGenerationModel(config.id) && runtime.hasConfiguredAuth(config.provider));
     // An explicit selection authorizes only that provider/model for conversation history.
     const configured = modelId ? models.find(config => config.id === modelId)
       : models.find(config => config.id === preferredModel || `${config.provider}/${config.model}` === preferredModel) ?? models[0];
     const model = configured && runtime.getModel(configured.provider, configured.model);
-    if (!model) throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for memory");
+    if (!model) {
+      const agyConfig = explicitAgy ?? preferredAgy ?? (!modelId ? [...this.antigravityModelConfigs.values()][0] : undefined);
+      if (agyConfig && this.antigravityRuntime) {
+        const text = await this.antigravityRuntime.completeText(agyConfig.id, systemPrompt, prompt, signal);
+        if (!text) throw new Error("Antigravity memory completion returned empty text");
+        return { text, tokens: Math.max(1, Math.ceil((systemPrompt.length + prompt.length + text.length) / 4)) };
+      }
+      throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for memory");
+    }
     // The same per-request rule as a chat turn: the request's own chunks mark the
     // cache flag and the final response carries the numbers, reported once.
     let cache: CacheObservation = "unknown";
@@ -985,7 +1040,11 @@ export class PiAdapter {
     if (onAutomaticCompaction && eventSessionId === sessionId && !subagentRunId && !isolated && !freshContext) session.subscribe((event) => {
       if (event.type !== "compaction_end" || !event.result || event.aborted || event.reason === "manual" || !isCurrent()) return;
       const runId = this.activeRunIds.get(sessionId);
-      if (runId && this.runs.get(runId) === session) onAutomaticCompaction(sessionId, runId, captureCompactedContext(session));
+      if (runId && this.runs.get(runId) === session) {
+        onAutomaticCompaction(sessionId, runId, captureCompactedContext(session));
+        // 若该会话此前保留有 Antigravity ACP 进程，压缩后释放它，避免切回 Antigravity 时持有压缩前旧上下文。
+        if (this.antigravityRuntime?.hasSession(sessionId)) void this.antigravityRuntime.disposeSession(sessionId);
+      }
     });
     if (eventSessionId === sessionId && !freshContext) subscribeContextUsage(session, (usage) => {
       if (!isCurrent()) return;
@@ -1005,6 +1064,127 @@ export class PiAdapter {
     this.serverScopes.set(session, scopeKey);
     if (loadout.catalog && restoredMessages.some(message => extractTextContent(message.rawMessage).includes(loadout.catalog))) this.sentToolCatalogs.set(session, loadout.catalog);
     return session;
+  }
+
+  /** 组装通过本地 MCP Bridge 暴露给 Antigravity ACP 的 QoneAgent 专属工具集（含服务器、浏览器、子代理、媒体、密钥、记忆与目标）。 */
+  private buildAntigravityTools(
+    sessionId: string,
+    workspacePath: string,
+    modelName: string,
+    runId: string,
+    opts: {
+      eventSessionId?: string;
+      mcpServerId?: string;
+      subagentDepth?: number;
+      subagentRunId?: string;
+      goalId?: string;
+      goalEpoch?: number;
+      serverIds?: string[];
+    },
+    history?: readonly PersistedPiMessage[],
+  ): ToolDefinition[] {
+    const eventSessionId = opts.eventSessionId ?? sessionId;
+    const subagentDepth = opts.subagentDepth ?? 0;
+    const scope = [...new Set(opts.serverIds ?? [])].sort();
+    const sideConversation = this.isSideConversation(sessionId);
+    const isolated = this.isolatedSession(sessionId);
+    const isActive = () => this.activeRunIds.get(sessionId) === runId && !this.stoppedRuns.has(runId);
+
+    // 全部用户已连接的外部 MCP 工具与 QoneAgent 内置工具统一经 QoneAcpMcpBridge 暴露，
+    // 复用 McpManager 已解密的真实凭据、禁用状态、权限策略与 Elicitation，不再向 agy 传未解密占位符。
+    const customTools = opts.mcpServerId
+      ? this.customTools.filter((tool) => (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName?.startsWith(`mcp:${opts.mcpServerId}:`))
+      : this.customTools;
+    const policy = this.subagentPolicy?.();
+    const canDelegate = this.delegateSubagent && (!opts.subagentRunId || (policy?.allowNested ?? true)) && subagentDepth < (policy?.maxDepth ?? 3);
+    const subagentTools = sideConversation || isolated ? [] : createSubagentTools({
+      controller: this.subagentController,
+      delegate: this.delegateSubagent,
+      canDelegate: Boolean(canDelegate),
+      eventSessionId,
+      subagentRunId: opts.subagentRunId,
+      subagentDepth,
+      modelName,
+      maxConcurrent: policy?.maxConcurrent,
+      parentRunId: () => this.activeRunIds.get(sessionId),
+      permissionMode: () => this.runModes.get(sessionId) ?? "ask",
+      serverIds: scope,
+      mediaMimeType: (activeRunId, mediaPath) => this.downloadedVideoPaths.get(activeRunId)?.get(mediaPath),
+    });
+    const [agyProvider, agyModelId] = splitModelName(modelName);
+    const baseMediaHost = mediaToolHostFor({
+      activeRunIds: this.activeRunIds,
+      sessions: this.sessions as never,
+      configuredModelConfigs: this.configuredModelConfigs,
+      downloadedVideoPaths: this.downloadedVideoPaths,
+      mediaAttachmentRefs: this.mediaAttachmentRefs,
+      videoTempDirs: this.videoTempDirs,
+      douyinBridge: this.douyinBridge,
+      appMediaService: this.appMediaService,
+      openCli: this.openCli,
+      registerMediaDirectory: (activeRunId, directory) => this.registerMediaDirectory(activeRunId, directory),
+    }, sessionId);
+    const mediaTools = createMediaTools({
+      ...baseMediaHost,
+      modelOf: () => ({ provider: agyProvider, id: agyModelId, api: "antigravity-acp" }),
+    }, workspacePath, modelName);
+    const memoryTools = sideConversation || subagentDepth > 0 || opts.mcpServerId || isolated ? [] : this.hooks.memoryTools?.(sessionId) ?? [];
+    const deliveryTools = subagentDepth > 0 || opts.mcpServerId || isolated ? [] : [
+      ...this.hooks.deliveryTools?.(eventSessionId, workspacePath, () => this.activeRunIds.get(sessionId)) ?? [],
+      ...this.hooks.secrets ? [this.hooks.secrets.tool(eventSessionId, workspacePath, scope)] : [],
+    ];
+    const goalTools = createInternalTools(this.goalBridge, eventSessionId, opts.goalId, opts.goalEpoch, runId)
+      .filter((tool) => tool.name !== "qone_set_activity_title");
+    const internalTools = [...goalTools, ...memoryTools, ...deliveryTools, ...(isolated?.tools ?? [])];
+    const internalToolNames = new Set(internalTools.map((tool) => tool.name));
+    const serverTools = opts.mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? [];
+
+    const withBrowserSession = (tool: ToolDefinition): ToolDefinition => {
+      return tool.name.startsWith("qone_browser_") || tool.name.startsWith("qone_opencli_") || tool.name.startsWith("qone_twitter_")
+        ? { ...tool, execute: (...args) => withToolSession(eventSessionId, () => withBrowserSessionId(eventSessionId, () => tool.execute(...args))) }
+        : { ...tool, execute: (...args) => withToolSession(eventSessionId, () => tool.execute(...args)) };
+    };
+    const gated = (tool: ToolDefinition): ToolDefinition => !isolated || internalToolNames.has(tool.name) ? tool : {
+      ...tool,
+      execute: (id, params, ...rest) => {
+        const reason = isolated.gate((tool as ToolDefinition & { qoneToolName?: string }).qoneToolName ?? tool.name, params);
+        return reason
+          ? Promise.resolve({ content: [{ type: "text" as const, text: reason }], details: { denied: true, reason: "isolated-policy" }, isError: true } as never)
+          : tool.execute(id, params, ...rest);
+      },
+    };
+
+    const wrappedTools = [...customTools, ...subagentTools, ...mediaTools, ...serverTools, ...internalTools].map((t) =>
+      gated(withPermission(withBrowserSession(this.hooks.secrets?.wrap(t) ?? t), {
+        queue: this.approvals,
+        workspacePath,
+        rules: this.permissionRules,
+        mode: () => this.runModes.get(sessionId) ?? "ask",
+        internal: internalToolNames.has(t.name),
+        isActive,
+        emitApproval: (approvalId, toolName, args, toolCallId) => {
+          if (!isActive()) { this.approvals.reject(approvalId); return; }
+          const pending = this.pendingApprovalIds.get(sessionId) ?? new Set<string>();
+          pending.add(approvalId);
+          this.pendingApprovalIds.set(sessionId, pending);
+          this.push("approval.requested", { approvalId, toolName, args, toolCallId }, eventSessionId, this.activeRunIds.get(sessionId));
+        },
+        emitResolved: (approvalId, toolCallId, approved) => {
+          this.removePendingApproval(approvalId);
+          if (!isActive()) return;
+          this.push("approval.resolved", { approvalId, toolCallId, approved }, eventSessionId, this.activeRunIds.get(sessionId));
+        },
+      })),
+    );
+    const initialCodemodeEntries = (history ?? [])
+      .filter((msg) => msg.role === "custom" && msg.rawMessage)
+      .map((msg) => msg.rawMessage);
+    const codemodeTool = createAntigravityCodemodeTool({
+      callableTools: wrappedTools,
+      initialEntries: initialCodemodeEntries,
+      onCustomEntry: (entry) => this.hooks.onCustomEntry?.(sessionId, entry),
+    });
+    return codemodeTool ? [...wrappedTools, codemodeTool] : wrappedTools;
   }
 
   approve(approvalId: string): boolean {
@@ -1071,26 +1251,65 @@ export class PiAdapter {
     const configuredImageModel = opts.model ? this.imageModelConfigs.get(opts.model) : undefined;
     const configuredSpeechModel = opts.model ? this.speechModelConfigs.get(opts.model) : undefined;
     const configuredVideoModel = opts.model ? this.videoModelConfigs.get(opts.model) : undefined;
-    const configuredAntigravityModel = opts.model ? this.antigravityModelConfigs.get(opts.model) : undefined;
+    const configuredAntigravityModel = this.resolveAntigravityModel(opts.model);
     const isolated = Boolean(this.isolatedSession(sessionId));
     let session: AgentSession | undefined;
     try {
       if (configuredAntigravityModel) {
         if (!this.antigravityRuntime) throw new Error("Antigravity ACP runtime is not initialized");
         if (this.stoppedRuns.has(runId)) throw new Error("run aborted");
+        // 若此前该会话留存有空闲 Pi 会话，标记失效并释放，保证后续切回 Pi 模型时重新从 SQLite 载入 Antigravity 轮次。
+        const stalePiSession = this.sessions.get(sessionId);
+        if (stalePiSession?.isIdle) {
+          this.sessions.delete(sessionId);
+          this.sessionSettingsManagers.delete(sessionId);
+          this.staleSessions.add(sessionId);
+          try { stalePiSession.dispose(); } catch { /* 忽略已释放会话错误 */ }
+        }
         const isFresh = Boolean(opts.freshContext || opts.subagentRunId);
-        const history = !isFresh && !isolated ? this.restoreMessages?.(sessionId, runId) : undefined;
+        let history = !isFresh && !isolated ? this.restoreMessages?.(sessionId, runId) : undefined;
+        const contextWindow = typeof configuredAntigravityModel.config.maxContext === "number" && configuredAntigravityModel.config.maxContext > 0
+          ? configuredAntigravityModel.config.maxContext
+          : 1_000_000;
+        const autoCompactAllowed = !isFresh && !isolated && !opts.subagentRunId && !opts.mcpServerId
+          && !this.isSideConversation(sessionId)
+          && (opts.eventSessionId ?? sessionId) === sessionId
+          && this.compactionPreferences.autoCompactionEnabled
+          && Boolean(this.hooks.onAutomaticCompaction);
+        if (autoCompactAllowed && history && history.length >= 2) {
+          const usage = this.antigravityRuntime.getContextUsage(sessionId, contextWindow, history);
+          const triggerTokens = Math.ceil(usage.contextWindow * (this.compactionPreferences.compactionThreshold / 100));
+          if (usage.tokens >= triggerTokens) {
+            this.push("compaction_start", { reason: "threshold" }, sessionId, runId);
+            try {
+              const compacted = await this.antigravityRuntime.compactSession(
+                sessionId,
+                configuredAntigravityModel.id,
+                history,
+                contextWindow,
+                mediaController.signal,
+              );
+              this.hooks.onAutomaticCompaction!(sessionId, runId, compacted);
+              history = this.restoreMessages?.(sessionId, runId);
+              this.push("compaction_end", { reason: "threshold", result: compacted[0] }, sessionId, runId);
+            } catch (error) {
+              this.push("compaction_end", { reason: "threshold", aborted: mediaController.signal.aborted }, sessionId, runId);
+              if (mediaController.signal.aborted) throw error;
+              log.warn("antigravity automatic compaction failed, continuing without compaction", { sessionId, error: String(error) });
+            }
+          }
+        }
         const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated && !opts.freshContext;
         const memoryContext = memoryAllowed ? this.hooks.memoryContext?.(sessionId, opts.memoryUserMessage ?? "", opts.model) ?? "" : "";
         const serverSummary = opts.serverIds?.length ? this.hooks.serverSummary?.(opts.serverIds) ?? "" : "";
         const extraContext = [serverSummary, memoryContext].filter(Boolean).join("\n\n") || undefined;
+        const workspacePath = opts.cwd || process.cwd();
+        const bridgedTools = this.buildAntigravityTools(sessionId, workspacePath, configuredAntigravityModel.id, runId, opts, history);
         await this.antigravityRuntime.run(sessionId, message, {
           model: configuredAntigravityModel.id,
           modelConfigId: configuredAntigravityModel.id,
-          contextWindow: typeof configuredAntigravityModel.config.maxContext === "number" && configuredAntigravityModel.config.maxContext > 0
-            ? configuredAntigravityModel.config.maxContext
-            : 1_000_000,
-          cwd: opts.cwd || process.cwd(),
+          contextWindow,
+          cwd: workspacePath,
           runId,
           eventSessionId: opts.eventSessionId ?? sessionId,
           permissionMode: this.runModes.get(sessionId) ?? opts.permissionMode ?? "ask",
@@ -1098,6 +1317,7 @@ export class PiAdapter {
           attachments: opts.attachments,
           history,
           extraContext,
+          tools: bridgedTools,
           freshContext: isFresh,
           isolated,
           signal: mediaController.signal,
@@ -1276,6 +1496,13 @@ export class PiAdapter {
 
   /** Queue a child update at the next turn without aborting generation or tools. */
   queueSubagentUpdateNow(sessionId: string, message: string, expectedRunId = this.activeRunIds.get(sessionId)): boolean {
+    if (this.antigravityRuntime?.hasSession(sessionId) && expectedRunId
+      && this.activeRunIds.get(sessionId) === expectedRunId
+      && this.antigravityRuntime.hasActiveRun(expectedRunId)
+      && !this.stoppedRuns.has(expectedRunId)) {
+      void this.antigravityRuntime.steer(sessionId, message);
+      return true;
+    }
     const session = this.activeRunIds.has(sessionId) ? this.sessions.get(sessionId) : undefined;
     if (!session || !expectedRunId || this.activeRunIds.get(sessionId) !== expectedRunId
       || this.runs.get(expectedRunId) !== session || this.stoppedRuns.has(expectedRunId) || !session.isStreaming) return false;

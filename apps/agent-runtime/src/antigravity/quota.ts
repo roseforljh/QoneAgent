@@ -5,6 +5,7 @@ import type {
   AntigravityQuotaBucket,
   AntigravityQuotaInfo,
 } from "@qone/protocol";
+import { resolveAntigravityChildEnv } from "./proxy-env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -301,7 +302,9 @@ async function runAgyPrintCommand(binaryPath: string, slashPrompt: string): Prom
   const file = isWindowsBatch ? (process.env.ComSpec || "cmd.exe") : binaryPath;
   const args = isWindowsBatch ? ["/d", "/s", "/c", binaryPath, ...cliArgs] : cliArgs;
   try {
+    const { env } = await resolveAntigravityChildEnv();
     const { stdout, stderr } = await execFileAsync(file, args, {
+      env,
       timeout: 15_000,
       windowsHide: true,
       maxBuffer: 1024 * 1024,

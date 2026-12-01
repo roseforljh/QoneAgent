@@ -20,10 +20,22 @@ export function ExecutionSection() {
   const { t, locale } = useLocale();
   const send = useStore((state) => state.send);
   const connected = useStore((state) => state.connected);
+  const sessionModelId = useStore((state) => state.selectedModelId);
+  const modelConfigs = useStore((state) => state.modelConfigs);
   const { state: snapshot, periods, pending, error } = useExecutionStatsStore();
   const [range, setRange] = useState<ExecutionStatsRange>("today");
   const [selectedModel, setSelectedModel] = useState<string>();
   const [reload, setReload] = useState(0);
+  const activeSessionModel = useMemo(() => {
+    if (!sessionModelId) return undefined;
+    const configured = modelConfigs.find((item) => item.id === sessionModelId);
+    if (configured) return { provider: configured.provider, model: configured.model };
+    const slash = sessionModelId.indexOf("/");
+    if (slash > 0 && slash < sessionModelId.length - 1) {
+      return { provider: sessionModelId.slice(0, slash), model: sessionModelId.slice(slash + 1) };
+    }
+    return undefined;
+  }, [sessionModelId, modelConfigs]);
   // Usage and errors come from the same range; switch state comes from the latest snapshot.
   const cached = periods[range];
   const models = useMemo(() => {
@@ -32,10 +44,16 @@ export function ExecutionSection() {
     for (const view of Object.values(periods)) {
       for (const model of [...view.period.rows, ...view.incidents]) keys.set(modelKey(model), model);
     }
+    if (activeSessionModel) {
+      const key = modelKey(activeSessionModel);
+      if (!keys.has(key)) keys.set(key, activeSessionModel);
+    }
     return keys;
-  }, [snapshot?.models, periods]);
+  }, [snapshot?.models, periods, activeSessionModel]);
+  const preferredModel = activeSessionModel ? modelKey(activeSessionModel) : undefined;
   const model = selectedModel === ALL_MODELS || (selectedModel !== undefined && models.has(selectedModel))
-    ? selectedModel : models.keys().next().value ?? ALL_MODELS;
+    ? selectedModel
+    : (preferredModel && models.has(preferredModel) ? preferredModel : models.keys().next().value ?? ALL_MODELS);
   const all = model === ALL_MODELS;
   const run = (command: Parameters<typeof sendStatsCommand>[0]) => sendStatsCommand(command, send);
   const write = async (command: Parameters<typeof sendStatsCommand>[0]) => {

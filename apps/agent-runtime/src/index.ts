@@ -21,7 +21,6 @@ import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, 
 import { McpManager } from "@qone/mcp";
 import { DEFAULT_PI_COMPACTION_PREFERENCES, normalizePiCompactionPreferences, PiAdapter, type PiCompactionPreferences } from "./pi-adapter.js";
 import { AntigravityService } from "./antigravity/service.js";
-import type { AcpMcpServerSpec } from "./antigravity/acp-client.js";
 import { ApprovalQueue } from "./permissions.js";
 import path from "node:path";
 import { mkdirSync } from "node:fs";
@@ -534,25 +533,6 @@ const antigravity = new AntigravityService({
   onProgress: (progress) => send({ type: "antigravity.progress", progress }),
   onStatusChanged: (status) => send({ type: "antigravity.status", status }),
   onQuotaChanged: (quota) => send({ type: "antigravity.quota", quota }),
-  getMcpServers: () => mcpServerRepo.list().flatMap((server): AcpMcpServerSpec[] => {
-    if (server.command) {
-      return [{
-        name: server.name || server.id,
-        command: server.command,
-        args: server.args ?? [],
-        env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
-      }];
-    }
-    if (server.url) {
-      return [{
-        name: server.name || server.id,
-        type: server.transport === "sse" ? "sse" : "http",
-        url: server.url,
-        headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
-      }];
-    }
-    return [];
-  }),
 });
 adapter.setAntigravityRuntime(antigravity.runtime);
 const teamRunner = new PiTeamTurnRunner(adapter);

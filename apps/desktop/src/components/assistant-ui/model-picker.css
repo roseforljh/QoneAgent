@@ -20,6 +20,8 @@
 .q-model-picker-provider-button { display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; cursor: pointer; transition: background .14s ease, transform .14s ease; }
 .q-model-picker-provider-button:hover { background: var(--q-hover); }
 .q-model-picker-provider-button:active { transform: scale(.92); }
+.q-model-picker-provider-button .settings-provider-logo { width: 17px; height: 17px; flex: 0 0 17px; border-radius: 4px; }
+.q-model-picker-provider-button .settings-provider-logo-fallback { font-size: 10px; }
 .q-model-picker-option .settings-provider-logo { width: 18px; height: 18px; flex: 0 0 18px; border-radius: 5px; }
 .q-model-picker-option .settings-provider-logo-fallback { font-size: 11px; }
 .q-model-picker-model-button { display: flex; width: max-content; max-width: 100%; min-width: 0; min-height: 32px; justify-self: center; align-items: center; padding: 4px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); font-family: var(--q-font-sans); font-size: 14px; font-weight: 500; line-height: 20px; cursor: pointer; }

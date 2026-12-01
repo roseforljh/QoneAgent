@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AntigravityAuthMethodInfo, AntigravityModelOption, RunThinkingLevel } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
+import { resolveAntigravityChildEnv } from "./proxy-env.js";
 
 const log = createLogger("antigravity-acp");
 
@@ -199,6 +200,7 @@ export interface AcpClientOptions {
   cwd?: string;
   sandbox?: boolean;
   extraArgs?: string[];
+  env?: NodeJS.ProcessEnv;
   onSessionUpdate?: (sessionId: string, update: Record<string, unknown>) => void;
   onPermissionRequest?: (request: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
   onExit?: (code: number | null, signal: NodeJS.Signals | null, stderr: string) => void;
@@ -242,8 +244,10 @@ export class AntigravityAcpClient {
     const isWindowsBatch = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(this.options.binaryPath);
     const command = isWindowsBatch ? (process.env.ComSpec || "cmd.exe") : this.options.binaryPath;
     const spawnArgs = isWindowsBatch ? ["/d", "/s", "/c", this.options.binaryPath, ...args] : args;
+    const env = this.options.env ?? (await resolveAntigravityChildEnv()).env;
     const child = spawn(command, spawnArgs, {
       cwd: this.options.cwd || process.cwd(),
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

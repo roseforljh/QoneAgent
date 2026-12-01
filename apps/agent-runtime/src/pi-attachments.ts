@@ -106,6 +106,123 @@ export function promptWithAttachments(message: string, attachments: readonly (Me
   return [message.trim(), ...files].filter(Boolean).join("\n\n") || runtimeText("pi-attachments.please_analyze_the_attachment");
 }
 
+function normalizeAssistantUsage(rawUsage: unknown): {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+} {
+  const usage = rawUsage && typeof rawUsage === "object" && !Array.isArray(rawUsage)
+    ? rawUsage as Record<string, unknown>
+    : {};
+  const rawCost = usage.cost && typeof usage.cost === "object" && !Array.isArray(usage.cost)
+    ? usage.cost as Record<string, unknown>
+    : {};
+  const input = Number(usage.input ?? usage.inputTokens ?? 0) || 0;
+  const output = Number(usage.output ?? usage.outputTokens ?? 0) || 0;
+  const cacheRead = Number(usage.cacheRead ?? usage.cacheReadTokens ?? 0) || 0;
+  const cacheWrite = Number(usage.cacheWrite ?? usage.cacheWriteTokens ?? 0) || 0;
+  const totalTokens = Number(usage.totalTokens ?? usage.total ?? 0) || (input + output + cacheRead + cacheWrite);
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens,
+    cost: {
+      input: Number(rawCost.input ?? 0) || 0,
+      output: Number(rawCost.output ?? 0) || 0,
+      cacheRead: Number(rawCost.cacheRead ?? 0) || 0,
+      cacheWrite: Number(rawCost.cacheWrite ?? 0) || 0,
+      total: Number(rawCost.total ?? 0) || 0,
+    },
+  };
+}
+
+function normalizeAssistantContent(rawContent: unknown): unknown[] {
+  if (typeof rawContent === "string") return rawContent ? [{ type: "text", text: rawContent }] : [];
+  if (!Array.isArray(rawContent)) return [];
+  return rawContent.map((block) => {
+    if (!block || typeof block !== "object" || Array.isArray(block)) return block;
+    const rec = block as Record<string, unknown>;
+    if (rec.type === "toolCall") {
+      const args = rec.arguments && typeof rec.arguments === "object" && !Array.isArray(rec.arguments)
+        ? rec.arguments
+        : {};
+      return { ...rec, arguments: args };
+    }
+    return rec;
+  });
+}
+
+/**
+ * 兜底修复历史落库的非完整 Pi 消息（例如旧版本 Antigravity 落库时缺失 `usage.totalTokens`、
+ * provider 元数据或成对 `toolResult`），确保跨模型切换与自动压缩不再崩溃。
+ */
+function normalizeRestoredPiMessages(
+  rawMessages: readonly unknown[],
+  fallbackCreatedAt: number,
+  allToolResultIds: Set<string>,
+  model?: { api: string; provider: string; id: string },
+): unknown[] {
+  const normalized: unknown[] = [];
+  for (const item of rawMessages) {
+    const rec = item && typeof item === "object" ? item as Record<string, unknown> : undefined;
+    if (!rec) continue;
+    if (rec.role === "assistant") {
+      const content = normalizeAssistantContent(rec.content);
+      const stopReason = typeof rec.stopReason === "string" && rec.stopReason ? rec.stopReason : "stop";
+      const fixed = {
+        ...rec,
+        content,
+        api: typeof rec.api === "string" && rec.api ? rec.api : (model?.api ?? "unknown"),
+        provider: typeof rec.provider === "string" && rec.provider ? rec.provider : (model?.provider ?? "unknown"),
+        model: typeof rec.model === "string" && rec.model ? rec.model : (model?.id ?? "unknown"),
+        usage: normalizeAssistantUsage(rec.usage),
+        stopReason,
+        timestamp: typeof rec.timestamp === "number" && Number.isFinite(rec.timestamp) ? rec.timestamp : fallbackCreatedAt,
+      };
+      normalized.push(fixed);
+      // 仅对正常完成的孤立 toolCall 补齐配对 toolResult；aborted/error 轮次会被 transformMessages 跳过，避免生成孤立 toolResult。
+      if (stopReason !== "error" && stopReason !== "aborted") {
+        for (const block of content) {
+          const call = block && typeof block === "object" ? block as Record<string, unknown> : undefined;
+          if (call?.type === "toolCall" && typeof call.id === "string" && call.id && !allToolResultIds.has(call.id)) {
+            allToolResultIds.add(call.id);
+            normalized.push({
+              role: "toolResult",
+              toolCallId: call.id,
+              toolName: typeof call.name === "string" && call.name ? call.name : "tool",
+              content: [{ type: "text", text: "Completed" }],
+              isError: false,
+              timestamp: fallbackCreatedAt,
+            });
+          }
+        }
+      }
+      continue;
+    }
+    if (rec.role === "toolResult") {
+      const content = Array.isArray(rec.content)
+        ? rec.content
+        : typeof rec.content === "string"
+          ? [{ type: "text", text: rec.content }]
+          : [{ type: "text", text: "" }];
+      normalized.push({
+        ...rec,
+        content,
+        isError: typeof rec.isError === "boolean" ? rec.isError : false,
+        timestamp: typeof rec.timestamp === "number" && Number.isFinite(rec.timestamp) ? rec.timestamp : fallbackCreatedAt,
+      });
+      continue;
+    }
+    normalized.push(rec);
+  }
+  return normalized;
+}
+
 /**
  * Rebuild the Pi transcript from the product database. Pi's own session files
  * are deliberately not the product source of truth, so a runtime restart must
@@ -120,6 +237,17 @@ export function createPiSessionEntries(
   // reuse it or provider cache routing restarts on every rebuild.
   sessionId: string = crypto.randomUUID(),
 ): FileEntry[] {
+  // 跨所有持久化行预扫描已存在的 toolResult，避免子代理逐行落库时重复合成 toolResult。
+  const allToolResultIds = new Set<string>();
+  for (const message of messages) {
+    const items = Array.isArray(message.rawMessage) ? message.rawMessage : message.rawMessage ? [message.rawMessage] : [];
+    for (const item of items) {
+      const rec = item && typeof item === "object" ? item as Record<string, unknown> : undefined;
+      if (rec?.role === "toolResult" && typeof rec.toolCallId === "string" && rec.toolCallId) {
+        allToolResultIds.add(rec.toolCallId);
+      }
+    }
+  }
   const header: FileEntry = {
     type: "session",
     version: 3,
@@ -155,7 +283,7 @@ export function createPiSessionEntries(
     }
     const rawMessages = Array.isArray(message.rawMessage) ? message.rawMessage : message.rawMessage === undefined ? [] : [message.rawMessage];
     if (rawMessages.length && rawMessages.every(isPiTranscriptMessage)) {
-      for (const rawMessage of rawMessages) {
+      for (const rawMessage of normalizeRestoredPiMessages(rawMessages, message.createdAt, allToolResultIds, model)) {
         const id = crypto.randomUUID();
         entries.push({ type: "message", id, parentId, timestamp: new Date(message.createdAt).toISOString(), message: rawMessage } as FileEntry);
         parentId = id;
@@ -163,9 +291,11 @@ export function createPiSessionEntries(
       continue;
     }
     if (isPiTranscriptMessage(message.rawMessage)) {
-      const id = crypto.randomUUID();
-      entries.push({ type: "message", id, parentId, timestamp: new Date(message.createdAt).toISOString(), message: message.rawMessage } as FileEntry);
-      parentId = id;
+      for (const rawMessage of normalizeRestoredPiMessages([message.rawMessage], message.createdAt, allToolResultIds, model)) {
+        const id = crypto.randomUUID();
+        entries.push({ type: "message", id, parentId, timestamp: new Date(message.createdAt).toISOString(), message: rawMessage } as FileEntry);
+        parentId = id;
+      }
       continue;
     }
     if (message.role !== "user" && message.role !== "assistant") continue;

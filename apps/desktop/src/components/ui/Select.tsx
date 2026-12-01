@@ -1,5 +1,5 @@
 import { useLocale } from "../../localization";
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import { Popover } from "radix-ui";
 import { cn } from "../../lib/utils";
@@ -43,8 +43,25 @@ export function QoneSelect({
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const boundaries = useFloatingBoundaries(triggerRef, open);
   const selected = options.find((option) => option.value === value);
+
+  // 打开下拉菜单时将当前选中项定位到滚动列表的中间位置，避免长列表从顶部找起。
+  useEffect(() => {
+    if (!open || disabled) return;
+    const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (!list || list.scrollHeight <= list.clientHeight) return;
+      const selectedEl = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+      if (!selectedEl) return;
+      const listRect = list.getBoundingClientRect();
+      const optionRect = selectedEl.getBoundingClientRect();
+      const nextTop = list.scrollTop + (optionRect.top - listRect.top) - (listRect.height - optionRect.height) / 2;
+      list.scrollTop = Math.max(0, Math.min(nextTop, list.scrollHeight - list.clientHeight));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, disabled]);
 
   const choose = (option: SelectOption) => {
     if (option.disabled) return;
@@ -108,7 +125,7 @@ export function QoneSelect({
             triggerRef.current?.focus();
           }}
         >
-          <div className="qone-select-list" role="presentation">
+          <div ref={listRef} className="qone-select-list" role="presentation">
             {options.map((option) => (
               <button
                 type="button"
