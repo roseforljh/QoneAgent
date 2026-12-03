@@ -10,9 +10,14 @@
 
 ## 图像生成
 
-图像输出模型按「图片 API 格式」路由。Pi 1.7.0 新接入 **OpenRouter Image**（`https://openrouter.ai/api/v1`）和 **Radius / Pi Image**（`https://radius.pi.dev/v1`）；仍通过 Qone 的模型参数配置，不需要 Pi 终端或 Codemode。原有 OpenAI Image、Gemini Image、Qwen Image、Seedream 四种格式保留。
+图像输出模型按「图片 API 格式」路由，不需要 Pi 终端或 Codemode。OpenRouter 两种格式的基址均为 `https://openrouter.ai/api/v1`：
 
-两种新增格式通过 Pi SDK 发送文本和模型支持的参考图，传递宽高比与分辨率（`auto` 不发送该参数），并复用已有的本地制品流程。参考图需要模型支持图片输入并在参数中启用。请求结构、结果解析已用本地模拟接口验证；真实服务的模型权限、支持的尺寸与计费由供应商决定。
+| 模型设置 | 请求端点 | 配置兼容 |
+| --- | --- | --- |
+| **OpenRouter Image (Chat Completions)** | `POST /chat/completions` | 原有 `openrouter-images` 配置保留；Qone 将其映射到 Pi 1.8 的 `openrouter-chat-images`。 |
+| **OpenRouter Image (/images)** | `POST /images` | 仅在模型支持这个端点时选择；Qone 配置值为 `openrouter-native-images`。 |
+
+**Radius / Pi Image**（`https://radius.pi.dev/v1`）和 OpenAI Image、Gemini Image、Qwen Image、Seedream 不变。OpenRouter 和 Radius 通过 Pi SDK 发送文本、参考图、宽高比与分辨率（`auto` 不发送该参数），并复用现有制品流程。参考图需要模型支持且已启用图片输入。模型权限、支持的尺寸与计费由供应商决定。
 
 ## 执行方获取媒体
 

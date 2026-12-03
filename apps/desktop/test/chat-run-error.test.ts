@@ -3,7 +3,7 @@ import type { AgentEvent, SubagentRunInfo } from "@qone/protocol";
 import { isSidebarSessionRunning } from "../src/lib/sidebar-sessions";
 import { assistantMessageContent } from "../src/lib/assistant-message-parts";
 import { switchSessionState } from "../src/lib/session-execution-state";
-import { createQoneMessageQueue } from "../src/lib/qone-message-queue";
+import { createQoneMessageQueue, setQoneMessageQueue } from "../src/lib/qone-message-queue";
 import { bindSessionQueue, hydrateSessionQueue } from "../src/lib/session-queue-lifecycle";
 import { commands, emit, event, requestModelMetadata, resetHarness, setSendFailure, storage, useStore } from "./helpers/chat-store-harness";
 
@@ -377,6 +377,37 @@ test("retry of a rejected optimistic turn sends a new message without replacing 
     expect(retry.replaceFromMessageId).toBeUndefined();
     expect(useStore.getState().messages.map((message) => message.id)).toEqual([retry.messageId]);
   } finally {
+    useStore.setState(previous, true);
+  }
+});
+
+test("a send that loses the race to a system turn is requeued instead of failing", () => {
+  const previous = useStore.getState();
+  const settled: Array<[string, boolean, boolean | undefined]> = [];
+  const queue = { settleSend: (id: string, accepted: boolean, retryOnIdle?: boolean) => { settled.push([id, accepted, retryOnIdle]); } };
+  try {
+    useStore.setState({
+      currentSessionId: "session-1",
+      sessions: [{ id: "session-1", title: "Test", workspaceId: "workspace-1", createdAt: 0, updatedAt: 0 }],
+      workspaces: [{ id: "workspace-1", name: "Test", path: "C:/test", createdAt: 0, updatedAt: 0 }],
+      messages: [], running: false, activeRunId: undefined, chatRunError: undefined,
+    });
+    setQoneMessageQueue("session-1", queue as never);
+    useStore.getState().runAgent("follow-up", undefined, undefined, "queue-1");
+    const userRun = commands.filter((command) => command.type === "agent.run").at(-1);
+    if (userRun?.type !== "agent.run") throw new Error("agent.run not sent");
+
+    emit({ type: "agent.event", event: { ...event("agent.started", { requestId: "wake-request" }), runId: "wake-run" } });
+    emit({ type: "error", requestId: userRun.requestId, message: "session already has an active run", localization: { code: "index.session_busy" } });
+
+    const state = useStore.getState();
+    expect(settled).toEqual([["queue-1", false, true]]);
+    expect(state.chatRunError).toBeUndefined();
+    expect(state.messages.some((message) => message.id === userRun.messageId)).toBe(false);
+    expect(state.running).toBe(true);
+    expect(state.activeRunId).toBe("wake-run");
+  } finally {
+    setQoneMessageQueue("session-1", undefined);
     useStore.setState(previous, true);
   }
 });

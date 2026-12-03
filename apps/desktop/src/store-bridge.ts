@@ -938,6 +938,18 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         if (msg.requestId && pendingAgentRuns.has(msg.requestId)) {
           const pending = pendingAgentRuns.get(msg.requestId)!;
           pendingAgentRuns.delete(msg.requestId);
+          const owner = eventStore.getState();
+          if (msg.localization?.code === "index.session_busy" && pending.queueItemId && !pending.runId && owner.running && owner.activeRunId) {
+            // A system turn (e.g. a background command wake) started first. Put the
+            // input back at the queue head; it is sent once that turn ends.
+            getQoneMessageQueue(pending.sessionId)?.settleSend(pending.queueItemId, false, true);
+            pendingMessageReplacements.delete(pending.sessionId);
+            eventStore.setState((st) => ({
+              messages: st.messages.filter((message) => message.id !== pending.userMessageId),
+              titleGeneratingSessionIds: st.titleGeneratingSessionIds.filter((id) => id !== pending.sessionId),
+            }));
+            break;
+          }
           if (!pending.runId && pending.queueItemId) getQoneMessageQueue(pending.sessionId)?.settleSend(pending.queueItemId, false);
           pendingMessageReplacements.delete(pending.sessionId);
           finishStopRequest(pending.sessionId);

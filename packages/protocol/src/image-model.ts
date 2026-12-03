@@ -1,6 +1,6 @@
 import type { ModelCapability, ModelMetadata } from "./model-metadata";
 
-const IMAGE_API_FORMATS = ["openai-image", "gemini-image", "qwen-image", "seedream-image", "openrouter-images", "pi-image"] as const;
+const IMAGE_API_FORMATS = ["openai-image", "gemini-image", "qwen-image", "seedream-image", "openrouter-images", "openrouter-native-images", "pi-image"] as const;
 export type ImageApiFormat = (typeof IMAGE_API_FORMATS)[number];
 
 export function isImageApiFormat(value: unknown): value is ImageApiFormat {

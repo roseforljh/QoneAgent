@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
+import { normalizeContext, type Model } from "@earendil-works/pi-ai";
+import { closeOpenAICodexWebSocketSessions } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { closeDb, ConfigFile, ModelConfigRepo, openDb, SessionRepo, WorkspaceRepo } from "@qone/database";
 import type { RuntimeCommand, RuntimeEvent, ServerInfo } from "@qone/protocol";
 import { PiAdapter } from "../src/pi-adapter.js";
+import { createConfiguredModelStream } from "../src/pi-provider-stream.js";
 import { ServerService } from "../src/servers/server-service.js";
 
 // Real runtime process + local HTTP/SSE servers for the four wire formats. No
@@ -12,10 +15,23 @@ import { ServerService } from "../src/servers/server-service.js";
 // receive, so cache-relevant request prefixes can be compared exactly.
 type Captured = { api: string; turn: string; body: Record<string, any>; headers: Record<string, string> };
 const APIS = ["openai-compatible", "codex", "claude", "google"] as const;
+// Complete metadata for the fake model keeps these cache tests off models.dev.
+const modelMetadata = { contextWindow: 128_000, maxTokens: 4_096, reasoning: false, input: ["text"], output: ["text"] };
 
 function sse(events: [string | undefined, object][], done = false): Response {
   return new Response(events.map(([name, data]) => `${name ? `event: ${name}\n` : ""}data: ${JSON.stringify(data)}\n\n`).join("")
     + (done ? "data: [DONE]\n\n" : ""), { headers: { "Content-Type": "text/event-stream" } });
+}
+
+function codexReply(text: string, id = "resp"): [string, object][] {
+  const item = { type: "message", id: `msg_${crypto.randomUUID()}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
+  return [
+    ["response.created", { type: "response.created", response: { id, status: "in_progress" } }],
+    ["response.output_item.added", { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } }],
+    ["response.output_text.delta", { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text }],
+    ["response.output_item.done", { type: "response.output_item.done", output_index: 0, item }],
+    ["response.completed", { type: "response.completed", response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12, input_tokens_details: { cached_tokens: 0 } } } }],
+  ];
 }
 
 function reply(api: string, text: string): Response {
@@ -23,16 +39,7 @@ function reply(api: string, text: string): Response {
     [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] }],
     [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }],
   ], true);
-  if (api === "codex") {
-    const item = { type: "message", id: `msg_${crypto.randomUUID()}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
-    return sse([
-      ["response.created", { type: "response.created", response: { id: "resp", status: "in_progress" } }],
-      ["response.output_item.added", { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } }],
-      ["response.output_text.delta", { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text }],
-      ["response.output_item.done", { type: "response.output_item.done", output_index: 0, item }],
-      ["response.completed", { type: "response.completed", response: { id: "resp", status: "completed", usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12, input_tokens_details: { cached_tokens: 0 } } } }],
-    ]);
-  }
+  if (api === "codex") return sse(codexReply(text));
   if (api === "claude") return sse([
     ["message_start", { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: 10, output_tokens: 0 } } }],
     ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }],
@@ -43,6 +50,51 @@ function reply(api: string, text: string): Response {
   ]);
   return sse([[undefined, { candidates: [{ content: { role: "model", parts: [{ text }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } }]]);
 }
+
+test("Codex WebSocket sends only the new turn when the output budget shrinks", async () => {
+  const requests: Array<{ previous_response_id?: string; max_output_tokens?: number; input: unknown[] }> = [];
+  let connections = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch(request, server) {
+      if (server.upgrade(request)) return;
+      return new Response("Expected a WebSocket", { status: 400 });
+    },
+    websocket: {
+      open() { connections++; },
+      message(socket, data) {
+        requests.push(JSON.parse(String(data)));
+        for (const [, event] of codexReply("reply", `resp-${requests.length}`)) socket.send(JSON.stringify(event));
+      },
+    },
+  });
+  const sessionId = crypto.randomUUID();
+  const apiKey = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } })).toString("base64url")}.signature`;
+  const model: Model<"openai-codex-responses"> = {
+    id: "test-model", name: "Test model", api: "openai-codex-responses", provider: "local-codex", baseUrl: server.url.href,
+    input: ["text"], reasoning: false, contextWindow: 32000, maxTokens: 4096,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const stream = createConfiguredModelStream();
+  const first = { role: "user", content: "first", timestamp: 1 } as const;
+  const next = { role: "user", content: "next", timestamp: 3 } as const;
+  const opts = { sessionId, apiKey, transport: "auto", timeoutMs: 2000, maxRetries: 0 } as const;
+  try {
+    const answer = await stream(model, normalizeContext({ messages: [first] }), { ...opts, maxTokens: 4096 }, []).result();
+    expect(answer.stopReason).toBe("stop");
+    const result = await stream(model, normalizeContext({ messages: [first, answer, next] }), { ...opts, maxTokens: 2048 }, []).result();
+    expect(result.stopReason).toBe("stop");
+    expect(connections).toBe(1);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ max_output_tokens: 4096 });
+    expect(requests[1]).toMatchObject({ previous_response_id: "resp-1", max_output_tokens: 2048,
+      input: [{ role: "user", content: [{ type: "input_text", text: "next" }] }],
+    });
+    expect(requests[1]?.input).toHaveLength(1);
+  } finally {
+    closeOpenAICodexWebSocketSessions(sessionId);
+    await server.stop(true);
+  }
+});
 
 const searchId = (api: string) => `call_cache_search_${api.replace(/\W/g, "_")}`;
 const SEARCH_ARGS = { query: "douyin videos" };
@@ -117,7 +169,7 @@ test("all four provider formats keep a byte-stable cached prefix and cache ident
   const baseUrls: Record<string, string> = { "openai-compatible": `${base}/openai-compatible/v1`, codex: `${base}/codex/v1`, claude: `${base}/claude`, google: `${base}/google/v1beta` };
   for (const api of APIS) new ModelConfigRepo(new ConfigFile(path.join(directory, "settings.json"))).upsert({ provider: `cache-${api}`, model: "m", enabled: true, config: {
     apiType: api, baseUrl: baseUrls[api], thinking: "none", autoMetadata: false,
-    contextWindow: 128000, maxTokens: 4096, input: ["text"], output: ["text"],
+    input: ["text"], output: ["text"], modelMetadata,
   } });
   closeDb(db);
   const spawn = () => Bun.spawn([Bun.which("bun")!, "run", "src/index.ts"], {
@@ -293,7 +345,7 @@ test("loading deferred server_exec, flipping transient server status, and backgr
   try {
     await adapter.configureModels(APIS.map((api) => ({
       id: `srv-${api}/m`, provider: `srv-${api}`, model: "m", enabled: true, updatedAt: 1,
-      config: { apiType: api, baseUrl: baseUrls[api], thinking: "none", autoMetadata: false, contextWindow: 128000, maxTokens: 4096, input: ["text"], output: ["text"] },
+      config: { apiType: api, baseUrl: baseUrls[api], thinking: "none", autoMetadata: false, input: ["text"], output: ["text"], modelMetadata },
     })));
     for (const api of APIS) await adapter.setSecret(`model.apiKey:srv-${api}`, "local-test-only");
 

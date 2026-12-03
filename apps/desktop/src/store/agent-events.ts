@@ -57,10 +57,13 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
           }
         }
         if (ev.runId && ev.type === "agent.started") {
+          // A system turn (background wake, goal, schedule) can start while a user
+          // send is in flight; bind only the request this run was started for.
+          const startedFor = (ev.payload as { requestId?: unknown } | undefined)?.requestId;
           eventStore.setState((st) => {
             const persistedIds = new Set<string>();
             for (const pending of pendingAgentRuns.values()) {
-              if (pending.sessionId === ev.sessionId && !pending.completed && (!pending.runId || pending.runId === ev.runId)) {
+              if (pending.sessionId === ev.sessionId && !pending.completed && (pending.runId ? pending.runId === ev.runId : typeof startedFor !== "string" || startedFor === pending.requestId)) {
                 pending.runId = ev.runId;
                 persistedIds.add(pending.userMessageId);
                 if (pending.queueItemId) getQoneMessageQueue(pending.sessionId)?.settleSend(pending.queueItemId, true);

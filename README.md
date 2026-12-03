@@ -1,6 +1,6 @@
 # QoneAgent
 
-基于 [Pi 1.7.0](https://github.com/earendil-works/pi/releases/tag/v1.7.0)（`@earendil-works/pi-*`）、Bun、React/Vite 和 Electron 45 的 Windows Desktop Agent。
+基于 [Pi 1.8.0](https://github.com/earendil-works/pi/releases/tag/v1.8.0)（`@earendil-works/pi-*`）、Bun、React/Vite 和 Electron 45 的 Windows Desktop Agent。
 
 ## 开发与验证
 
@@ -52,10 +52,10 @@ bun run apps/agent-runtime/test/smoke.ts
 
 ## 模型与 Pi 运行时
 
-- Codex 通道使用 Pi 的缓存与连接恢复策略：GPT‑6.2 的系统提示词走可缓存前缀，支持的模型切换思考强度时保留前缀；Codex WebSocket 到期可重新连接。默认模型不变。实际缓存命中由供应商决定。
+- Codex 通道使用 Pi 的缓存与连接恢复策略：GPT‑6.2 的系统提示词走可缓存前缀，支持的模型切换思考强度时保留前缀；Codex WebSocket 到期可重新连接，长会话中可用输出额度下降也不会因此重发完整历史。默认模型不变。实际缓存命中由供应商决定。
 - 「模型参数 → 获取配置」读取模型支持的思考档位。保存后，模型设置和聊天模型选择器使用这些档位；例如 Codex GPT‑6.2 不提供关闭思考，支持的 Gemini 4 Hydrogen / Neon 可用 `xhigh`。
 - 会话等待状态显示模型 HTTP 错误（如 429）；Pi 确认重试时显示次数。状态随请求恢复或结束清除，不把响应头写入聊天记录。
-- 生图继续走现有模型入口：给模型启用图片输出，然后将「图片 API 格式」选为 **OpenRouter Image**（基址 `https://openrouter.ai/api/v1`）或 **Radius / Pi Image**（Radius 基址 `https://radius.pi.dev/v1`）。填供应商提供的模型 ID 和 API Key；可设宽高比和分辨率，选 `auto` 由供应商决定。支持参考图的模型需启用图片输入。现有四种生图格式不变。
+- 生图继续走「模型参数 → 图片 API 格式」：原有 **OpenRouter Image** 配置继续走 Chat Completions；只支持 `POST /images` 的模型选 **OpenRouter Image (/images)**，两者基址均为 `https://openrouter.ai/api/v1`。**Radius / Pi Image** 与其他格式不变。宽高比和分辨率可留 `auto`；用参考图前需确认模型支持并启用图片输入。
 - 取消读取和批量工具由 Pi 处理，无需 Qone 的旧读取补丁。`find` 的 `src/*.ts` 按搜索目录相对匹配，跨目录查找用 `**/src/*.ts`。Qone 继续使用自己的会话恢复和 MCP 客户端；Pi 的终端恢复和原生 Copilot 缓存功能不进入桌面流程。
 
 ## MCP 服务

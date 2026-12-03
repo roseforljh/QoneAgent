@@ -39,7 +39,8 @@ export type QueueBundle = {
   edit: (id: string, message: AppendMessage) => Promise<boolean>;
   remove: (id: string) => void;
   settleSteer: (persistentId: string, delivered: boolean) => void;
-  settleSend: (persistentId: string, accepted: boolean) => void;
+  /** retryOnIdle requeues a refused input until the conversation is idle again. */
+  settleSend: (persistentId: string, accepted: boolean, retryOnIdle?: boolean) => void;
   getPersistentId: (localId: string) => string | undefined;
   getLocalId: (persistentId: string) => string | undefined;
   getItem: (persistentId: string) => QueueItemInfo | undefined;

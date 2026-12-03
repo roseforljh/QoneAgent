@@ -94,7 +94,9 @@ test("automatic Pi compaction survives disposal before a fresh prompt without tr
     await adapter.run(sessionId, "second new prompt", addPrompt("second new prompt"), () => {});
     expect(events.filter((event) => event.type === "compaction_end")).toHaveLength(1);
     expect(requests).toHaveLength(3);
-    expect(JSON.stringify(requests[0]!.messages)).toContain("old request must not return");
+    const summaryPrompt = JSON.stringify(requests[0]!.messages);
+    expect(summaryPrompt).toContain("old request must not return");
+    expect(summaryPrompt).toContain("Keep the whole summary under about 2,000 tokens");
     for (const [index, prompt] of ["first new prompt", "second new prompt"].entries()) {
       const text = JSON.stringify(requests[index + 1]!.messages);
       expect(text).toContain(summary);

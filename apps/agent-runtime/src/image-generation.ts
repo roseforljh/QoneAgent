@@ -1,4 +1,5 @@
 import type { ImageModel, ImagesContext } from "@earendil-works/pi-ai";
+import { generateImages as generateOpenRouterChatImages } from "@earendil-works/pi-ai/api/openrouter-chat-images";
 import { generateImages as generateOpenRouterImages } from "@earendil-works/pi-ai/api/openrouter-images";
 import { generateImages as generatePiImages } from "@earendil-works/pi-ai/api/pi-image";
 import { getBuiltinImageModels } from "@earendil-works/pi-ai/providers/all";
@@ -294,13 +295,19 @@ async function pollDashScope(responsePayload: unknown, input: ImageGenerationReq
   throw new Error("Qwen image task timed out");
 }
 
-async function generateWithPi(input: ImageGenerationRequest, api: "openrouter-images" | "pi-image"): Promise<GeneratedImagePart[]> {
+const piImageAdapters = {
+  "openrouter-chat-images": generateOpenRouterChatImages,
+  "openrouter-images": generateOpenRouterImages,
+  "pi-image": generatePiImages,
+};
+
+async function generateWithPi(input: ImageGenerationRequest, api: keyof typeof piImageAdapters): Promise<GeneratedImagePart[]> {
   const raw = settingsOf(input.config);
   const endpoint = new URL(baseUrl(input.config, input.format));
   endpoint.search = "";
   const url = endpoint.href.replace(/\/+$/, "");
-  const catalog = getBuiltinImageModels(api === "openrouter-images" ? "openrouter" : "radius")
-    .find((model) => model.id === input.config.model && model.baseUrl.replace(/\/+$/, "") === url);
+  const catalog = getBuiltinImageModels(api === "pi-image" ? "radius" : "openrouter")
+    .find((model) => model.api === api && model.id === input.config.model && model.baseUrl.replace(/\/+$/, "") === url);
   const model: ImageModel<typeof api> = {
     type: "image", id: input.config.model, name: input.config.model, provider: input.config.provider, api, baseUrl: url,
     input: Array.isArray(raw.input) ? ["text", ...(raw.input.includes("image") ? ["image" as const] : [])] : catalog?.input ?? ["text"],
@@ -316,8 +323,7 @@ async function generateWithPi(input: ImageGenerationRequest, api: "openrouter-im
   }
   const settings = imageSettings(input.config);
   const optional = (value: unknown) => value === "auto" ? undefined : stringValue(value);
-  const generate = api === "openrouter-images" ? generateOpenRouterImages : generatePiImages;
-  const result = await generate(model, context, {
+  const result = await piImageAdapters[api](model, context, {
     apiKey: input.apiKey, signal: input.signal, fetch: input.fetchImpl, maxRetries: 0,
     aspectRatio: optional(settings.aspectRatio), size: optional(settings.imageSize),
   });
@@ -328,7 +334,10 @@ async function generateWithPi(input: ImageGenerationRequest, api: "openrouter-im
 }
 
 export async function generateImage(input: ImageGenerationRequest): Promise<GeneratedImagePart[]> {
-  if (input.format === "openrouter-images" || input.format === "pi-image") return generateWithPi(input, input.format);
+  // Qone's saved format predates Pi 1.8's rename. Keep it on Chat Completions.
+  if (input.format === "openrouter-images") return generateWithPi(input, "openrouter-chat-images");
+  if (input.format === "openrouter-native-images") return generateWithPi(input, "openrouter-images");
+  if (input.format === "pi-image") return generateWithPi(input, "pi-image");
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const request = buildImageGenerationRequest(input);
   const response = await fetchImpl(request.url, request.init);

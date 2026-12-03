@@ -7,7 +7,7 @@ import { readFilePreview } from "./file-preview.js";
 import { subagentInfo } from "./subagent-runner.js";
 import { generatedSessionTitle, provisionalSessionTitle } from "./session-title.js";
 import { artifactInfo } from "./file-delivery.js";
-import { sessionHasActiveRun, truncateSessionFromMessage } from "./runtime-commands.js";
+import { sessionBusyError, sessionHasActiveRun, truncateSessionFromMessage } from "./runtime-commands.js";
 import type { runtimeCommandServices } from "./index.js";
 
 export async function handleSessionCommand(cmd: RuntimeCommand, services: ReturnType<typeof runtimeCommandServices>): Promise<boolean> {
@@ -186,7 +186,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
 
     case "session.truncate": {
       if (sessionHasActiveRun(services, cmd.sessionId)) {
-        services.send({ type: "error", requestId: cmd.requestId, message: "session already has an active run" });
+        services.send(sessionBusyError(cmd.requestId));
         return true;
       }
       services.startingRunSessions.add(cmd.sessionId);
@@ -261,7 +261,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       if (services.startingRunSessions.has(cmd.sessionId) ||
           (activeRun && activeRun.goalId !== previous?.id) ||
           (services.adapter.isRunning(cmd.sessionId) && activeRun?.goalId !== previous?.id)) {
-        services.send({ type: "error", requestId: cmd.requestId, message: "session already has an active run" });
+        services.send(sessionBusyError(cmd.requestId));
         return true;
       }
       if (previous && ["active", "paused", "blocked"].includes(previous.status)) {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildImageGenerationRequest, generateImage, parseImageGenerationResponse } from "../src/image-generation.js";
+import { runImageGeneration } from "../src/media-generation-runner.js";
 import { detectImageModel, imageApiFormatForModelName, isGeminiImageModelName, isQwenImageModelName, isSeedreamModelName, parseModelMetadata, supportsExtendedImageQuality, type ModelConfigInfo } from "@qone/protocol";
 
 function config(model: string, provider: string, baseUrl: string, extra: Record<string, unknown> = {}): ModelConfigInfo {
@@ -92,6 +93,40 @@ describe("image request formats", () => {
       await expect(generateImage({ ...input, fetchImpl: async () => Response.json(openrouter
         ? { choices: [{ finish_reason: "error", message: { content: "not generated" } }] }
         : { output: [{ type: "text", text: "not generated" }] }) })).rejects.toThrow(openrouter ? /finish_reason/ : /no image data/);
+    }
+  });
+
+  test.each(["openrouter-images", "openrouter-native-images"] as const)("runs the saved %s format against its own HTTP endpoint", async (format) => {
+    const legacy = format === "openrouter-images";
+    const reference = "data:image/png;base64,AAAA";
+    const calls: Array<{ path: string; body: unknown; authorization: string | null }> = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      calls.push({ path: new URL(request.url).pathname, body: await request.json(), authorization: request.headers.get("authorization") });
+      return Response.json(legacy
+        ? { choices: [{ finish_reason: "stop", message: { images: [{ image_url: { url: reference } }] } }] }
+        : { data: [{ media_type: "image/webp", b64_json: "BBBB" }] });
+    } });
+    const events: Array<{ type: string; payload: unknown }> = [];
+    try {
+      await runImageGeneration({
+        apiKeyFor: () => "test-key", push: (type, payload) => { events.push({ type, payload }); },
+        trackController() {}, releaseController() {},
+      }, "session", "run", "edit", [{ type: "image", name: "ref.png", mimeType: "image/png", data: reference }],
+      config("image-model", "custom-provider", `${server.url}api/v1`, {
+        imageApiFormat: format, input: ["text", "image"], output: ["image"], imageGeneration: { aspectRatio: "16:9", imageSize: "2K" },
+      }));
+      const image = { type: "image_url", image_url: { url: reference } };
+      expect(calls).toEqual([{ authorization: "Bearer test-key", ...(legacy ? {
+        path: "/api/v1/chat/completions", body: { model: "image-model", modalities: ["image"], stream: false,
+          messages: [{ role: "user", content: [{ type: "text", text: "edit" }, image] }], image_config: { aspect_ratio: "16:9", image_size: "2K" } },
+      } : {
+        path: "/api/v1/images", body: { model: "image-model", prompt: "edit", response_format: "b64_json", aspect_ratio: "16:9", resolution: "2K", input_references: [image] },
+      }) }]);
+      expect(events.at(-1)).toEqual({ type: "message.completed", payload: { message: { role: "assistant", content: [
+        { type: "image", image: legacy ? reference : "data:image/webp;base64,BBBB" },
+      ] } } });
+    } finally {
+      await server.stop(true);
     }
   });
 

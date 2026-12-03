@@ -23,6 +23,10 @@ export function sessionHasActiveRun(services: ReturnType<typeof runtimeCommandSe
     || services.runRepo.listBySession(sessionId).some((run) => !services.subagentRunRepo.get(run.id) && ["created", "running", "waiting_approval", "paused"].includes(run.status));
 }
 
+/** The English message stays stable for internal callers; clients recognise the code. */
+export const sessionBusyError = (requestId: string) =>
+  ({ type: "error", requestId, message: "session already has an active run", localization: { code: "index.session_busy" } }) as const;
+
 /** 截断指定用户消息及其后的全部回合、子代理、产物与事件，并重置内存中的会话上下文。 */
 export async function truncateSessionFromMessage(
   services: ReturnType<typeof runtimeCommandServices>,
@@ -509,7 +513,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         return true;
       }
       if (sessionHasActiveRun(services, cmd.sessionId)) {
-        services.send({ type: "error", requestId: cmd.requestId, message: "session already has an active run" });
+        services.send(sessionBusyError(cmd.requestId));
         return true;
       }
       const history = services.messageRepo.listMetaBySession(cmd.sessionId);
@@ -684,7 +688,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         return true;
       }
       if (sessionHasActiveRun(services, cmd.sessionId)) {
-        services.send({ type: "error", requestId: cmd.requestId, message: "session already has an active run" });
+        services.send(sessionBusyError(cmd.requestId));
         return true;
       }
       const scheduledRun = cmd.origin === "schedule";
@@ -759,7 +763,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.queueRepo.remove(cmd.sessionId, cmd.queueItemId);
         services.sendQueue(cmd.sessionId);
       }
-      services.emit("agent.started", { runId: run.id }, cmd.sessionId, run.id);
+      // requestId lets the client bind this run to its own turn, never to a concurrent system turn.
+      services.emit("agent.started", { runId: run.id, requestId: cmd.requestId }, cmd.sessionId, run.id);
 
       Promise.resolve()
         .then(() => {

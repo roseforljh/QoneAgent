@@ -691,8 +691,8 @@ a { text-decoration: none; }
 .settings-provider-card { min-height: 68px; gap: 0; padding: 0; cursor: pointer; }
 .settings-provider-card.is-selected { border-color: color-mix(in srgb, var(--foreground) 44%, var(--border)); background: var(--card); box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent); }
 .settings-provider-edit { display: flex; min-width: 0; flex: 1; align-items: center; gap: 11px; height: 100%; padding: 10px 12px; border: 0; background: transparent; color: inherit; text-align: left; }
-.settings-provider-logo { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 9px; background: var(--q-hover); color: var(--foreground); object-fit: contain; }
-.settings-provider-logo-fallback { font-size: 16px; font-weight: var(--q-weight-semibold); }
+.settings-provider-logo { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 9px; background: transparent; color: var(--foreground); object-fit: contain; }
+.settings-provider-logo-fallback { background: var(--q-hover); font-size: 16px; font-weight: var(--q-weight-semibold); }
 .settings-provider-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 4px; }
 .settings-provider-select { display: grid; width: 52px; height: 100%; flex: 0 0 52px; place-items: center; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
 .settings-provider-radio { width: 19px; height: 19px; border: 1.5px solid var(--muted-foreground); border-radius: 50%; background: transparent; transition: border-color .15s ease, background .15s ease; }

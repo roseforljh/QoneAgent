@@ -72,6 +72,10 @@ export const runtimeCopyCore = {
     "en": "There is no session content to compact",
     "zh-CN": "没有可压缩的会话内容"
   },
+  "index.session_busy": {
+    "en": "This conversation is already running another turn",
+    "zh-CN": "当前会话正在执行其他回合"
+  },
   "index.the_agent_is_no_longer_running_and_cannot_be": {
     "en": "The agent is no longer running and cannot be steered",
     "zh-CN": "当前 Agent 已不在运行，无法引导"
