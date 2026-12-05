@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { connect as netConnect, type Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { ServerInfo } from "@qone/protocol";
@@ -23,18 +24,162 @@ export function credentialsFor(server: Pick<ServerInfo, "auth">): Credentials {
   return server.auth.kind === "agent" ? { agent: agentPath() } : { privateKey: readFileSync(server.auth.keyPath) };
 }
 
+const TCP_STAGGER_MS = 2_000;
+const TCP_MAX_ATTEMPTS = 4;
+const TCP_DEADLINE_MS = 15_000;
+const SSH_HANDSHAKE_TIMEOUT_MS = 12_000;
+const SSH_HANDSHAKE_MAX_ATTEMPTS = 2;
+
+export interface OpenSocketOptions {
+  staggerMs?: number;
+  maxAttempts?: number;
+  deadlineMs?: number;
+}
+
+export interface ConnectOptions extends OpenSocketOptions {
+  readyTimeoutMs?: number;
+  handshakeAttempts?: number;
+}
+
+const FATAL_SOCKET_ERRORS = new Set(["ENOTFOUND", "EAI_NONAME", "ECONNREFUSED", "EINVAL"]);
+const HANDOFF_GUARD = Symbol("ssh-handoff-guard");
+type GuardedSocket = Socket & { [HANDOFF_GUARD]?: () => void };
+
+function disarmHandoffGuard(socket: Socket) {
+  const guarded = socket as GuardedSocket;
+  if (guarded[HANDOFF_GUARD]) {
+    socket.removeListener("error", guarded[HANDOFF_GUARD]);
+    delete guarded[HANDOFF_GUARD];
+  }
+}
+
 /**
- * Open one authenticated connection. `pinned` is the trusted fingerprint; the
- * presented key is reported through `onHostKey` (first contact) or rejected.
+ * 错峰建立 TCP 连接（最多并发 maxAttempts 条），缓解多线/ECMP 链路丢 SYN。
+ * 获胜连接在 resolve 前立刻 pause()，避免服务端首包 SSH Banner 在异步移交给 ssh2 前丢失。
  */
-export function connect(target: { host: string; port: number; username: string }, credentials: Credentials, pinned?: string, onHostKey?: (value: string) => void): Promise<Client> {
+export function openSocket(host: string, port: number, options: OpenSocketOptions = {}): Promise<Socket> {
+  const staggerMs = options.staggerMs ?? TCP_STAGGER_MS;
+  const maxAttempts = Math.max(1, options.maxAttempts ?? TCP_MAX_ATTEMPTS);
+  const deadlineMs = options.deadlineMs ?? TCP_DEADLINE_MS;
+
+  return new Promise((resolve, reject) => {
+    const sockets = new Set<Socket>();
+    let done = false;
+    let launched = 0;
+    let lastError: Error | undefined;
+
+    const cleanupLoser = (socket: Socket) => {
+      sockets.delete(socket);
+      socket.removeAllListeners();
+      socket.on("error", () => undefined);
+      socket.destroy();
+    };
+
+    const finish = (error?: Error, winner?: Socket) => {
+      if (done) return;
+      done = true;
+      clearInterval(stagger);
+      clearTimeout(deadline);
+      for (const socket of [...sockets]) {
+        if (socket !== winner) cleanupLoser(socket);
+      }
+      sockets.clear();
+      if (winner) {
+        // 立刻暂停读取，把可能已到达的 SSH 版本头安全留给 ssh2 接管，并在微任务交接窗口兜住偶发 RST
+        winner.pause();
+        winner.removeAllListeners("connect");
+        winner.removeAllListeners("error");
+        const guard = () => winner.destroy();
+        (winner as GuardedSocket)[HANDOFF_GUARD] = guard;
+        winner.on("error", guard);
+        resolve(winner);
+      } else {
+        reject(error ?? new Error(`Failed to connect to ${host}:${port}`));
+      }
+    };
+
+    const attempt = () => {
+      if (done || launched >= maxAttempts) {
+        clearInterval(stagger);
+        return;
+      }
+      launched += 1;
+      const socket = netConnect({ host, port });
+      sockets.add(socket);
+      socket.once("connect", () => finish(undefined, socket));
+      socket.once("error", (error: NodeJS.ErrnoException) => {
+        if (done) return;
+        lastError = error;
+        cleanupLoser(socket);
+        // 仅域名不存在/端口明确拒绝时立刻中止；单路超时或复位允许其余探测继续，必要时立即补发
+        if (error.code && FATAL_SOCKET_ERRORS.has(error.code)) {
+          finish(error);
+          return;
+        }
+        if (launched < maxAttempts) {
+          attempt();
+        } else if (sockets.size === 0) {
+          finish(lastError);
+        }
+      });
+    };
+
+    const stagger = setInterval(attempt, staggerMs);
+    const deadline = setTimeout(
+      () => finish(Object.assign(new Error(`Timed out connecting to ${host}:${port}`), { code: "ETIMEDOUT" })),
+      deadlineMs,
+    );
+    attempt();
+  });
+}
+
+function isRetryableHandshakeError(error: unknown): boolean {
+  if (!error || typeof error !== "object" || error instanceof HostKeyChangedError) return false;
+  const err = error as Error & { level?: string; code?: string };
+  if (err.level === "client-authentication") return false;
+  if (err.level === "client-timeout" || err.level === "protocol") return true;
+  if (err.code === "ETIMEDOUT" || err.code === "ECONNRESET") return true;
+  return /Timed out while waiting for handshake|Connection lost before handshake|Closed before SSH ready/i.test(err.message);
+}
+
+async function connectOnce(
+  target: { host: string; port: number; username: string },
+  credentials: Credentials,
+  pinned?: string,
+  onHostKey?: (value: string) => void,
+  options: ConnectOptions = {},
+): Promise<Client> {
+  const sock = await openSocket(target.host, target.port, options);
+  if (sock.destroyed) {
+    throw Object.assign(new Error("Closed before SSH ready"), { level: "protocol" });
+  }
   return new Promise((resolve, reject) => {
     const client = new Client();
     let presented: string | undefined;
+    let settled = false;
+
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+
+    const fail = (error: Error) => {
+      settle(() => {
+        client.end();
+        sock.destroy();
+        if (pinned && presented && presented !== pinned) reject(new HostKeyChangedError(presented));
+        else reject(error);
+      });
+    };
+
     const config: ConnectConfig = {
-      host: target.host, port: target.port, username: target.username,
+      host: target.host,
+      port: target.port,
+      username: target.username,
+      sock,
       ...credentials,
-      readyTimeout: 15_000,
+      readyTimeout: options.readyTimeoutMs ?? SSH_HANDSHAKE_TIMEOUT_MS,
       keepaliveInterval: 15_000,
       keepaliveCountMax: 4,
       hostVerifier: (key: Buffer) => {
@@ -44,15 +189,46 @@ export function connect(target: { host: string; port: number; username: string }
         return true;
       },
     };
-    client.once("ready", () => resolve(client));
+    client.once("ready", () => settle(() => resolve(client)));
+    // 握手阶段若连接静默关闭（未触发 error），必须及时 reject 防止连接池挂死
+    client.once("close", () => fail(Object.assign(new Error("Closed before SSH ready"), { level: "protocol" })));
+    client.once("end", () => fail(Object.assign(new Error("Closed before SSH ready"), { level: "protocol" })));
     // The socket may report another error while the first one is closing it.
-    client.on("error", (error) => {
-      client.end();
-      if (pinned && presented && presented !== pinned) reject(new HostKeyChangedError(presented));
-      else reject(error);
-    });
+    client.on("error", (error) => fail(error));
     client.connect(config);
+    disarmHandoffGuard(sock);
   });
+}
+
+/**
+ * Open one authenticated connection. `pinned` is the trusted fingerprint; the
+ * presented key is reported through `onHostKey` (first contact) or rejected.
+ * 若单条流在 SSH 握手阶段被链路丢包卡住，自动换新端口重试一次（绝不对认证失败重试）。
+ */
+export async function connect(
+  target: { host: string; port: number; username: string },
+  credentials: Credentials,
+  pinned?: string,
+  onHostKey?: (value: string) => void,
+  options: ConnectOptions = {},
+): Promise<Client> {
+  const maxAttempts = Math.max(1, options.handshakeAttempts ?? SSH_HANDSHAKE_MAX_ATTEMPTS);
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await connectOnce(target, credentials, pinned, onHostKey, options);
+    } catch (error) {
+      lastError = error;
+      if (attempt >= maxAttempts || !isRetryableHandshakeError(error)) throw error;
+      log.warn("SSH handshake stalled; retrying with a fresh socket", {
+        host: target.host,
+        port: target.port,
+        attempt,
+        err: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  throw lastError;
 }
 
 const LIMIT = 64 * 1024;

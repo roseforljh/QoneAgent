@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "ssh2";
 import type { ServerCandidate } from "@qone/protocol";
+import { openSocket } from "./ssh.js";
 
 const GIT_HOSTS = /(^|\.)(github\.com|gitlab\.com|gitee\.com|bitbucket\.org)$/i;
 
@@ -67,17 +68,26 @@ function findIdentity(candidate: ServerCandidate, identities: string[], agent: s
   const keys = (candidate.identityFile ? [candidate.identityFile, ...identities.filter((key) => key !== candidate.identityFile)] : identities)
     .flatMap((file) => { try { return [{ file, key: readFileSync(file) }]; } catch { return []; } });
   const username = candidate.username ?? "root";
-  return new Promise((resolve) => {
+  return openSocket(candidate.host, candidate.port).then((sock) => new Promise<string | undefined>((resolve) => {
     const client = new Client();
     let attempt = 0;
     let found: string | undefined;
-    const timer = setTimeout(() => client.end(), 10_000);
-    client.once("ready", () => { clearTimeout(timer); client.end(); resolve(found); });
-    const failed = () => { clearTimeout(timer); resolve(undefined); };
+    let settled = false;
+    const done = (value: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.end();
+      sock.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(undefined), 10_000);
+    client.once("ready", () => done(found));
+    const failed = () => done(undefined);
     client.on("error", failed);
     client.once("close", failed);
     client.connect({
-      host: candidate.host, port: candidate.port, username, readyTimeout: 8_000,
+      host: candidate.host, port: candidate.port, username, sock, readyTimeout: 8_000,
       hostVerifier: () => true,
       authHandler: (_methods, _partial, next) => {
         const item = keys[attempt++];
@@ -86,7 +96,7 @@ function findIdentity(candidate: ServerCandidate, identities: string[], agent: s
         return next(false as never);
       },
     });
-  });
+  }), () => undefined);
 }
 
 export async function discoverServers(known: { host: string; port: number }[], agent: string | undefined): Promise<ServerCandidate[]> {
