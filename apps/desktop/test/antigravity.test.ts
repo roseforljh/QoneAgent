@@ -3,7 +3,7 @@ import { ANTIGRAVITY_PROVIDER_ID, type AntigravityStatusInfo, type ModelConfigIn
 import { providerProfilesFromModelConfigs, PROVIDERS_STORAGE_KEY, readPickerProviders } from "../src/lib/model-picker-data";
 import { dispatchAntigravityStatus, getCachedAntigravityStatus, syncAntigravityProviderProfile } from "../src/lib/antigravity";
 import {
-  INNER_RING_GRADIENTS,
+  resolveInnerRingGradient,
   resolveQuotaRingStage,
   selectDualQuotaBuckets,
   selectPrimaryQuotaBucket,
@@ -125,11 +125,11 @@ describe("Antigravity frontend provider profile sync", () => {
     expect(resolveQuotaRingStage(0.8)).toBe("high");
     expect(resolveQuotaRingStage(0.31)).toBe("medium");
     expect(resolveQuotaRingStage(0.2)).toBe("low");
-    expect(new Set([
-      INNER_RING_GRADIENTS.high.join("-"),
-      INNER_RING_GRADIENTS.medium.join("-"),
-      INNER_RING_GRADIENTS.low.join("-"),
-    ]).size).toBe(3);
+    expect(resolveInnerRingGradient(1)).toEqual(["#2dd4bf", "#38bdf8"]);
+    expect(resolveInnerRingGradient(0.5)).toEqual(["#38bdf8", "#6366f1"]);
+    expect(resolveInnerRingGradient(0.2)).toEqual(["#818cf8", "#a855f7"]);
+    expect(resolveInnerRingGradient(0)).toEqual(["#9333ea", "#c084fc"]);
+    expect(resolveInnerRingGradient(0.31)).not.toEqual(resolveInnerRingGradient(0.5));
   });
 
   test("persists and restores Antigravity status snapshot immediately on reopen", () => {
