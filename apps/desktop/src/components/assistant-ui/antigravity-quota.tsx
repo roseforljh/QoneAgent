@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FC } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FC } from "react";
 import { Popover } from "radix-ui";
 import { RefreshCw } from "lucide-react";
 import {
@@ -19,18 +19,35 @@ import {
 import { ProviderLogo } from "../settings/ProviderLogo";
 
 const HOVER_STALE_MS = 30_000;
+const RING_VIEWBOX_SIZE = 20;
+const RING_CENTER = RING_VIEWBOX_SIZE / 2;
+const OUTER_RING_RADIUS = 8;
+const INNER_RING_RADIUS = 4.5;
+const RING_STROKE_WIDTH = 2;
+const OUTER_CIRCUMFERENCE = 2 * Math.PI * OUTER_RING_RADIUS;
+const INNER_CIRCUMFERENCE = 2 * Math.PI * INNER_RING_RADIUS;
+
+export interface AntigravityDualQuotaBuckets {
+  fiveHour?: AntigravityQuotaBucket;
+  weekly?: AntigravityQuotaBucket;
+  primary?: AntigravityQuotaBucket;
+}
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-/** 为当前选中的 Antigravity 模型挑选最具代表性的额度分组（优先按模型名匹配，回退取最低剩余比例）。 */
-export function selectPrimaryQuotaBucket(
+function pickLowestRemaining(buckets: readonly AntigravityQuotaBucket[]): AntigravityQuotaBucket | undefined {
+  if (buckets.length === 0) return undefined;
+  return buckets.reduce((min, cur) => ((cur.remainingFraction ?? 1) < (min.remainingFraction ?? 1) ? cur : min));
+}
+
+function selectModelQuotaPool(
   buckets: readonly AntigravityQuotaBucket[],
   modelId: string,
-): AntigravityQuotaBucket | undefined {
+): AntigravityQuotaBucket[] {
   const withFraction = buckets.filter((item) => typeof item.remainingFraction === "number" && !item.disabled);
-  if (withFraction.length === 0) return buckets[0];
+  if (withFraction.length === 0) return buckets.length > 0 ? [buckets[0]] : [];
   const lowerModel = modelId.toLowerCase();
   const keywords = lowerModel
     .replace(/^antigravity\//, "")
@@ -42,14 +59,110 @@ export function selectPrimaryQuotaBucket(
       const hay = `${item.id} ${item.label}`.toLowerCase();
       return keywords.some((kw) => hay.includes(kw));
     });
-    if (matched.length > 0) {
-      return matched.reduce((min, cur) => ((cur.remainingFraction ?? 1) < (min.remainingFraction ?? 1) ? cur : min));
-    }
+    if (matched.length > 0) return matched;
   }
 
   const geminiGroup = withFraction.filter((item) => /gemini/i.test(`${item.id} ${item.label}`));
-  const pool = geminiGroup.length > 0 ? geminiGroup : withFraction;
-  return pool.reduce((min, cur) => ((cur.remainingFraction ?? 1) < (min.remainingFraction ?? 1) ? cur : min));
+  return geminiGroup.length > 0 ? geminiGroup : withFraction;
+}
+
+function isFiveHourBucket(bucket: AntigravityQuotaBucket): boolean {
+  const hay = `${bucket.windowLabel ?? ""} ${bucket.id} ${bucket.label}`;
+  return /(?:^|[^a-z0-9])5\s*h(?:$|[^a-z0-9])|5\s*hour|five\s*hour/i.test(hay);
+}
+
+function isWeeklyBucket(bucket: AntigravityQuotaBucket): boolean {
+  const hay = `${bucket.windowLabel ?? ""} ${bucket.id} ${bucket.label}`;
+  return /week|(?:^|[^a-z0-9])7\s*d(?:ay)?s?(?:$|[^a-z0-9])/i.test(hay);
+}
+
+/** 为当前选中的 Antigravity 模型挑选最具代表性的额度分组（优先按模型名匹配，回退取最低剩余比例）。 */
+export function selectPrimaryQuotaBucket(
+  buckets: readonly AntigravityQuotaBucket[],
+  modelId: string,
+): AntigravityQuotaBucket | undefined {
+  return pickLowestRemaining(selectModelQuotaPool(buckets, modelId));
+}
+
+/** 为当前选中的 Antigravity 模型拆分 5h 与周额度分组（外环 5h，内环周额度）。 */
+export function selectDualQuotaBuckets(
+  buckets: readonly AntigravityQuotaBucket[],
+  modelId: string,
+): AntigravityDualQuotaBuckets {
+  const pool = selectModelQuotaPool(buckets, modelId);
+  const fiveHour = pickLowestRemaining(pool.filter(isFiveHourBucket));
+  const weekly = pickLowestRemaining(pool.filter(isWeeklyBucket));
+  const primary = pickLowestRemaining(pool);
+  return { fiveHour, weekly, primary };
+}
+
+export type QuotaRingStage = "high" | "medium" | "low";
+
+export const INNER_RING_GRADIENTS: Record<QuotaRingStage, readonly [string, string]> = {
+  // 高额度（>50%）：青绿到湖蓝，与外圈中性色区分
+  high: ["#34d399", "#22d3ee"],
+  // 中额度（20%-50%）：天蓝到靛蓝，与外圈琥珀色区分
+  medium: ["#38bdf8", "#818cf8"],
+  // 低额度（<=20%）：亮紫到洋红，与外圈红色区分
+  low: ["#a855f7", "#ec4899"],
+};
+
+export function resolveQuotaRingStage(fraction: number | undefined): QuotaRingStage {
+  if (typeof fraction !== "number") return "high";
+  const clamped = clamp01(fraction);
+  if (clamped <= 0.2) return "low";
+  if (clamped <= 0.5) return "medium";
+  return "high";
+}
+
+function outerQuotaStrokeClass(fraction: number | undefined): string {
+  const stage = resolveQuotaRingStage(fraction);
+  if (stage === "low") return "stroke-red-500 dark:stroke-red-400";
+  if (stage === "medium") return "stroke-amber-500 dark:stroke-amber-400";
+  return "stroke-current";
+}
+
+function renderQuotaRing(
+  radius: number,
+  circumference: number,
+  fraction: number | undefined,
+  showPlaceholder: boolean,
+  ringKey: string,
+  stroke: { className?: string; url?: string },
+) {
+  const hasFraction = typeof fraction === "number";
+  const clamped = hasFraction ? clamp01(fraction) : 0;
+  const isDepleted = hasFraction && clamped === 0;
+  const progressOpacity = hasFraction ? (clamped > 0 ? 1 : 0) : (showPlaceholder ? 0.35 : 0);
+  const dashOffset = hasFraction ? circumference * (1 - clamped) : circumference * 0.65;
+  const trackOpacity = stroke.url ? (isDepleted ? 0.35 : 0.24) : (isDepleted ? 0.28 : 0.18);
+  return (
+    <g key={ringKey} data-ring={ringKey}>
+      <circle
+        cx={RING_CENTER}
+        cy={RING_CENTER}
+        r={radius}
+        fill="none"
+        strokeWidth={RING_STROKE_WIDTH}
+        stroke={stroke.url}
+        opacity={trackOpacity}
+        className={stroke.url ? undefined : stroke.className}
+      />
+      <circle
+        cx={RING_CENTER}
+        cy={RING_CENTER}
+        r={radius}
+        fill="none"
+        strokeWidth={RING_STROKE_WIDTH}
+        strokeLinecap="round"
+        stroke={stroke.url}
+        className={cn(!stroke.url && stroke.className, "transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none")}
+        opacity={progressOpacity}
+        strokeDasharray={circumference}
+        strokeDashoffset={dashOffset}
+      />
+    </g>
+  );
 }
 
 function formatResetCountdown(bucket: AntigravityQuotaBucket, locale: string): string | undefined {
@@ -92,6 +205,8 @@ function formatUpdatedTime(fetchedAt: number, locale: string): string {
 
 export const AntigravityQuotaRing: FC = () => {
   const { t, locale } = useLocale();
+  const rawRingId = useId();
+  const innerGradientId = `ag-quota-weekly-${rawRingId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const send = useStore((state) => state.send);
   const connected = useConversationStore((state) => state.connected);
   const running = useConversationStore((state) => state.running);
@@ -153,14 +268,20 @@ export const AntigravityQuotaRing: FC = () => {
 
   if (!isAntigravity) return null;
 
-  const primary = quota?.buckets.length ? selectPrimaryQuotaBucket(quota.buckets, selectedModelId ?? "") : undefined;
+  const { fiveHour, weekly, primary } = quota?.buckets.length
+    ? selectDualQuotaBuckets(quota.buckets, selectedModelId ?? "")
+    : {};
   const remainingFraction = primary?.remainingFraction;
   const hasFraction = typeof remainingFraction === "number";
   const clamped = hasFraction ? clamp01(remainingFraction) : 0;
   const percent = hasFraction ? Math.round(clamped * 100) : undefined;
   const isLow = hasFraction && clamped <= 0.2;
-  const isMedium = hasFraction && clamped > 0.2 && clamped <= 0.5;
-  const circumference = 2 * Math.PI * 5;
+  // 外圈展示 5h 额度，内圈展示周额度；若当前数据未区分窗口则外圈回退主分组额度。
+  const outerFraction = (fiveHour ?? (!weekly ? primary : undefined))?.remainingFraction;
+  const innerFraction = weekly?.remainingFraction;
+  const hasAnyRingFraction = typeof outerFraction === "number" || typeof innerFraction === "number";
+  const [innerGradientStart, innerGradientEnd] = INNER_RING_GRADIENTS[resolveQuotaRingStage(innerFraction)];
+  const useInnerGradient = typeof innerFraction === "number" || !hasAnyRingFraction;
 
   const handleOpenChange = (open: boolean) => {
     if (!open || !connected) return;
@@ -178,32 +299,29 @@ export const AntigravityQuotaRing: FC = () => {
             title={t("antigravity.quotaTrigger")}
             className={cn(
               "inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground data-[state=open]:bg-accent/70 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-              isLow && "text-red-500 hover:text-red-500 dark:text-red-400",
-              isMedium && "text-amber-500 hover:text-amber-500 dark:text-amber-400",
-              loading && !hasFraction && "animate-pulse motion-reduce:animate-none",
+              loading && !hasAnyRingFraction && "animate-pulse motion-reduce:animate-none",
             )}
           >
-            <svg viewBox="0 0 14 14" className="size-3.5 -rotate-90" aria-hidden>
-              <circle
-                cx="7"
-                cy="7"
-                r="5"
-                fill="none"
-                strokeWidth="2"
-                className="stroke-current opacity-[0.18]"
-              />
-              <circle
-                cx="7"
-                cy="7"
-                r="5"
-                fill="none"
-                strokeWidth="2"
-                strokeLinecap="round"
-                className="stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none"
-                opacity={hasFraction ? 1 : 0.35}
-                strokeDasharray={circumference}
-                strokeDashoffset={hasFraction ? circumference * (1 - clamped) : circumference * 0.65}
-              />
+            <svg viewBox={`0 0 ${RING_VIEWBOX_SIZE} ${RING_VIEWBOX_SIZE}`} className="size-5 -rotate-90" aria-hidden>
+              <defs>
+                <linearGradient
+                  id={innerGradientId}
+                  gradientUnits="userSpaceOnUse"
+                  x1={RING_CENTER + INNER_RING_RADIUS}
+                  y1={RING_CENTER - INNER_RING_RADIUS}
+                  x2={RING_CENTER - INNER_RING_RADIUS}
+                  y2={RING_CENTER + INNER_RING_RADIUS}
+                >
+                  <stop offset="0%" stopColor={innerGradientStart} />
+                  <stop offset="100%" stopColor={innerGradientEnd} />
+                </linearGradient>
+              </defs>
+              {renderQuotaRing(OUTER_RING_RADIUS, OUTER_CIRCUMFERENCE, outerFraction, !hasAnyRingFraction, "5h", {
+                className: outerQuotaStrokeClass(outerFraction),
+              })}
+              {renderQuotaRing(INNER_RING_RADIUS, INNER_CIRCUMFERENCE, innerFraction, !hasAnyRingFraction, "weekly", useInnerGradient
+                ? { url: `url(#${innerGradientId})` }
+                : { className: "stroke-current" })}
             </svg>
           </button>
         </Popover.Trigger>

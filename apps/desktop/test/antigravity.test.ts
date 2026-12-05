@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { ANTIGRAVITY_PROVIDER_ID, type AntigravityStatusInfo, type ModelConfigInfo } from "@qone/protocol";
 import { providerProfilesFromModelConfigs, PROVIDERS_STORAGE_KEY, readPickerProviders } from "../src/lib/model-picker-data";
 import { dispatchAntigravityStatus, getCachedAntigravityStatus, syncAntigravityProviderProfile } from "../src/lib/antigravity";
-import { selectPrimaryQuotaBucket } from "../src/components/assistant-ui/antigravity-quota";
+import {
+  INNER_RING_GRADIENTS,
+  resolveQuotaRingStage,
+  selectDualQuotaBuckets,
+  selectPrimaryQuotaBucket,
+} from "../src/components/assistant-ui/antigravity-quota";
 import { detectToolPresentation } from "../src/components/assistant-ui/tool-presentation";
 import { isIntegrationTool } from "../src/components/assistant-ui/tool-activity-category";
 
@@ -90,6 +95,41 @@ describe("Antigravity frontend provider profile sync", () => {
     expect(selectPrimaryQuotaBucket(buckets, "antigravity/gemini-3-flash")?.id).toBe("gemini-flash");
     expect(selectPrimaryQuotaBucket(buckets, "antigravity/gemini-3-pro")?.id).toBe("gemini-pro");
     expect(selectPrimaryQuotaBucket(buckets, "antigravity/gemini-4-neon")?.id).toBe("gemini-flash");
+  });
+
+  test("splits 5h and weekly quota buckets for the active Antigravity model group", () => {
+    const buckets = [
+      { id: "gemini-weekly", label: "Gemini Models", windowLabel: "weekly", remainingFraction: 0.31 },
+      { id: "gemini-5h", label: "Gemini Models", windowLabel: "5h", remainingFraction: 0.53 },
+      { id: "3p-weekly", label: "Claude and GPT models", windowLabel: "weekly", remainingFraction: 0 },
+      { id: "3p-5h", label: "Claude and GPT models", windowLabel: "5h", remainingFraction: 1 },
+    ];
+
+    const gemini = selectDualQuotaBuckets(buckets, "antigravity/gemini-4-neon");
+    expect(gemini.fiveHour?.id).toBe("gemini-5h");
+    expect(gemini.weekly?.id).toBe("gemini-weekly");
+    expect(gemini.primary?.id).toBe("gemini-weekly");
+
+    const claude = selectDualQuotaBuckets(buckets, "antigravity/claude-sonnet-4-6");
+    expect(claude.fiveHour?.id).toBe("3p-5h");
+    expect(claude.weekly?.id).toBe("3p-weekly");
+    expect(claude.primary?.id).toBe("3p-weekly");
+
+    const weeklyOnly = selectDualQuotaBuckets(
+      [{ id: "3p-weekly", label: "Claude and GPT models", windowLabel: "weekly", remainingFraction: 0.7 }],
+      "antigravity/claude-sonnet-4-6",
+    );
+    expect(weeklyOnly.fiveHour).toBeUndefined();
+    expect(weeklyOnly.weekly?.id).toBe("3p-weekly");
+
+    expect(resolveQuotaRingStage(0.8)).toBe("high");
+    expect(resolveQuotaRingStage(0.31)).toBe("medium");
+    expect(resolveQuotaRingStage(0.2)).toBe("low");
+    expect(new Set([
+      INNER_RING_GRADIENTS.high.join("-"),
+      INNER_RING_GRADIENTS.medium.join("-"),
+      INNER_RING_GRADIENTS.low.join("-"),
+    ]).size).toBe(3);
   });
 
   test("persists and restores Antigravity status snapshot immediately on reopen", () => {
