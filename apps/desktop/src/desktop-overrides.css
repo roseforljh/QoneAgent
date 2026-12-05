@@ -233,6 +233,19 @@ body {
   font-size: .92em;
   font-weight: 400;
 }
+/* 同轮已编辑文件与下方交付文件相邻时合并为一张连续卡片，避免两层重叠边框。 */
+[data-slot="run-file-changes"]:has(+ [data-slot="delivered-files"][data-mergeable="true"]) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+[data-slot="run-file-changes"] + [data-slot="delivered-files"][data-mergeable="true"] {
+  margin-top: 0;
+}
+[data-slot="run-file-changes"] + [data-slot="delivered-files"][data-mergeable="true"] > [data-slot="delivered-file-list"]:first-child {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 
 .aui-thread-root [data-slot="image-preview"] img { max-height: min(28rem, 46dvh); }
 .aui-thread-root .q-message-user-attachments {

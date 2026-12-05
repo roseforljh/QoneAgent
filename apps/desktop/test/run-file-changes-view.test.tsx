@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { useStore } from "../src/store";
 import { RunFileChangesCard } from "../src/components/assistant-ui/elements/run-file-tree";
 import { RunFileChangesAttachment } from "../src/components/assistant-ui/run-file-changes-attachment";
+import { DeliveredFiles } from "../src/components/assistant-ui/delivered-files";
 import { RunChangesPanel } from "../src/components/assistant-ui/run-changes-panel";
 import type { RunFileChanges } from "../src/components/assistant-ui/run-file-changes";
 
@@ -11,6 +12,7 @@ const changes: RunFileChanges = { nodes: [{ path: "src/A.ts", name: "A.ts", dept
 test("completed summary is a resource card, not repeated activity disclosures", () => {
   const markup = renderToStaticMarkup(<RunFileChangesCard changes={changes} onReview={() => {}} />);
   expect(markup).toContain('data-slot="run-file-changes"');
+  expect(markup).not.toContain("max-w-2xl");
   expect(markup).toContain("Edited A.ts");
   expect(markup).toContain("View changes");
   expect(markup).toContain("+18");
@@ -105,5 +107,27 @@ test("attachment only renders on the completed run's last assistant message, nev
     expect(renderToStaticMarkup(<RunFileChangesAttachment messageId="final" runId="r2" />)).toBe("");
     serverState.activeRunId = "r1";
     expect(renderToStaticMarkup(<RunFileChangesAttachment messageId="final" runId="r1" />)).toBe("");
+  } finally { Object.assign(serverState, original); }
+});
+
+test("delivered plain files share one mergeable card list while leading media stays separate", () => {
+  const serverState = useStore.getInitialState();
+  const original = { ...serverState };
+  try {
+    Object.assign(serverState, {
+      artifacts: [
+        { id: "a1", sessionId: "s", runId: "r1", type: "file", name: "first.csv", path: "C:\\first.csv", size: 1024, createdAt: 1 },
+        { id: "a2", sessionId: "s", runId: "r1", type: "file", name: "second.csv", path: "C:\\second.csv", size: 2048, createdAt: 2 },
+        { id: "a3", sessionId: "s", runId: "r2", type: "image", name: "shot.png", path: "C:\\shot.png", size: 4096, createdAt: 3 },
+      ],
+    });
+    const plainMarkup = renderToStaticMarkup(<DeliveredFiles runIds={["r1"]} />);
+    expect(plainMarkup).toContain('data-slot="delivered-files" data-mergeable="true"');
+    expect(plainMarkup.match(/data-slot="delivered-file-list"/g)).toHaveLength(1);
+    expect(plainMarkup.match(/data-slot="delivered-file-row"/g)).toHaveLength(2);
+
+    const mediaMarkup = renderToStaticMarkup(<DeliveredFiles runIds={["r2"]} />);
+    expect(mediaMarkup).toContain('data-slot="delivered-files"');
+    expect(mediaMarkup).not.toContain('data-mergeable="true"');
   } finally { Object.assign(serverState, original); }
 });

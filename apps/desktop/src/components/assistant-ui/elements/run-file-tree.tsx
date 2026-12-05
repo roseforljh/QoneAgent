@@ -1,5 +1,5 @@
 import { useId, useState, type ReactElement } from "react";
-import { CodexChevronRightIcon, CodexPenLineIcon } from "../execution-icons";
+import { CodexPenLineIcon } from "../execution-icons";
 import { CodexIcon } from "../../ui/CodexIcon";
 import chevronDown from "../../../assets/codex-icons/chevron-down-md-light-16.svg";
 import { Collapsible, CollapsibleTrigger } from "../../ui/collapsible";
@@ -53,15 +53,14 @@ export function RunFileChangesCard({ changes, onReview, onOpenFile, displayPath,
   const header = <button type="button" aria-label={locale === "en" ? "View changed files" : "查看变更文件"} onClick={() => onReview?.(single?.path)} disabled={!onReview}
     className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm text-start focus-visible:outline-2 focus-visible:outline-ring">
     <CodexPenLineIcon className="size-4 shrink-0 text-foreground/60" aria-hidden="true" />
-    <span className="min-w-0 flex-1">
-      <span className="block truncate text-[13px] font-medium">{title}</span>
-      <span className="group-hover/changes:hidden group-focus-within/changes:hidden"><ChangeCounts additions={changes.totalAdditions} deletions={changes.totalDeletions} /></span>
-      <span className="hidden items-center gap-1 text-xs text-foreground/60 group-hover/changes:inline-flex group-focus-within/changes:inline-flex">{reviewLabel}<CodexChevronRightIcon className="size-3" /></span>
+    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+      <span className="truncate text-[13px] font-medium text-foreground/90">{title}</span>
+      <ChangeCounts additions={changes.totalAdditions} deletions={changes.totalDeletions} />
     </span>
   </button>;
   return <Collapsible open={expanded} onOpenChange={setExpanded} asChild>
-    <section data-slot="run-file-changes" className="mt-3 w-full min-w-0 max-w-2xl overflow-hidden rounded-xl border border-border/60 bg-muted/15">
-      <div className="group/changes flex min-w-0 items-center gap-3 px-3 py-2.5">
+    <section data-slot="run-file-changes" className="mt-3 w-full min-w-0 overflow-hidden rounded-xl border border-border/60 bg-muted/15">
+      <div className="group/changes flex min-h-10 min-w-0 items-center gap-3 px-3 py-2">
         {single ? fileMenu(single, header) : header}
         <button type="button" onClick={() => onReview?.(single?.path)} disabled={!onReview}
           className="shrink-0 rounded-md border border-border/60 px-2 py-1 text-xs text-foreground/70 transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">{reviewLabel}</button>

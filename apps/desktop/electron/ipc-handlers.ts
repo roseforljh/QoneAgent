@@ -1,5 +1,7 @@
 import type { AppWindow } from "./app-window";
 import { ipcMain, shell } from "electron";
+import fs from "node:fs";
+import path from "node:path";
 import { SidecarManager } from "./sidecar";
 import { TerminalManager } from "./terminal-manager";
 import { BrowserDockManager } from "./browser-dock-manager";
@@ -185,7 +187,7 @@ export function registerIpcHandlers(
         return;
       }
       case "shell_show_item_in_folder": {
-        shell.showItemInFolder(args.path);
+        await revealPathInFolder(args.path);
         return;
       }
       case "update_check": {
@@ -203,4 +205,44 @@ export function registerIpcHandlers(
         throw new Error(`unknown command: ${cmd}`);
     }
   });
+}
+
+/** 优先在文件夹中定位目标；目标已被重命名或删除时，回退打开最近的已存在父目录。 */
+export async function revealPathInFolder(
+  targetPath: string,
+  shellOps: Pick<typeof shell, "showItemInFolder" | "openPath"> = shell,
+): Promise<void> {
+  if (typeof targetPath !== "string" || !targetPath.trim()) {
+    throw new Error("Path does not exist");
+  }
+  const resolved = path.resolve(targetPath);
+  let exists = false;
+  try {
+    fs.lstatSync(resolved);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    shellOps.showItemInFolder(resolved);
+    return;
+  }
+  let current = path.dirname(resolved);
+  while (true) {
+    let isDir = false;
+    try {
+      isDir = fs.statSync(current).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (isDir) {
+      const error = await shellOps.openPath(current);
+      if (error) throw new Error(error);
+      return;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  throw new Error(`Directory not found: ${resolved}`);
 }

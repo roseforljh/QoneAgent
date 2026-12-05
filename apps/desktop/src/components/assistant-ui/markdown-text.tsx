@@ -4,7 +4,7 @@ import { memo, useRef, useState, type ComponentProps } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { MathBlock } from "./elements/math-block";
-import { MarkdownText as OfficialMarkdownText } from "./elements/markdown-text";
+import { MarkdownText as OfficialMarkdownText, normalizeTableCellProps } from "./elements/markdown-text";
 import { MarkdownLink } from "./markdown-link";
 import { MarkdownImage, MarkdownParagraph } from "./markdown-local-media";
 export { citationSource } from "./markdown-link";
@@ -42,7 +42,7 @@ function MarkdownTable({ className, children, ...props }: ComponentProps<"table"
   };
 
   return (
-    <div className="group/table relative isolate my-3.5 overflow-hidden rounded-lg border border-border/60 dark:border-border/40 bg-card/20 shadow-2xs">
+    <div className="group/table relative isolate my-3.5 w-fit max-w-full overflow-hidden rounded-lg border border-border/60 dark:border-border/40 bg-card/20 shadow-2xs">
       <button
         type="button"
         onClick={copy}
@@ -52,7 +52,7 @@ function MarkdownTable({ className, children, ...props }: ComponentProps<"table"
         {isCopied ? <CheckIcon className="size-3.5 text-emerald-500" /> : <CopyIcon className="size-3.5" />}
       </button>
       <div className="overflow-x-auto">
-        <table ref={ref} className={cn("aui-md-table w-full border-separate border-spacing-0", className)} {...props}>
+        <table ref={ref} className={cn("aui-md-table w-auto border-separate border-spacing-0 tabular-nums [&_tbody_tr:last-child>td]:border-b-0", className)} {...props}>
           {children}
         </table>
       </div>
@@ -88,8 +88,14 @@ const defaultComponents = memoizeMarkdownComponents({
   ol: ({ className, ...props }) => <ol className={cn("aui-md-ol marker:text-muted-foreground/60 my-2.5 ms-5 list-decimal space-y-1 leading-relaxed text-foreground/90 [&>li]:mt-0.5", className)} {...props} />,
   hr: ({ className, ...props }) => <hr className={cn("aui-md-hr border-border/40 my-4", className)} {...props} />,
   table: ({ className, ...props }) => <MarkdownTable className={className} {...props} />,
-  th: ({ className, ...props }) => <th className={cn("aui-md-th bg-muted/40 border-b border-border/50 px-3.5 py-2 text-start font-semibold text-foreground/85 [[align=center]]:text-center [[align=right]]:text-right", className)} {...props} />,
-  td: ({ className, ...props }) => <td className={cn("aui-md-td border-b border-border/30 px-3.5 py-2 text-start text-foreground/80 [[align=center]]:text-center [[align=right]]:text-right", className)} {...props} />,
+  th: ({ className, ...props }) => {
+    const { alignClass, style, rest } = normalizeTableCellProps(props);
+    return <th className={cn("aui-md-th bg-muted/40 border-b border-border/50 px-4 py-2 align-top text-start font-semibold text-foreground/85", alignClass, className)} style={style} {...rest} />;
+  },
+  td: ({ className, ...props }) => {
+    const { alignClass, style, rest } = normalizeTableCellProps(props);
+    return <td className={cn("aui-md-td border-b border-border/30 px-4 py-2 align-top text-start text-foreground/80", alignClass, className)} style={style} {...rest} />;
+  },
   tr: ({ className, ...props }) => <tr className={cn("aui-md-tr m-0 p-0 transition-colors hover:bg-foreground/[0.02]", className)} {...props} />,
   li: ({ className, ...props }) => <li className={cn("aui-md-li leading-relaxed", className)} {...props} />,
   strong: ({ className, ...props }) => <strong className={cn("aui-md-strong font-semibold text-foreground", className)} {...props} />,

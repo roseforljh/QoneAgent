@@ -11,7 +11,7 @@ import { BARE_URL_PATTERN, remarkQoneGfm } from "../../../lib/markdown-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { normalizeMathDelimiters, escapeCurrencyDollars } from "@assistant-ui/react-markdown";
-import { type FC, forwardRef, memo, type ReactNode, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type FC, forwardRef, memo, type ReactNode, useMemo, useRef, useState } from "react";
 import { TextMessagePartProvider, useMessagePartText, type TextMessagePartProps } from "@assistant-ui/react";
 import { splitMarkdownBlocks, type MarkdownBlockState } from "../../../lib/markdown-blocks";
 import { useSmoothText } from "../../../lib/use-smooth-text";
@@ -28,6 +28,23 @@ import { useStore } from "../../../store";
 import { useLocale } from "../../../localization";
 import { markdownUrlTransform, remarkMarkdownFileReferences } from "../../../lib/markdown-file-reference";
 import { MarkdownLink } from "../markdown-link";
+
+/** 规范化 GFM 表格单元格对齐：全宽表格首列保持起始对齐，避免 |---:| 造成左侧大片留白。 */
+export function normalizeTableCellProps<T extends ComponentProps<"th"> | ComponentProps<"td">>(props: T) {
+  const { align, style, ...rest } = props;
+  const resolvedAlign = align ?? style?.textAlign;
+  const alignClass = resolvedAlign === "center"
+    ? "text-center"
+    : resolvedAlign === "right" || resolvedAlign === "end"
+      ? "not-first:text-right"
+      : undefined;
+  let nextStyle = style;
+  if (style && "textAlign" in style) {
+    const { textAlign: _textAlign, ...otherStyles } = style;
+    nextStyle = Object.keys(otherStyles).length > 0 ? otherStyles : undefined;
+  }
+  return { alignClass, style: nextStyle, rest };
+}
 
 type MarkdownNode = { type?: string; value?: string; children?: MarkdownNode[] };
 
@@ -301,34 +318,44 @@ const defaultComponents = memoizeMarkdownComponents({
     />
   ),
   table: ({ className, ...props }) => (
-    <div className="aui-md-table-wrapper my-3 overflow-x-auto">
+    <div className="aui-md-table-wrapper my-3 w-fit max-w-full overflow-x-auto">
       <table
         className={cn(
-          "aui-md-table w-full border-separate border-spacing-0",
+          "aui-md-table w-auto border-separate border-spacing-0 tabular-nums",
           className,
         )}
         {...props}
       />
     </div>
   ),
-  th: ({ className, ...props }) => (
-    <th
-      className={cn(
-        "aui-md-th bg-muted px-3 py-1.5 text-start font-medium first:rounded-ss-lg last:rounded-se-lg [[align=center]]:text-center [[align=right]]:text-right",
-        className,
-      )}
-      {...props}
-    />
-  ),
-  td: ({ className, ...props }) => (
-    <td
-      className={cn(
-        "aui-md-td border-muted-foreground/20 border-s border-b px-3 py-1.5 text-start last:border-e [[align=center]]:text-center [[align=right]]:text-right",
-        className,
-      )}
-      {...props}
-    />
-  ),
+  th: ({ className, ...props }) => {
+    const { alignClass, style, rest } = normalizeTableCellProps(props);
+    return (
+      <th
+        className={cn(
+          "aui-md-th bg-muted px-3 py-1.5 align-top text-start font-medium first:rounded-ss-lg last:rounded-se-lg",
+          alignClass,
+          className,
+        )}
+        style={style}
+        {...rest}
+      />
+    );
+  },
+  td: ({ className, ...props }) => {
+    const { alignClass, style, rest } = normalizeTableCellProps(props);
+    return (
+      <td
+        className={cn(
+          "aui-md-td border-muted-foreground/20 border-s border-b px-3 py-1.5 align-top text-start last:border-e",
+          alignClass,
+          className,
+        )}
+        style={style}
+        {...rest}
+      />
+    );
+  },
   tr: ({ className, ...props }) => (
     <tr
       className={cn(
