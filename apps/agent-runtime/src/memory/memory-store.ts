@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { SettingsRepo } from "@qone/database";
-import { MEMORY_PREFERENCE_MAX_LENGTH, MEMORY_AUTOMATIC_PREFERENCES_PER_SCOPE, type MemoryNoteInfo, type MemoryPreferenceScope, type MemoryStateInfo, type MemorySummaryInfo } from "@qone/protocol";
+import { MEMORY_PREFERENCE_MAX_LENGTH, MEMORY_AUTOMATIC_PREFERENCES_PER_SCOPE, type MemoryNoteInfo, type MemoryObservationInfo, type MemoryPageInfo, type MemoryPreferenceScope, type MemoryStateInfo, type MemorySummaryInfo } from "@qone/protocol";
 import { runtimeError } from "../runtime-localization.js";
 import type { StoredAutomaticPreference } from "./memory-automatic-preferences.js";
+import type { StoredSessionChunks } from "./memory-chunks.js";
 
 export const MEMORY_SOURCE_WINDOW_MS = 30 * 24 * 60 * 60_000;
 
@@ -41,6 +42,9 @@ const KEY = {
   notes: "memory.notes",
   summaries: "memory.summaries",
   overview: "memory.overview",
+  observations: "memory.observations",
+  pages: "memory.pages",
+  chunks: "memory.chunks",
   reviewed: "memory.reviewedPreferences",
   stats: "memory.stats",
 } as const;
@@ -138,6 +142,11 @@ export class MemoryStore {
     const old = all[id];
     if (!old) throw runtimeError("memory.deleted");
     this.putSummaries({ ...all, [id]: { ...old, content: "", generatedAt: Math.max(Date.now(), old.generatedAt + 1) } });
+    const chunks = this.allChunks();
+    if (id in chunks) {
+      const { [id]: _removed, ...rest } = chunks;
+      this.putChunks(rest);
+    }
     this.advance();
   }
 
@@ -148,6 +157,38 @@ export class MemoryStore {
 
   setOverview(value: Overview | undefined) {
     this.repo.set(KEY.overview, value ?? null);
+  }
+
+  observations(): MemoryObservationInfo[] {
+    return this.repo.get<MemoryObservationInfo[]>(KEY.observations) ?? [];
+  }
+
+  setObservations(items: MemoryObservationInfo[]) {
+    this.repo.set(KEY.observations, items);
+  }
+
+  pages(): MemoryPageInfo[] {
+    return this.repo.get<MemoryPageInfo[]>(KEY.pages) ?? [];
+  }
+
+  page(slug: string): MemoryPageInfo | undefined {
+    return this.pages().find((item) => item.slug === slug);
+  }
+
+  setPages(items: MemoryPageInfo[]) {
+    this.repo.set(KEY.pages, items);
+  }
+
+  allChunks(): Record<string, StoredSessionChunks> {
+    return this.repo.get<Record<string, StoredSessionChunks>>(KEY.chunks) ?? {};
+  }
+
+  chunks(sessionId: string): StoredSessionChunks | undefined {
+    return this.allChunks()[sessionId];
+  }
+
+  putChunks(items: Record<string, StoredSessionChunks>) {
+    this.repo.set(KEY.chunks, items);
   }
 
   automaticPreferences(isLive: (item: StoredAutomaticPreference) => boolean = () => true): StoredAutomaticPreference[] {
@@ -194,13 +235,26 @@ export class MemoryStore {
     const stats = this.repo.get<Stats>(KEY.stats) ?? { calls: 0, tokens: 0 };
     const overview = this.overview();
     const summaries = this.summaries();
+    const observations = this.observations();
+    const pages = this.pages();
     return {
       enabled: this.settings().enabled,
       overview: overview && { content: overview.content, generatedAt: overview.generatedAt },
       summaries,
       notes: this.notes(),
       automaticPreferences: this.automaticPreferences(isLive).map(({ keys: _keys, ...item }) => item),
-      stats: { ...stats, lastUpdatedAt: Math.max(0, overview?.generatedAt ?? 0, ...summaries.map((item) => item.generatedAt)) },
+      observations,
+      pages,
+      stats: {
+        ...stats,
+        lastUpdatedAt: Math.max(
+          0,
+          overview?.generatedAt ?? 0,
+          ...summaries.map((item) => item.generatedAt),
+          ...observations.map((item) => item.updatedAt),
+          ...pages.map((item) => item.updatedAt),
+        ),
+      },
     };
   }
 }

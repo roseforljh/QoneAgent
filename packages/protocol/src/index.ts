@@ -433,6 +433,28 @@ export interface MemoryAutomaticPreference {
 export interface MemoryNoteInfo { id: string; content: string; origin: "manual" | "chat"; createdAt: number; updatedAt: number; preference?: MemoryPreferenceScope }
 /** One idle conversation's task summary; the id is the session id. */
 export interface MemorySummaryInfo { id: string; title: string; content: string; sourceUpdatedAt: number; generatedAt: number; workspaceId?: string }
+/** 观察条目的一条来源证据，指向会话或笔记。 */
+export interface MemoryObservationEvidence { id: string; quote: string; at: number }
+/** 带证据计数的增量观察，支持随新对话不断强化或修正。 */
+export interface MemoryObservationInfo {
+  id: string;
+  topic: string;
+  content: string;
+  workspaceId?: string;
+  proofCount: number;
+  evidence: MemoryObservationEvidence[];
+  firstSeenAt: number;
+  updatedAt: number;
+}
+/** 按主题拆分的常驻记忆页面，读取无需调用模型。 */
+export interface MemoryPageInfo {
+  slug: string;
+  title: string;
+  content: string;
+  workspaceId?: string;
+  sourceIds: string[];
+  updatedAt: number;
+}
 export interface MemoryStateInfo {
   enabled: boolean;
   modelId?: string;
@@ -440,6 +462,8 @@ export interface MemoryStateInfo {
   summaries: MemorySummaryInfo[];
   notes: MemoryNoteInfo[];
   automaticPreferences?: MemoryAutomaticPreference[];
+  observations?: MemoryObservationInfo[];
+  pages?: MemoryPageInfo[];
   stats: { calls: number; tokens: number; lastUpdatedAt: number };
 }
 

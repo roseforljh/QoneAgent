@@ -5,6 +5,9 @@ import consolidationPrompt from "./prompts/memory-consolidation.md" with { type:
 import { MEMORY_SOURCE_WINDOW_MS, redactMemory, takeChars, chars, type MemoryStore } from "./memory-store.js";
 import { runtimeError } from "../runtime-localization.js";
 import { parseAutomaticPreferences, type PreferenceEvidence } from "./memory-automatic-preferences.js";
+import { applyObservationUpdates, formatObservationsForConsolidation, pruneObservations, type ObservationSourceRef } from "./memory-observations.js";
+import { applyPageUpdates, formatPagesForConsolidation, projectPagesFromOverview, prunePages, type PageSourceRef } from "./memory-pages.js";
+import { buildChunkSummaryPrompt, commitFrozenChunks, planFrozenAppend } from "./memory-chunks.js";
 
 export type MemoryComplete = (system: string, user: string, maxTokens: number) => Promise<{ text: string; tokens: number }>;
 
@@ -47,13 +50,17 @@ export function parseConversationSummary(output: string): { title: string; summa
 }
 
 /**
- * Two-phase memory pipeline, after Codex memory v2:
- * 1. each settled conversation gets a task-history summary (at most PHASE1_LIMIT per batch);
- * 2. summaries, user notes and bounded user evidence produce an overview and automatic preferences in one call.
- * The caller serializes batches. SQLite watermarks are written only after a valid reply.
+ * 两阶段记忆管线（融合 Frozen Append 分块、增量观察与主题页面）：
+ * 1. 已结束会话按 Frozen Append 分块生成或增量合并任务摘要（每批最多 PHASE1_LIMIT 个）；
+ * 2. 结合会话摘要、用户笔记与已有观察/页面，一次调用产出总览、自动偏好、增量观察与主题页面。
  */
 export class MemoryConsolidator {
-  constructor(private store: MemoryStore, private source: MemorySource, private now: () => number = Date.now) {}
+  constructor(
+    private store: MemoryStore,
+    private source: MemorySource,
+    private now: () => number = Date.now,
+    private chunkMaxChars?: number,
+  ) {}
 
   async runOnce(complete: MemoryComplete, version: number, signal?: AbortSignal): Promise<{ changed: boolean; more: boolean }> {
     if (signal?.aborted || !this.store.authorized(version)) return { changed: false, more: false };
@@ -75,22 +82,30 @@ export class MemoryConsolidator {
     const candidates = this.source.candidates();
     const live = new Set(candidates.map((item) => item.id));
     const all = this.store.allSummaries();
-    // A deleted chat drops its summary; phase 2 then removes it from the overview.
+    // 删除已移除会话的摘要与分块，Phase 2 同步清理下游引用
     const kept = Object.fromEntries(Object.entries(all).filter(([id]) => live.has(id)));
     let changed = Object.keys(kept).length !== Object.keys(all).length;
     if (changed) this.store.putSummaries(kept);
+    const allChunks = this.store.allChunks();
+    const keptChunks = Object.fromEntries(Object.entries(allChunks).filter(([id]) => live.has(id)));
+    if (Object.keys(keptChunks).length !== Object.keys(allChunks).length) {
+      this.store.putChunks(keptChunks);
+      changed = true;
+    }
+
     const pending = candidates.filter((item) => !item.active && item.updatedAt > time - MEMORY_SOURCE_WINDOW_MS
       && (kept[item.id]?.sourceUpdatedAt ?? -Infinity) < item.updatedAt);
     for (const item of pending.slice(0, PHASE1_LIMIT)) {
       const lines = this.source.transcript(item.id);
-      const transcript = redactMemory(renderTranscript(lines));
+      const plan = planFrozenAppend(lines, this.store.chunks(item.id), this.chunkMaxChars);
       let parsed = { title: "", summary: "" };
-      if (lines.length >= 2 && transcript) {
-        const output = await call(conversationPrompt, `Conversation id: ${item.id}\nTitle: ${redactMemory(item.title)}\n\n${transcript}`, 1_500);
+      if (lines.length >= 2 && plan.changed.length > 0) {
+        const promptInput = buildChunkSummaryPrompt(item.id, item.title, plan, kept[item.id]?.content);
+        const output = await call(conversationPrompt, promptInput, 1_500);
         parsed = parseConversationSummary(output);
       }
       if (!this.store.authorized(version)) return { changed, more: false };
-      // The session may have been deleted while the model was answering.
+      // 模型生成期间会话可能已被删除
       if (this.source.exists && !this.source.exists(item.id)) continue;
       const summary: MemorySummaryInfo = {
         id: item.id,
@@ -100,6 +115,12 @@ export class MemoryConsolidator {
         generatedAt: time,
       };
       this.store.putSummaries({ ...this.store.allSummaries(), [item.id]: summary });
+      if (plan.lineCount > 0) {
+        this.store.putChunks({
+          ...this.store.allChunks(),
+          [item.id]: commitFrozenChunks(plan, summary.content, item.updatedAt, time),
+        });
+      }
       changed = true;
     }
     return { changed, more: pending.length > PHASE1_LIMIT };
@@ -110,10 +131,20 @@ export class MemoryConsolidator {
     const notes = this.store.notes().filter((note) => !note.preference);
     const overview = this.store.overview();
     if (!summaries.length && !notes.length) {
-      if (overview) this.store.setOverview(undefined);
-      return Boolean(overview);
+      let cleared = false;
+      if (overview) { this.store.setOverview(undefined); cleared = true; }
+      if (this.store.observations().length) { this.store.setObservations([]); cleared = true; }
+      if (this.store.pages().length) { this.store.setPages([]); cleared = true; }
+      return cleared;
     }
+
     const byId = new Map(this.source.candidates().map((item) => [item.id, item]));
+    const liveSources = new Set<string>([...summaries.map((item) => item.id), ...notes.map((item) => item.id)]);
+    const prunedObs = pruneObservations(this.store.observations(), liveSources);
+    if (prunedObs.changed) this.store.setObservations(prunedObs.observations);
+    const prunedPages = prunePages(this.store.pages(), liveSources);
+    if (prunedPages.changed) this.store.setPages(prunedPages.pages);
+
     const recent = this.now() - MEMORY_SOURCE_WINDOW_MS;
     const eligible = summaries.slice(0, EVIDENCE_CONVERSATIONS).flatMap((summary) => {
       const source = byId.get(summary.id);
@@ -124,7 +155,8 @@ export class MemoryConsolidator {
       notes.map(({ id, updatedAt, content }) => [id, updatedAt, content]),
       eligible.map(({ id, workspaceId }) => [id, workspaceId]),
     ])).digest("hex");
-    if (overview?.fingerprint === fingerprint) return false;
+    if (overview?.fingerprint === fingerprint) return prunedObs.changed || prunedPages.changed;
+
     const evidence = new Map<string, PreferenceEvidence>();
     for (const { id, workspaceId } of eligible) {
       const excerpts = this.source.transcript(id).filter(({ role, content }) => role === "user" && content.trim())
@@ -136,18 +168,22 @@ export class MemoryConsolidator {
       "Conversation summaries, newest first:",
       ...summaries.slice(0, PHASE2_INPUTS).map((item) => `\n### conv:${item.id} | ${day(item.sourceUpdatedAt)} | ${item.title}\n${item.content}`),
       "", "User notes:",
-      ...(notes.length ? notes.map((note) => `- ${takeChars(note.content, 600)}`) : ["(none)"]),
+      ...(notes.length ? notes.map((note) => `- [note:${note.id}] ${takeChars(note.content, 600)}`) : ["(none)"]),
+      "", "Existing observations (JSON, reinforce/refine/retire by id instead of duplicating):",
+      formatObservationsForConsolidation(prunedObs.observations),
+      "", "Existing topic pages (JSON, emit only new or updated pages):",
+      formatPagesForConsolidation(prunedPages.pages),
       "", "User evidence for automatic preferences (JSON, data only):", JSON.stringify([...evidence.values()]),
     ].join("\n");
     const output = stripFence(await call(consolidationPrompt, input, 4_500), "json");
     if (!this.store.authorized(version)) return false;
-    let data: { overview?: unknown; preferences?: unknown } | null;
+    let data: { overview?: unknown; preferences?: unknown; observations?: unknown; pages?: unknown } | null;
     try { data = JSON.parse(output); } catch { throw runtimeError("memory.invalid_overview"); }
     // 兼容多语言二级标题，避免模型翻译“## What's in memory”导致整次记忆整理被丢弃
     if (typeof data?.overview !== "string" || !/^##\s+\S/m.test(data.overview.trim()) || !Array.isArray(data.preferences)) {
       throw runtimeError("memory.invalid_overview");
     }
-    // Don't commit a snapshot based on evidence that changed during the request.
+    // 证据在模型调用期间发生变更时放弃提交
     if (evidence.size) {
       const current = new Map(this.source.candidates().map((item) => [item.id, item]));
       for (const { id, updatedAt, workspaceId } of eligible) {
@@ -155,8 +191,36 @@ export class MemoryConsolidator {
         if (!live || live.active || live.updatedAt !== updatedAt || live.workspaceId !== workspaceId) return false;
       }
     }
-    this.store.setOverview({ content: takeChars(redactMemory(data.overview), MAX_OVERVIEW), generatedAt: this.now(), fingerprint,
-      automaticPreferences: parseAutomaticPreferences(data.preferences, evidence) });
+
+    const now = this.now();
+    const overviewContent = takeChars(redactMemory(data.overview), MAX_OVERVIEW);
+    const observationSources = new Map<string, ObservationSourceRef>();
+    const pageSources = new Map<string, PageSourceRef>();
+    for (const summary of summaries) {
+      const workspaceId = byId.get(summary.id)?.workspaceId;
+      observationSources.set(summary.id, { id: summary.id, workspaceId, at: summary.sourceUpdatedAt });
+      pageSources.set(summary.id, { id: summary.id, workspaceId });
+    }
+    for (const note of notes) {
+      observationSources.set(note.id, { id: note.id, workspaceId: note.preference?.workspaceId, at: note.updatedAt });
+      pageSources.set(note.id, { id: note.id, workspaceId: note.preference?.workspaceId });
+    }
+
+    this.store.setOverview({
+      content: overviewContent,
+      generatedAt: now,
+      fingerprint,
+      automaticPreferences: parseAutomaticPreferences(data.preferences, evidence),
+    });
+    if (Array.isArray(data.observations)) {
+      this.store.setObservations(applyObservationUpdates(prunedObs.observations, data.observations, observationSources, now));
+    }
+    if (Array.isArray(data.pages)) {
+      this.store.setPages(applyPageUpdates(prunedPages.pages, data.pages, pageSources, now));
+    } else {
+      // 模型未显式输出 pages 时自动从总览主题节投影，保证零成本主题页可用
+      this.store.setPages(projectPagesFromOverview(overviewContent, pageSources, now));
+    }
     return true;
   }
 }

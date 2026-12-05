@@ -5,6 +5,7 @@ type Namespace = { name: string; description: string };
 const REACH_TOOLS = new Set(["qone_bilibili_search", "qone_youtube_search", "qone_github_public", "qone_rss_read", "qone_v2ex", "qone_podcast_transcribe"]);
 const REACH: Namespace = { name: "reach", description: "Public web data without a browser: GitHub API, V2EX, Bilibili and YouTube search, RSS feeds, podcast transcription" };
 const APP_MEDIA: Namespace = { name: "app_media", description: "Download, inspect and list videos from Douyin, Bilibili, YouTube and other video apps" };
+const MEMORY_EXPLORE: Namespace = { name: "memory_explore", description: "Browse living topic pages (list_pages, read_page) and run time-bounded or token-budgeted memory search (since, until, max_tokens)" };
 const BROWSER: Namespace = { name: "browser", description: "Qone built-in browser and OpenCLI site adapters — use only when web search, direct URL fetch, or service MCPs cannot cover login, anti-bot, or interactive rendering" };
 // 已连接的通用网页搜索/抓取 MCP 核心工具直接声明，避免模型因搜不到工具而默认打开浏览器。
 const DIRECT_WEB_MCP_TOOLS = new Set([
@@ -57,6 +58,7 @@ export function namespaceFor(tool: ToolDefinition, servers?: Namespace): Namespa
   }
   if (isBuiltInBrowserToolName(tool.name)) return BROWSER;
   if (REACH_TOOLS.has(tool.name)) return REACH;
+  if (tool.name === "qone_memory_explore") return MEMORY_EXPLORE;
   if (tool.name.startsWith("qone_douyin_") || tool.name.startsWith("qone_app_")) return APP_MEDIA;
   if (tool.name.startsWith("server_") && servers) return servers;
   return undefined;

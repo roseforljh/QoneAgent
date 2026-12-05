@@ -3,8 +3,10 @@ import type { SettingsRepo } from "@qone/database";
 import { MEMORY_AUTOMATIC_PREFERENCES_PER_SCOPE, MEMORY_PREFERENCE_MAX_LENGTH } from "@qone/protocol";
 import { MEMORY_SOURCE_WINDOW_MS, MemoryStore } from "../src/memory/memory-store";
 import { MemoryConsolidator } from "../src/memory/memory-consolidator";
-import { MemoryService, MEMORY_TOOL } from "../src/memory/memory-service";
+import { MemoryService, MEMORY_EXPLORE_TOOL, MEMORY_TOOL } from "../src/memory/memory-service";
 import { memoryAddition } from "../src/memory/memory-context";
+import { applyToolExposure } from "../src/tool-exposure";
+import { computeBridgeToolsSignature } from "../src/antigravity/mcp-bridge";
 
 function repo() {
   const values = new Map<string, unknown>();
@@ -265,5 +267,289 @@ describe("memory", () => {
     const added = memoryAddition({ retained: [], rules: [] }, [note], "A")!;
     expect(memoryAddition({ retained: [{ role: "user", content: added.text }], rules: [] }, [note], "A")).toEqual(added);
     expect(memoryAddition({ retained: [{ role: "user", qoneMemoryPreferences: added.preferences }], rules: [] }, [note], "A")).toBeUndefined();
+  });
+
+  test("hybrid search recalls reordered/semantic queries, filters by time window, and enforces token budget", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const now = Date.parse("2026-12-05T12:00:00Z");
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    // 写入多条不同时间与长度的记忆笔记
+    const notes = [
+      { id: "n-old", content: "去年部署数据库迁移脚本使用了 PostgreSQL", origin: "manual" as const, createdAt: now - 20 * DAY, updatedAt: now - 20 * DAY },
+      { id: "n-recent", content: "RayBox 自定义核心源码放在本地仓库，支持快速热重载与连接池复用", origin: "manual" as const, createdAt: now - 2 * DAY, updatedAt: now - 2 * DAY },
+      { id: "n-long-1", content: `RayBox 调优记录一：${"连接池参数与超时阈值排查细节 ".repeat(24).trim()}`, origin: "manual" as const, createdAt: now - 1 * DAY, updatedAt: now - 1 * DAY },
+      { id: "n-long-2", content: `RayBox 调优记录二：${"连接池参数与内存回收策略记录 ".repeat(24).trim()}`, origin: "manual" as const, createdAt: now - 1 * DAY, updatedAt: now - 1 * DAY },
+    ];
+    // 直接写入指定时间戳的笔记以便测试时间窗口
+    for (const note of notes) store.saveNote(note.content);
+    const stored = store.notes();
+    const withTimestamps = stored.map((item) => {
+      const match = notes.find((n) => n.content === item.content)!;
+      return { ...item, createdAt: match.createdAt, updatedAt: match.updatedAt };
+    });
+    // 通过底层 repo 覆写时间戳
+    (store as unknown as { repo: SettingsRepo }).repo.set("memory.notes", withTimestamps);
+
+    const service = new MemoryService({
+      store,
+      now: () => now,
+      source: { candidates: () => [], transcript: () => [] },
+      searchConversations: (_q, _ex, range) => [
+        { id: "c-old", title: "旧迁移记录", content: "PostgreSQL 数据库迁移方案", updatedAt: now - 25 * DAY },
+        { id: "c-new", title: "近一周数据库排查", content: "SQLite 数据库连接锁排查记录", updatedAt: now - 2 * DAY },
+      ].filter((item) => (range?.since === undefined || item.updatedAt >= range.since)
+        && (range?.until === undefined || item.updatedAt <= range.until)),
+      complete: () => async () => ({ text: "", tokens: 0 }),
+      onChange: () => {},
+      onError: () => {},
+    });
+    const run = async (args: Record<string, unknown>, toolName = MEMORY_EXPLORE_TOOL) => {
+      const tool = service.tools("s").find((item) => item.name === toolName);
+      const result = await tool!.execute("t", args as never, undefined, undefined, undefined as never);
+      return JSON.parse((result.content[0] as { text: string }).text);
+    };
+    service.context("s", "帮我查记忆");
+
+    // 验证两全其美缓存保护：qone_memory 保持原直声明 schema，qone_memory_explore 走 deferred 不改主工具列表与 ACP 签名
+    const exposed = applyToolExposure(service.tools("s"));
+    const primary = exposed.tools.find((item) => item.name === MEMORY_TOOL)!;
+    const explore = exposed.tools.find((item) => item.name === MEMORY_EXPLORE_TOOL)!;
+    expect((primary as { exposure?: string }).exposure).toBeUndefined();
+    expect((explore as { exposure?: string }).exposure).toBe("deferred");
+    expect(Object.keys((primary.parameters as { properties: Record<string, unknown> }).properties)).toEqual([
+      "action", "content", "id", "scope", "query", "conversation_id", "evidence",
+    ]);
+    const legacyWithDeferred = applyToolExposure([
+      primary,
+      { name: "qone_rss_read", label: "RSS", description: "rss", parameters: primary.parameters, execute: primary.execute },
+    ]).tools;
+    const currentWithDeferred = applyToolExposure([
+      ...service.tools("s"),
+      { name: "qone_rss_read", label: "RSS", description: "rss", parameters: primary.parameters, execute: primary.execute },
+    ]).tools;
+    expect(computeBridgeToolsSignature(currentWithDeferred)).toBe(computeBridgeToolsSignature(legacyWithDeferred));
+
+    // 原有 qone_memory 的 search 同样直接享受混合检索（换词序可召回）
+    const reordered = await run({ action: "search", query: "热重载 RayBox 本地仓库" }, MEMORY_TOOL);
+    expect(reordered.ok).toBe(true);
+    expect(reordered.memories[0].content).toContain("RayBox 自定义核心源码");
+
+    // 时间范围过滤：近一周只返回最近 7 天内的条目，过滤 20 天前的旧记录
+    const recentOnly = await run({ action: "search", query: "数据库", since: "近一周" });
+    expect(recentOnly.ok).toBe(true);
+    expect(recentOnly.memories).toEqual([]);
+
+    const olderWindow = await run({ action: "search", query: "数据库 迁移", since: "30d", until: "2026-11-20" });
+    expect(olderWindow.ok).toBe(true);
+    expect(olderWindow.memories).toHaveLength(1);
+    expect(olderWindow.memories[0].content).toContain("PostgreSQL");
+
+    // 非法时间范围返回明确错误
+    const invalidTime = await run({ action: "search", query: "RayBox", since: "not-a-date" });
+    expect(invalidTime.ok).toBe(false);
+
+    // Token 预算截断：严格限制返回体积不超预算并标记 truncated
+    const budgeted = await run({ action: "search", query: "RayBox", max_tokens: 150 });
+    expect(budgeted.ok).toBe(true);
+    expect(budgeted.token_budget).toBe(150);
+    expect(budgeted.tokens_used).toBeLessThanOrEqual(150);
+    expect(budgeted.truncated).toBe(true);
+    expect(budgeted.memories.length).toBeGreaterThanOrEqual(1);
+    expect(budgeted.memories.length).toBeLessThan(3);
+
+    // search_conversations 同样支持时间范围过滤与 token 预算
+    const convRecent = await run({ action: "search_conversations", query: "数据库", since: "7d" });
+    expect(convRecent.ok).toBe(true);
+    expect(convRecent.results.map((r: { conversation_id: string }) => r.conversation_id)).toEqual(["c-new"]);
+  });
+
+  test("observations incrementally reinforce, refine, retire, reject forged sources, and prune deleted sessions", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    const sessions = [
+      { id: "s1", title: "S1", updatedAt: NOW - 10, workspaceId: "ws-a" },
+      { id: "s2", title: "S2", updatedAt: NOW - 5, workspaceId: "ws-a" },
+    ];
+    store.putSummaries({
+      s1: { id: "s1", title: "S1", content: "确认后端使用 Bun + SQLite", sourceUpdatedAt: NOW - 10, generatedAt: NOW - 10 },
+    });
+    let phase2Reply = JSON.stringify({
+      overview: OVERVIEW,
+      preferences: [],
+      observations: [
+        { op: "add", topic: "architecture", content: "后端运行在 Bun 与内置 SQLite 上", evidence: [{ id: "s1", quote: "确认后端使用 Bun + SQLite" }] },
+        { op: "add", topic: "forged", content: "伪造来源不应入库", evidence: [{ id: "missing-session", quote: "编造" }] },
+        { op: "add", topic: "secret", content: "密钥 sk-abcdefghijkl 不应入库", evidence: [{ id: "s1", quote: "确认后端使用 Bun + SQLite" }] },
+      ],
+    });
+    const consolidator = new MemoryConsolidator(store, {
+      candidates: () => sessions.slice(0, 1),
+      transcript: () => [{ role: "user", content: "确认后端使用 Bun + SQLite" }, { role: "assistant", content: "收到" }],
+    }, () => NOW);
+    await consolidator.runOnce(async () => ({ text: phase2Reply, tokens: 10 }), store.settings().version);
+
+    expect(store.observations()).toHaveLength(1);
+    const obsId = store.observations()[0]!.id;
+    expect(store.observations()[0]).toMatchObject({ topic: "architecture", proofCount: 1, workspaceId: "ws-a" });
+
+    // 第二轮：新增会话 s2 强化并细化已有观察，proofCount 应从 1 增至 2 且保留 firstSeenAt
+    store.putSummaries({
+      ...store.allSummaries(),
+      s2: { id: "s2", title: "S2", content: "再次确认使用 SQLite WAL 模式", sourceUpdatedAt: NOW - 5, generatedAt: NOW - 5 },
+    });
+    let receivedExistingObs = "";
+    phase2Reply = JSON.stringify({
+      overview: OVERVIEW,
+      preferences: [],
+      observations: [
+        { op: "refine", id: obsId, content: "后端运行在 Bun 与 SQLite WAL 模式下", evidence: [{ id: "s2", quote: "再次确认使用 SQLite WAL 模式" }] },
+      ],
+    });
+    const consolidator2 = new MemoryConsolidator(store, {
+      candidates: () => sessions,
+      transcript: () => [{ role: "user", content: "再次确认" }, { role: "assistant", content: "好的" }],
+    }, () => NOW + 100);
+    await consolidator2.runOnce(async (_sys, user) => {
+      receivedExistingObs = user;
+      return { text: phase2Reply, tokens: 10 };
+    }, store.settings().version);
+
+    expect(receivedExistingObs).toContain(obsId);
+    expect(store.observations()).toHaveLength(1);
+    expect(store.observations()[0]).toMatchObject({
+      id: obsId,
+      content: "后端运行在 Bun 与 SQLite WAL 模式下",
+      proofCount: 2,
+      firstSeenAt: NOW,
+      updatedAt: NOW + 100,
+    });
+
+    // 删除所有支撑会话后自动清理孤儿观察
+    store.forgetSummary("s1");
+    store.forgetSummary("s2");
+    await consolidator2.runOnce(async () => ({ text: phase2Reply, tokens: 1 }), store.settings().version);
+    expect(store.observations()).toEqual([]);
+  });
+
+  test("topic pages support explicit updates, overview fallback projection, workspace isolation, and direct reads", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    const sessions = [
+      { id: "a", title: "A", updatedAt: NOW - 1, workspaceId: "ws-a" },
+      { id: "b", title: "B", updatedAt: NOW - 1, workspaceId: "ws-b" },
+    ];
+    store.putSummaries({
+      a: { id: "a", title: "A", content: "Alpha 架构约定", sourceUpdatedAt: NOW - 1, generatedAt: NOW - 1 },
+      b: { id: "b", title: "B", content: "Beta 部署记录", sourceUpdatedAt: NOW - 1, generatedAt: NOW - 1 },
+    });
+
+    // 1. 兼容回退：未显式返回 pages 时自动从 overview 投影主题页
+    const consolidator = new MemoryConsolidator(store, {
+      candidates: () => sessions,
+      transcript: () => [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+    }, () => NOW);
+    await consolidator.runOnce(async () => ({ text: consolidation(), tokens: 10 }), store.settings().version);
+    expect(store.pages().some((p) => p.slug === "qone")).toBe(true);
+
+    // 2. 显式输出按工作区隔离的 pages，并通过 list_pages / read_page 零 LLM 成本读取
+    store.saveNote("触发新一轮巩固");
+    await consolidator.runOnce(async () => ({
+      text: JSON.stringify({
+        overview: OVERVIEW,
+        preferences: [],
+        pages: [
+          { slug: "architecture", title: "架构约定", content: "前端使用 React，后端使用 Bun Runtime。", source_ids: ["a"] },
+          { slug: "beta-ops", title: "Beta 运维", content: "仅 Beta 工作区可见的运维页面。", source_ids: ["b"] },
+          { slug: "global-guide", title: "全局规范", scope: "global", content: "所有工作区通用的测试规范。", source_ids: ["a", "b"] },
+        ],
+      }),
+      tokens: 10,
+    }), store.settings().version);
+
+    const service = new MemoryService({
+      store,
+      now: () => NOW,
+      source: { candidates: () => sessions, transcript: () => [] },
+      workspaceOf: (id) => id === "cur-a" ? "ws-a" : id === "cur-b" ? "ws-b" : sessions.find((s) => s.id === id)?.workspaceId,
+      searchConversations: () => [],
+      complete: () => async () => { throw new Error("read_page/list_pages 不应触发 LLM 调用"); },
+      onChange: () => {},
+      onError: () => {},
+    });
+    const run = async (sessionId: string, args: Record<string, unknown>) => {
+      const tool = service.tools(sessionId).find((item) => item.name === MEMORY_EXPLORE_TOOL);
+      const result = await tool!.execute("t", args as never, undefined, undefined, undefined as never);
+      return JSON.parse((result.content[0] as { text: string }).text);
+    };
+    service.context("cur-a", "查看架构页面");
+    service.context("cur-b", "查看架构页面");
+
+    const listA = await run("cur-a", { action: "list_pages" });
+    expect(listA.ok).toBe(true);
+    expect(listA.pages.map((p: { slug: string }) => p.slug)).toContain("architecture");
+    expect(listA.pages.map((p: { slug: string }) => p.slug)).toContain("global-guide");
+    expect(listA.pages.map((p: { slug: string }) => p.slug)).not.toContain("beta-ops");
+
+    const readA = await run("cur-a", { action: "read_page", slug: "architecture" });
+    expect(readA).toMatchObject({ ok: true, slug: "architecture", title: "架构约定" });
+    expect(readA.content).toContain("Bun Runtime");
+
+    // 跨工作区禁止读取其他工作区私有页面
+    const blocked = await run("cur-b", { action: "read_page", slug: "architecture" });
+    expect(blocked.ok).toBe(false);
+  });
+
+  test("frozen append reuses sealed chunk summaries on follow-up turns and falls back on history edits", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    let updatedAt = NOW - 10;
+    let transcript = [
+      { role: "user", content: `EARLY_MARKER_CHUNK1 ${"前期架构讨论细节 ".repeat(16)}` },
+      { role: "assistant", content: `已记录第一阶段结论 ${"详细技术上下文 ".repeat(16)}` },
+      { role: "user", content: `SECOND_CHUNK_MARKER ${"第二阶段测试排查 ".repeat(16)}` },
+      { role: "assistant", content: `第二阶段已完成部分验证 ${"日志分析结果 ".repeat(16)}` },
+    ];
+    const prompts: string[] = [];
+    // 使用较小的块上限（260 字）触发多块切分
+    const consolidator = new MemoryConsolidator(store, {
+      candidates: () => [{ id: "long-chat", title: "Long", updatedAt }],
+      transcript: () => transcript,
+    }, () => NOW, 260);
+    const complete = async (system: string, user: string) => {
+      if (system.includes("Consolidate")) return { text: consolidation(), tokens: 5 };
+      prompts.push(user);
+      return { text: JSON.stringify({ title: "Long", summary: `摘要版本#${prompts.length}：已保留第一阶段结论与最新进展` }), tokens: 10 };
+    };
+
+    // 首次全量摘要：落库分块与哈希
+    await consolidator.runOnce(complete, store.settings().version);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("EARLY_MARKER_CHUNK1");
+    expect(store.chunks("long-chat")!.chunks.length).toBeGreaterThanOrEqual(2);
+
+    // 续聊仅在末尾追加新消息：前面已完成分块被冻结，Prompt 走增量模式且不再重复发送首块原文
+    updatedAt = NOW - 5;
+    transcript = [
+      ...transcript,
+      { role: "user", content: "TAIL_NEW_MESSAGE 继续修完最后一个用例" },
+      { role: "assistant", content: "最后一个用例已修复通过" },
+    ];
+    await consolidator.runOnce(complete, store.settings().version);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("Earlier frozen summary");
+    expect(prompts[1]).toContain("TAIL_NEW_MESSAGE");
+    expect(prompts[1]).not.toContain("EARLY_MARKER_CHUNK1");
+
+    // 若早期消息被编辑导致前缀哈希变化，安全回退为全量重切
+    updatedAt = NOW - 1;
+    transcript = [
+      { role: "user", content: `EDITED_EARLY_MARKER ${"修改后的早期内容 ".repeat(16)}` },
+      ...transcript.slice(1),
+    ];
+    await consolidator.runOnce(complete, store.settings().version);
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).not.toContain("Earlier frozen summary");
+    expect(prompts[2]).toContain("EDITED_EARLY_MARKER");
   });
 });

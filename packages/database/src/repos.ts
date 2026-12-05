@@ -31,24 +31,37 @@ export class SessionRepo {
   }
 
   /** Stream only search text; retain Unicode folding without loading transcripts. */
-  search(query: string, limit = 50, scope?: { workspaceId: string; excludeId: string }) {
+  search(query: string, limit = 50, scope?: { workspaceId: string; excludeId: string; since?: number; until?: number }) {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle || limit <= 0) return [];
+    const tokens = [...new Set(needle.split(/\s+/u).filter((token) => token.length > 0))];
+    const matchesText = (raw: string) => {
+      const folded = raw.toLocaleLowerCase();
+      if (folded.includes(needle)) return 2;
+      if (tokens.length <= 1) return 0;
+      const hits = tokens.filter((token) => folded.includes(token)).length;
+      return hits === tokens.length ? 1 : 0;
+    };
+    const since = scope?.since;
+    const until = scope?.until;
     const rows = this.db.select().from(sessions)
       .where(and(
         isNotNull(sessions.workspaceId),
         sql`EXISTS (SELECT 1 FROM ${workspaces} WHERE ${workspaces.id} = ${sessions.workspaceId})`,
         scope ? and(eq(sessions.workspaceId, scope.workspaceId), sql`${sessions.id} != ${scope.excludeId}`) : undefined,
+        since !== undefined ? sql`${sessions.updatedAt} >= ${since}` : undefined,
+        until !== undefined ? sql`${sessions.updatedAt} <= ${until}` : undefined,
       ))
       .orderBy(desc(sessions.updatedAt), sql`${sessions}.rowid DESC`)
       .all();
     if (!rows.length) return [];
     const ranks = new Map(rows.map((session, index) => [session.id, index]));
-    const results: { session: typeof rows[number]; match: "title" | "content"; content?: string }[] = [];
+    const results: { session: typeof rows[number]; match: "title" | "content"; content?: string; score?: number }[] = [];
     const matched = new Set<string>();
     for (const session of rows) {
-      if (!session.title.toLocaleLowerCase().includes(needle)) continue;
-      results.push({ session, match: "title" });
+      const score = matchesText(session.title);
+      if (!score) continue;
+      results.push({ session, match: "title", score });
       matched.add(session.id);
       if (results.length >= limit) break;
     }
@@ -56,25 +69,35 @@ export class SessionRepo {
     // CROSS JOIN fixes the traversal order: indexed sessions, then indexed
     // messages. SQLite can stream this order without sorting all message text.
     // lower() cannot replace JS folding: even ASCII "k" must match Unicode K.
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (scope) {
+      clauses.push("s.workspace_id = ?", "s.id != ?", "m.communication IS NULL", "m.role IN ('user', 'assistant')");
+      params.push(scope.workspaceId, scope.excludeId);
+    }
+    if (since !== undefined) { clauses.push("s.updated_at >= ?"); params.push(since); }
+    if (until !== undefined) { clauses.push("s.updated_at <= ?"); params.push(until); }
     const cursor = this.db.$client.prepare(`
       SELECT s.id AS sessionId, m.content
       FROM sessions s
       CROSS JOIN workspaces w ON w.id = s.workspace_id
       CROSS JOIN messages m ON m.session_id = s.id
-      ${scope ? "WHERE s.workspace_id = ? AND s.id != ? AND m.communication IS NULL AND m.role IN ('user', 'assistant')" : ""}
+      ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
       ORDER BY s.updated_at DESC, s.rowid DESC, m.created_at ASC, m.rowid ASC
     `);
-    for (const row of cursor.iterate(...(scope ? [scope.workspaceId, scope.excludeId] : [])) as Iterable<{ sessionId: string; content: string }>) {
-      const rank = ranks.get(row.sessionId)!;
-      if (rank > lastRank) break;
-      if (matched.has(row.sessionId) || !row.content.toLocaleLowerCase().includes(needle)) continue;
+    for (const row of cursor.iterate(...params) as Iterable<{ sessionId: string; content: string }>) {
+      const rank = ranks.get(row.sessionId);
+      if (rank === undefined || rank > lastRank) break;
+      if (matched.has(row.sessionId)) continue;
+      const score = matchesText(row.content);
+      if (!score) continue;
       const position = results.findIndex((result) => ranks.get(result.session.id)! > rank);
-      results.splice(position < 0 ? results.length : position, 0, { session: rows[rank]!, match: "content", content: row.content });
+      results.splice(position < 0 ? results.length : position, 0, { session: rows[rank]!, match: "content", content: row.content, score });
       matched.add(row.sessionId);
       if (results.length > limit) matched.delete(results.pop()!.session.id);
       if (results.length >= limit) lastRank = ranks.get(results.at(-1)!.session.id)!;
     }
-    return results;
+    return results.map(({ score: _score, ...item }) => item);
   }
 
   touch(id: string) {

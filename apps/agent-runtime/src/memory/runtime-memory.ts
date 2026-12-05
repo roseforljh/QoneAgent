@@ -40,11 +40,11 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
       return new Map(sessionRepo.list(id).flatMap(session => session.workspaceId && live.has(session.workspaceId) && isMemorySource(session.id)
         ? [[session.id, session.workspaceId] as const] : []));
     },
-    searchConversations: (query, excludeId) => {
+    searchConversations: (query, excludeId, range) => {
       const workspaceId = workspaceOf(excludeId);
-      return workspaceId ? sessionRepo.search(query, 20, { workspaceId, excludeId })
+      return workspaceId ? sessionRepo.search(query, 20, { workspaceId, excludeId, since: range?.since, until: range?.until })
         .filter(({ session }) => isMemorySource(session.id))
-        .map(({ session, content }) => ({ id: session.id, title: session.title, content: content ?? session.title })) : [];
+        .map(({ session, content }) => ({ id: session.id, title: session.title, content: content ?? session.title, updatedAt: session.updatedAt })) : [];
     },
     pendingContinuation: (id, runId) => {
       const selected = settingsRepo.get<string | null>(`memory.resume:${id}`);
