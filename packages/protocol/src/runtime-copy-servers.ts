@@ -12,4 +12,5 @@ export const runtimeCopyServers = {
   "servers.file_too_large": { "en": "The file is too large to edit in place; use server_exec", "zh-CN": "文件太大，不能直接编辑，请用 server_exec" },
   "servers.edit_not_unique": { "en": "oldText must appear exactly once: {p0}", "zh-CN": "oldText 必须在文件中恰好出现一次：{p0}" },
   "servers.edit_overlap": { "en": "Edits must not overlap", "zh-CN": "多处替换不能重叠" },
+  "servers.sftp_stalled": { "en": "The server's file transfer (SFTP) stopped responding for {p0} seconds and was stopped; retry or use server_exec", "zh-CN": "服务器文件传输（SFTP）{p0} 秒无响应，已中止；请重试或改用 server_exec" },
 } as const;

@@ -623,12 +623,15 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
       controller.adapter.remove(localId);
       forget(localId);
     } else {
-      restorePosition(localId, steerPositions.get(localId) ?? { before: [], after: [] });
+      // Steering means "answer this now". If the run ends or is stopped first,
+      // send it next instead of leaving it behind the stop pause.
+      controller.adapter.move(localId, { lane: "queue", insertAfter: null });
     }
     steerPositions.delete(localId);
     steerAttempts.delete(localId);
     steeringIds.delete(localId);
     persist();
+    if (!delivered) resumeAfterStop();
     releaseHold(`steer:${localId}`);
   };
 

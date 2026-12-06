@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import { createConnection } from "node:net";
 import type { Client, ClientChannel } from "ssh2";
@@ -154,6 +154,39 @@ test("cancelling an SFTP waiter closes only its eventual channel and leaves pool
   const waiterControl = new AbortController(), waiter = abortable(shared, waiterControl.signal);
   waiterControl.abort(); await expect(waiter).rejects.toThrow(); release!("still reusable");
   expect(await shared).toBe("still reusable");
+});
+
+test("server_edit matches LF edits in a CRLF file and keeps CRLF", async () => {
+  let file = Buffer.from("a\r\n  inconclusive: {\r\n    x: 1,\r\nb\r\n");
+  const wrapper = Object.assign(new EventEmitter(), {
+    stat: (_: string, cb: Function) => cb(null, { size: file.length }),
+    open: (_: string, __: string, cb: Function) => cb(null, Buffer.alloc(0)),
+    read: (_: Buffer, data: Buffer, offset: number, length: number, position: number, cb: Function) => cb(null, file.copy(data, offset, position, position + length)),
+    close: (_: Buffer, cb: Function) => cb(),
+    writeFile: (_: string, data: Buffer, __: unknown, cb: Function) => { file = data; cb(); },
+    end() {},
+  });
+  const edit = tools({ sftp: (cb: Function) => cb(null, wrapper) } as never).find(tool => tool.name === "server_edit")!;
+  const result = await edit.execute("crlf", { path: "/x.js", edits: [{ oldText: "  inconclusive: {\n    x: 1,", newText: "  inconclusive: {\n    y: 2,\n    x: 1," }] }, undefined, undefined);
+  expect(result.isError).toBeFalsy();
+  expect(file.toString()).toBe("a\r\n  inconclusive: {\r\n    y: 2,\r\n    x: 1,\r\nb\r\n");
+});
+
+test("an SFTP request the server never answers fails after the idle limit and ends its channel", async () => {
+  jest.useFakeTimers();
+  try {
+    let ended = 0;
+    const wrapper = Object.assign(new EventEmitter(), { stat() {}, end() { ended++; } });
+    const edit = tools({ sftp: (cb: Function) => cb(null, wrapper) } as never).find(tool => tool.name === "server_edit")!;
+    const pending = edit.execute("stall", { path: "/x", edits: [{ oldText: "a", newText: "b" }] }, undefined, undefined);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    jest.advanceTimersByTime(60_000);
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(serverOperationCancelled(result)).toBe(false);
+    expect(JSON.stringify(result.content)).toContain("SFTP");
+    expect(ended).toBeGreaterThan(0);
+  } finally { jest.useRealTimers(); }
 });
 
 test("nested operation identity and cancelled status survive persisted tool history", () => {

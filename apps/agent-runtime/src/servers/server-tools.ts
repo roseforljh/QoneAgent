@@ -12,6 +12,9 @@ import { abortable, exec, sftp, shell, shQuote, type SshPool } from "./ssh.js";
 
 const MAX_READ = 1024 * 1024;
 const MAX_EDIT = 8 * 1024 * 1024;
+/** An SFTP request the server never answers has no error and no end; give up after this long without progress. */
+const SFTP_IDLE_MS = 60_000;
+const SFTP_TOOLS = new Set(["server_read_file", "server_write_file", "server_edit", "server_upload", "server_download"]);
 const TERMINAL_BUFFER = 256 * 1024;
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 
@@ -272,10 +275,14 @@ export function createServerTools(context: ServerToolContext): ToolDefinition[] 
           const { data, size } = await readRemote(channel, file, 0, MAX_EDIT, signal);
           if (size > MAX_EDIT) throw runtimeError("servers.file_too_large");
           const original = data.toString("utf8");
+          // Models send LF; match and write in the file's own line endings, like the local edit tool.
+          const eol = original.includes("\r\n") ? "\r\n" : "\n";
+          const fit = (text: string) => text.replace(/\r?\n/g, eol);
           const ranges = args.edits.map((edit) => {
-            const start = original.indexOf(edit.oldText);
-            if (start < 0 || original.indexOf(edit.oldText, start + 1) >= 0) throw runtimeError("servers.edit_not_unique", { p0: edit.oldText.slice(0, 80) });
-            return { start, end: start + edit.oldText.length, text: edit.newText };
+            const oldText = fit(edit.oldText);
+            const start = original.indexOf(oldText);
+            if (start < 0 || original.indexOf(oldText, start + 1) >= 0) throw runtimeError("servers.edit_not_unique", { p0: edit.oldText.slice(0, 80) });
+            return { start, end: start + oldText.length, text: fit(edit.newText) };
           }).sort((a, b) => a.start - b.start);
           ranges.forEach((range, index) => { if (index && range.start < ranges[index - 1]!.end) throw runtimeError("servers.edit_overlap"); });
           const updated = ranges.reduceRight((text, range) => text.slice(0, range.start) + range.text + text.slice(range.end), original);
@@ -367,6 +374,15 @@ export function createServerTools(context: ServerToolContext): ToolDefinition[] 
     let server: ServerInfo | undefined;
     let latest: Awaited<ReturnType<ToolDefinition["execute"]>> | undefined;
     let lastUpdate = 0;
+    // Each transfer update counts as progress; the stall aborts the inner call, which also ends its SFTP channel.
+    const stall = SFTP_TOOLS.has(tool.name) ? new AbortController() : undefined;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const touch = () => {
+      if (!stall) return;
+      clearTimeout(idle);
+      idle = setTimeout(() => stall.abort(runtimeError("servers.sftp_stalled", { p0: String(SFTP_IDLE_MS / 1000) })), SFTP_IDLE_MS);
+    };
+    const inner = stall ? (signal ? AbortSignal.any([signal, stall.signal]) : stall.signal) : signal;
     const decorate = (result: Awaited<ReturnType<ToolDefinition["execute"]>>) => ({ ...result,
       details: { ...(result.details as object), ...(server ? { serverOperation: { serverId: server.id, serverName: server.name } } : {}) } });
     try {
@@ -376,18 +392,20 @@ export function createServerTools(context: ServerToolContext): ToolDefinition[] 
       server = target;
       signal?.throwIfAborted();
       onUpdate?.(decorate(json({ phase: "connecting" })));
-      const pending = tool.execute(id, { ...args, server: server.id }, signal, update => {
+      touch();
+      const pending = tool.execute(id, { ...args, server: server.id }, inner, update => {
+        touch();
         latest = update;
         const now = Date.now();
         if (!signal?.aborted && now - lastUpdate >= 100) { lastUpdate = now; onUpdate?.(decorate(update)); }
       }, ctx);
-      const result = await (tool.name === "server_exec" ? pending : abortable(pending, signal));
+      const result = await (tool.name === "server_exec" ? pending : abortable(pending, inner));
       if (!(result.details as { cancelled?: boolean })?.cancelled) signal?.throwIfAborted();
       return decorate(result);
     } catch (error) {
       if (!server) throw error;
       const failure = json({ error: error instanceof Error ? error.message : String(error) });
       return decorate({ ...failure, content: [...failure.content, ...(latest?.content ?? [])], isError: true, details: { cancelled: signal?.aborted === true } });
-    }
+    } finally { clearTimeout(idle); }
   } }));
 }

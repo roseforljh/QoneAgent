@@ -109,7 +109,7 @@ test("editing holds the item and saves in place, while cancelling resumes the or
   expect(sent.at(-1)).toBe(`${keepPersistentId}:keep`);
 });
 
-test("failed native steering returns the item to its original queue position", async () => {
+test("failed native steering sends the item next, ahead of the queue", async () => {
   let running = true;
   let rejectSteer: ((value: boolean) => void) | undefined;
   const queue = createQoneMessageQueue({
@@ -127,7 +127,29 @@ test("failed native steering returns the item to its original queue position", a
   await flush();
   rejectSteer!(false);
   await flush();
-  expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["A", "B"]);
+  expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["B", "A"]);
+});
+
+test("a steer cut off by a stop is answered after the run ends", async () => {
+  let running = true;
+  const sent: string[] = [];
+  let persistentId = "";
+  const queue = createQoneMessageQueue({
+    sessionId: "stop-steer",
+    isRunning: () => running,
+    send: (item) => { sent.push(item.content[0]?.type === "text" ? item.content[0].text : ""); },
+    steer: async () => true,
+    sync: (items) => { persistentId = items[0]?.id ?? persistentId; },
+  });
+  queue.adapter.enqueue(message("answer this"));
+  queue.adapter.move(queue.adapter.items[0]!.id, { lane: "steer", insertAfter: null });
+  await flush();
+  queue.pauseAfterStop();
+  queue.settleSteer(persistentId, false);
+  running = false;
+  queue.controller.notifyIdle();
+  await flush();
+  expect(sent).toEqual(["answer this"]);
 });
 
 test("accepted steering remains pending until Pi delivers the user turn", async () => {

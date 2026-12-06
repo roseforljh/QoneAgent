@@ -47,6 +47,7 @@ import type { EmbeddedOpenCliRunner } from "./browser-sync.js";
 import { promptPiRun } from "./pi-run-prompt.js";
 import { executionContextExtension, formatAntigravityExecutionEnvironment, stabilizeServerTargets, type ServerExecutionTarget } from "./execution-context.js";
 import { captureCompactedContext } from "./session-compaction.js";
+import { failStalledOutput } from "./stream-stall.js";
 import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
 import { memoryDeliveryExtension, type MemoryAddition, type MemoryDelivery } from "./memory/memory-context.js";
@@ -982,8 +983,10 @@ export class PiAdapter {
     session.agent.streamFunction = (streamModel, context, options) => {
       const runId = this.activeRunIds.get(sessionId);
       let failed = false;
+      const cancel = new AbortController();
       const observedOptions: SimpleStreamOptions = {
         ...options,
+        signal: options?.signal ? AbortSignal.any([options.signal, cancel.signal]) : cancel.signal,
         onResponse: (response, model) => {
           if (runId && this.runs.get(runId) === session && isCurrent() && (failed || response.status >= 400)) {
             failed = response.status >= 400;
@@ -996,7 +999,8 @@ export class PiAdapter {
       const stream = this.observeStream(
         (next) => originalStream(streamModel, context, next as Parameters<typeof originalStream>[2]),
         observed);
-      return stream;
+      const watch = (value: Awaited<typeof stream>) => { failStalledOutput(value, cancel); return value; };
+      return stream instanceof Promise ? stream.then(watch) : watch(stream);
     };
     // Qone rebuilds sessions from its own message store, which does not keep Pi's
     // loadout entries. Re-declare on-demand tools the restored history already used.
