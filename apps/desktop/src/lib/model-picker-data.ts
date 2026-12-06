@@ -4,6 +4,25 @@ import { defaultModelSettings, withProviderInputDefaults, type ModelSettings, ty
 export const PROVIDERS_STORAGE_KEY = "qone-model-providers";
 export const ACTIVE_PROVIDER_STORAGE_KEY = "qone-active-provider";
 export const MODEL_CONFIG_CHANGE_EVENT = "qone-model-config-change";
+const PROVIDER_LAST_MODEL_STORAGE_KEY = "qone-provider-last-model";
+
+function readProviderLastModels(): Record<string, string> {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(PROVIDER_LAST_MODEL_STORAGE_KEY) ?? "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, string> : {};
+  } catch { return {}; }
+}
+
+/** 记住用户在某服务商下最后选择的模型，切回该服务商时恢复。 */
+export function rememberProviderModel(providerId: string, modelId: string): void {
+  const saved = readProviderLastModels();
+  if (saved[providerId] === modelId) return;
+  window.localStorage.setItem(PROVIDER_LAST_MODEL_STORAGE_KEY, JSON.stringify({ ...saved, [providerId]: modelId }));
+}
+
+export function readProviderLastModel(providerId: string): string | undefined {
+  return readProviderLastModels()[providerId];
+}
 
 export type PickerProvider = { id: string; name: string; baseUrl?: string; logoUrl?: string; models: { id: string; label: string }[] };
 export type PickerModel = { id: string; modelName: string; label: string; detail: string };

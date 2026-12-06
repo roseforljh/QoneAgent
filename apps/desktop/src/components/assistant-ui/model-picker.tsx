@@ -7,7 +7,7 @@ import { Popover } from "radix-ui";
 import type { ProviderApiType } from "@qone/protocol";
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
-import { ACTIVE_PROVIDER_STORAGE_KEY, PROVIDERS_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, filterPickerModels, readCurrentProvider, readPickerProviders, getPickerModels, providerProfilesFromModelConfigs, type PickerModel } from "../../lib/model-picker-data";
+import { ACTIVE_PROVIDER_STORAGE_KEY, PROVIDERS_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, filterPickerModels, readCurrentProvider, readPickerProviders, readProviderLastModel, rememberProviderModel, getPickerModels, providerProfilesFromModelConfigs, type PickerModel } from "../../lib/model-picker-data";
 import { defaultThinkingForModel, normalizeThinkingLevel, thinkingLevelOptionsForApi, type ThinkingLevel } from "../../lib/model-settings";
 import { ModelLogo } from "./model-logo";
 import { CodexArrowLeftIcon } from "./execution-icons";
@@ -147,10 +147,18 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     setView("advanced");
     requestAnimationFrame(() => (advancedRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? advancedRef.current?.querySelector<HTMLButtonElement>('[role="option"]'))?.focus());
   };
-  // Keep the same model when the new provider offers it; otherwise start from its first model.
-  const chooseProvider = (choices: PickerModel[]) => {
-    const next = choices.find((model) => model.modelName === activeModel?.modelName) ?? choices[0];
-    if (next) setSelectedModel(next.id);
+  const pickModel = (providerId: string | undefined, modelId: string) => {
+    if (providerId) rememberProviderModel(providerId, modelId);
+    setSelectedModel(modelId);
+  };
+  // 切回服务商时恢复它上次选中的模型；从未选过则沿用同名模型，再退回第一个。
+  const chooseProvider = (providerId: string, choices: PickerModel[]) => {
+    if (provider && activeModel) rememberProviderModel(provider.id, activeModel.id);
+    const lastId = readProviderLastModel(providerId);
+    const next = choices.find((model) => model.id === lastId)
+      ?? choices.find((model) => model.modelName === activeModel?.modelName)
+      ?? choices[0];
+    if (next) pickModel(providerId, next.id);
   };
   const preparePicker = () => {
     setProviderData({ all: readPickerProviders(), current: readCurrentProvider() });
@@ -218,7 +226,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
                 </span>
               </button>
               <Popover.Close asChild>
-                <button type="button" className="q-model-picker-reset" disabled={defaultLabel !== undefined ? followsDefault : !activeModel || activeModel.id === models[0]?.id} onClick={() => defaultLabel !== undefined ? setSelectedModel("") : models[0] && setSelectedModel(models[0].id)} aria-label={defaultLabel ?? t("model.resetToDefault")} title={defaultLabel ?? t("model.resetToDefault")}><RotateCcwIcon size={16} /></button>
+                <button type="button" className="q-model-picker-reset" disabled={defaultLabel !== undefined ? followsDefault : !activeModel || activeModel.id === models[0]?.id} onClick={() => defaultLabel !== undefined ? setSelectedModel("") : models[0] && pickModel(provider?.id, models[0].id)} aria-label={defaultLabel ?? t("model.resetToDefault")} title={defaultLabel ?? t("model.resetToDefault")}><RotateCcwIcon size={16} /></button>
               </Popover.Close>
             </div>
             {canSetEffort && <ThinkingWave options={thinkingOptions} index={thinkingIndex} disabled={!activeModel} showLabel={false} onSelect={(index) => {
@@ -236,7 +244,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
                 {providerChoices.map((choice) => {
                   const current = choice.provider.id === provider?.id;
                   return <Popover.Close key={choice.provider.id} asChild>
-                    <button type="button" role="option" aria-selected={current} className={cn("q-model-picker-option", current && "is-selected")} onClick={() => chooseProvider(choice.models)}>
+                    <button type="button" role="option" aria-selected={current} className={cn("q-model-picker-option", current && "is-selected")} onClick={() => chooseProvider(choice.provider.id, choice.models)}>
                       <ProviderLogo name={choice.provider.name} baseUrl={choice.provider.baseUrl ?? ""} logoUrl={choice.provider.logoUrl} />
                       <span className="q-model-picker-option-name">{choice.provider.name}</span>
                       {current && <CheckIcon size={16} aria-hidden="true" />}
@@ -255,7 +263,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
             </div>
             <div className="q-model-picker-list" role="listbox" aria-label={t("chat.modelsInProvider", { provider: provider?.name || t("chat.modelProvider") })}>
               {visibleModels.map((model) => <Popover.Close key={model.id} asChild>
-                <button type="button" role="option" aria-selected={model.id === activeModel?.id} className={cn("q-model-picker-option", model.id === activeModel?.id && "is-selected")} onClick={() => setSelectedModel(model.id)}>
+                <button type="button" role="option" aria-selected={model.id === activeModel?.id} className={cn("q-model-picker-option", model.id === activeModel?.id && "is-selected")} onClick={() => pickModel(provider?.id, model.id)}>
                   <ModelLogo modelName={model.modelName} label={model.label} size={16} />
                   <span className="q-model-picker-option-name">{model.label}</span>
                   {model.id === activeModel?.id && <CheckIcon size={16} aria-hidden="true" />}

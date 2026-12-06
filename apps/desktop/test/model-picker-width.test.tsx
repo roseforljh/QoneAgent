@@ -132,6 +132,19 @@ test("each conversation keeps its own provider, and the logo switches it for tha
   // Same model name exists in Alpha, so it is kept; the other conversation is untouched.
   expect(useStore.getState().runOptionsBySession.s1?.modelId).toBe("alpha/shared");
   expect(useStore.getState().runOptionsBySession.s2?.modelId).toBe("beta/b1");
+
+  // Beta 上次选了 shared，切回 Beta 时恢复 shared；再在 Alpha 选 a2 后切走再切回，恢复 a2 而非同名的 shared。
+  const pickProvider = async (name: string) => {
+    await act(async () => container.querySelector<HTMLButtonElement>(".q-model-picker-trigger")!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".q-model-picker-provider-button")!.click());
+    const option = [...document.querySelectorAll<HTMLButtonElement>(".q-model-picker-advanced [role=option]")].find((item) => item.textContent?.includes(name))!;
+    await act(async () => option.click());
+  };
+  await act(async () => useStore.getState().setSelectedModel("alpha/a2"));
+  await pickProvider("Beta");
+  expect(useStore.getState().selectedModelId).toBe("beta/shared");
+  await pickProvider("Alpha");
+  expect(useStore.getState().selectedModelId).toBe("alpha/a2");
 });
 
 test("a team member following the conversation model gets the same picker and can save or reset overrides", async () => {

@@ -21,12 +21,10 @@ import { ProviderLogo } from "../settings/ProviderLogo";
 const HOVER_STALE_MS = 30_000;
 const RING_VIEWBOX_SIZE = 20;
 const RING_CENTER = RING_VIEWBOX_SIZE / 2;
-// 半径与线宽按整数像素边界对齐（外环 7..9、间距 2px、内环 3..5），避免小尺寸抗锯齿发糊。
+// 外环 7..9、内环 3.5..5.5，环间留 1.5px 呼吸缝。
 const OUTER_RING_RADIUS = 8;
-const INNER_RING_RADIUS = 4;
+const INNER_RING_RADIUS = 4.5;
 const RING_STROKE_WIDTH = 2;
-const OUTER_CIRCUMFERENCE = 2 * Math.PI * OUTER_RING_RADIUS;
-const INNER_CIRCUMFERENCE = 2 * Math.PI * INNER_RING_RADIUS;
 
 export interface AntigravityDualQuotaBuckets {
   fiveHour?: AntigravityQuotaBucket;
@@ -99,36 +97,22 @@ export function selectDualQuotaBuckets(
 
 export type QuotaRingStage = "high" | "medium" | "low";
 
-type RgbTuple = readonly [number, number, number];
+export type QuotaRingKind = "5h" | "weekly";
 
-// 内环（周额度）按剩余比例连续渐变：充裕为青蓝，逐步过渡到靛蓝，快耗尽时趋近纯紫色。
-const INNER_GRADIENT_STOPS: ReadonlyArray<{ at: number; start: RgbTuple; end: RgbTuple }> = [
-  { at: 0, start: [147, 51, 234], end: [192, 132, 252] },    // #9333ea -> #c084fc
-  { at: 0.2, start: [129, 140, 248], end: [168, 85, 247] },  // #818cf8 -> #a855f7
-  { at: 0.5, start: [56, 189, 248], end: [99, 102, 241] },   // #38bdf8 -> #6366f1
-  { at: 1, start: [45, 212, 191], end: [56, 189, 248] },     // #2dd4bf -> #38bdf8
-];
+// 两环同属冷色系：5h 蓝→紫、周额度青→翠绿；额度吃紧时统一转为琥珀/玫红警示。
+const RING_GRADIENTS: Record<QuotaRingKind, readonly [string, string]> = {
+  "5h": ["#3b82f6", "#8b5cf6"],
+  weekly: ["#22d3ee", "#34d399"],
+};
+const MEDIUM_GRADIENT = ["#fbbf24", "#f97316"] as const;
+const LOW_GRADIENT = ["#fb7185", "#ef4444"] as const;
 
-function lerpRgbHex(from: RgbTuple, to: RgbTuple, ratio: number): string {
-  const r = Math.round(from[0] + (to[0] - from[0]) * ratio);
-  const g = Math.round(from[1] + (to[1] - from[1]) * ratio);
-  const b = Math.round(from[2] + (to[2] - from[2]) * ratio);
-  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
-}
-
-/** 按剩余比例计算内环（周额度）的平滑渐变起止色，剩余越低越接近紫色。 */
-export function resolveInnerRingGradient(fraction: number | undefined): readonly [string, string] {
-  const t = typeof fraction === "number" ? clamp01(fraction) : 1;
-  for (let i = 0; i < INNER_GRADIENT_STOPS.length - 1; i++) {
-    const low = INNER_GRADIENT_STOPS[i];
-    const high = INNER_GRADIENT_STOPS[i + 1];
-    if (t <= high.at) {
-      const ratio = high.at > low.at ? (t - low.at) / (high.at - low.at) : 0;
-      return [lerpRgbHex(low.start, high.start, ratio), lerpRgbHex(low.end, high.end, ratio)];
-    }
-  }
-  const last = INNER_GRADIENT_STOPS[INNER_GRADIENT_STOPS.length - 1];
-  return [lerpRgbHex(last.start, last.start, 0), lerpRgbHex(last.end, last.end, 0)];
+/** 按环类型与剩余比例给出渐变起止色。 */
+export function resolveRingGradient(kind: QuotaRingKind, fraction: number | undefined): readonly [string, string] {
+  const stage = resolveQuotaRingStage(fraction);
+  if (stage === "low") return LOW_GRADIENT;
+  if (stage === "medium") return MEDIUM_GRADIENT;
+  return RING_GRADIENTS[kind];
 }
 
 export function resolveQuotaRingStage(fraction: number | undefined): QuotaRingStage {
@@ -139,40 +123,36 @@ export function resolveQuotaRingStage(fraction: number | undefined): QuotaRingSt
   return "high";
 }
 
-function outerQuotaStrokeClass(fraction: number | undefined): string {
-  const stage = resolveQuotaRingStage(fraction);
-  if (stage === "low") return "stroke-red-500 dark:stroke-red-400";
-  if (stage === "medium") return "stroke-amber-500 dark:stroke-amber-400";
-  return "stroke-foreground/80";
-}
-
 function renderQuotaRing(
   radius: number,
-  circumference: number,
   fraction: number | undefined,
   showPlaceholder: boolean,
-  ringKey: string,
-  stroke: { className?: string; url?: string },
+  kind: QuotaRingKind,
+  gradientId: string,
 ) {
+  const circumference = 2 * Math.PI * radius;
   const hasFraction = typeof fraction === "number";
   const clamped = hasFraction ? clamp01(fraction) : 0;
-  const isDepleted = hasFraction && clamped === 0;
-  const progressOpacity = hasFraction ? (clamped > 0 ? 1 : 0) : (showPlaceholder ? 0.35 : 0);
-  const dashOffset = hasFraction ? circumference * (1 - clamped) : circumference * 0.65;
-  // 非耗尽态使用干净的低透明中性轨道，避免底轨染色溢入环间距导致视觉发糊。
-  const useColoredTrack = isDepleted;
+  const progressOpacity = hasFraction ? (clamped > 0 ? 1 : 0) : (showPlaceholder ? 0.4 : 0);
+  const dashOffset = hasFraction ? circumference * (1 - clamped) : circumference * 0.7;
+  const [start, end] = resolveRingGradient(kind, fraction);
   return (
-    <g key={ringKey} data-ring={ringKey}>
-      <circle
-        cx={RING_CENTER}
-        cy={RING_CENTER}
-        r={radius}
-        fill="none"
-        strokeWidth={RING_STROKE_WIDTH}
-        stroke={useColoredTrack ? stroke.url : undefined}
-        opacity={useColoredTrack ? (stroke.url ? 0.4 : 0.32) : 1}
-        className={useColoredTrack ? (stroke.url ? undefined : stroke.className) : "stroke-foreground/15"}
-      />
+    <g key={kind} data-ring={kind}>
+      <defs>
+        <linearGradient
+          id={gradientId}
+          gradientUnits="userSpaceOnUse"
+          x1={RING_CENTER}
+          y1={RING_CENTER - radius}
+          x2={RING_CENTER}
+          y2={RING_CENTER + radius}
+        >
+          <stop offset="0%" stopColor={start} />
+          <stop offset="100%" stopColor={end} />
+        </linearGradient>
+      </defs>
+      {/* 底轨用同色低透明度，与进度弧同色系，避免灰轨与彩弧割裂。 */}
+      <circle cx={RING_CENTER} cy={RING_CENTER} r={radius} fill="none" strokeWidth={RING_STROKE_WIDTH} stroke={`url(#${gradientId})`} opacity={0.2} />
       <circle
         cx={RING_CENTER}
         cy={RING_CENTER}
@@ -180,8 +160,8 @@ function renderQuotaRing(
         fill="none"
         strokeWidth={RING_STROKE_WIDTH}
         strokeLinecap="round"
-        stroke={stroke.url}
-        className={cn(!stroke.url && stroke.className, "transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none")}
+        stroke={`url(#${gradientId})`}
+        className="transition-[stroke-dashoffset,opacity] duration-500 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none"
         opacity={progressOpacity}
         strokeDasharray={circumference}
         strokeDashoffset={dashOffset}
@@ -231,7 +211,7 @@ function formatUpdatedTime(fetchedAt: number, locale: string): string {
 export const AntigravityQuotaRing: FC = () => {
   const { t, locale } = useLocale();
   const rawRingId = useId();
-  const innerGradientId = `ag-quota-weekly-${rawRingId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const ringIdPrefix = `ag-quota-${rawRingId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const send = useStore((state) => state.send);
   const connected = useConversationStore((state) => state.connected);
   const running = useConversationStore((state) => state.running);
@@ -305,8 +285,6 @@ export const AntigravityQuotaRing: FC = () => {
   const outerFraction = (fiveHour ?? (!weekly ? primary : undefined))?.remainingFraction;
   const innerFraction = weekly?.remainingFraction;
   const hasAnyRingFraction = typeof outerFraction === "number" || typeof innerFraction === "number";
-  const [innerGradientStart, innerGradientEnd] = resolveInnerRingGradient(innerFraction);
-  const useInnerGradient = typeof innerFraction === "number" || !hasAnyRingFraction;
 
   const handleOpenChange = (open: boolean) => {
     if (!open || !connected) return;
@@ -335,27 +313,10 @@ export const AntigravityQuotaRing: FC = () => {
               className="size-5 shrink-0"
               aria-hidden
             >
-              <defs>
-                <linearGradient
-                  id={innerGradientId}
-                  gradientUnits="userSpaceOnUse"
-                  x1={RING_CENTER + INNER_RING_RADIUS}
-                  y1={RING_CENTER - INNER_RING_RADIUS}
-                  x2={RING_CENTER - INNER_RING_RADIUS}
-                  y2={RING_CENTER + INNER_RING_RADIUS}
-                >
-                  <stop offset="0%" stopColor={innerGradientStart} />
-                  <stop offset="100%" stopColor={innerGradientEnd} />
-                </linearGradient>
-              </defs>
               {/* 在 SVG 矢量坐标内旋转起点到 12 点钟，避免 CSS transform 触发栅格化模糊。 */}
               <g transform={`rotate(-90 ${RING_CENTER} ${RING_CENTER})`}>
-                {renderQuotaRing(OUTER_RING_RADIUS, OUTER_CIRCUMFERENCE, outerFraction, !hasAnyRingFraction, "5h", {
-                  className: outerQuotaStrokeClass(outerFraction),
-                })}
-                {renderQuotaRing(INNER_RING_RADIUS, INNER_CIRCUMFERENCE, innerFraction, !hasAnyRingFraction, "weekly", useInnerGradient
-                  ? { url: `url(#${innerGradientId})` }
-                  : { className: "stroke-foreground/80" })}
+                {renderQuotaRing(OUTER_RING_RADIUS, outerFraction, !hasAnyRingFraction, "5h", `${ringIdPrefix}-5h`)}
+                {renderQuotaRing(INNER_RING_RADIUS, innerFraction, !hasAnyRingFraction, "weekly", `${ringIdPrefix}-weekly`)}
               </g>
             </svg>
           </button>
@@ -413,6 +374,8 @@ export const AntigravityQuotaRing: FC = () => {
                 const bucketLow = frac !== undefined && frac <= 0.2;
                 const bucketMid = frac !== undefined && frac > 0.2 && frac <= 0.5;
                 const resetLabel = formatResetCountdown(bucket, locale);
+                // 进度条与对应圆环同色，弹窗与圆环一眼对应。
+                const [barStart, barEnd] = resolveRingGradient(isWeeklyBucket(bucket) ? "weekly" : "5h", frac);
                 return (
                   <div key={bucket.id} className="flex flex-col gap-1">
                     <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
@@ -434,11 +397,8 @@ export const AntigravityQuotaRing: FC = () => {
                     {frac !== undefined && (
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                         <div
-                          className={cn(
-                            "h-full rounded-full transition-[width] duration-200",
-                            bucketLow ? "bg-red-500 dark:bg-red-400" : bucketMid ? "bg-amber-500 dark:bg-amber-400" : "bg-foreground/80",
-                          )}
-                          style={{ width: `${Math.max(frac > 0 ? 3 : 0, Math.round(frac * 100))}%` }}
+                          className="h-full rounded-full transition-[width] duration-500 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none"
+                          style={{ width: `${Math.max(frac > 0 ? 3 : 0, Math.round(frac * 100))}%`, backgroundImage: `linear-gradient(90deg, ${barStart}, ${barEnd})` }}
                         />
                       </div>
                     )}
