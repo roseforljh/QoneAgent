@@ -50,6 +50,7 @@ import { captureCompactedContext } from "./session-compaction.js";
 import { failStalledOutput } from "./stream-stall.js";
 import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
+import { chunkedCompactionExtension } from "./compaction-chunking.js";
 import { memoryDeliveryExtension, type MemoryAddition, type MemoryDelivery } from "./memory/memory-context.js";
 import type { CacheObservation } from "@qone/protocol";
 import type { BackgroundShellJobs } from "./background-shell.js";
@@ -956,6 +957,7 @@ export class PiAdapter {
           },
         }),
         ...(this.hooks.executionAdvice ? [executionAdviceExtension(this.hooks.executionAdvice)] : []),
+        chunkedCompactionExtension(() => session.agent.streamFunction),
         ...(this.hooks.memoryAddition ? [memoryDeliveryExtension(() => {
           const runId = this.activeRunIds.get(sessionId);
           if (!runId || !isCurrent()) return;
