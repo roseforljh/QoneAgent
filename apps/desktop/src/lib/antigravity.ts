@@ -1,5 +1,6 @@
 import {
   ANTIGRAVITY_PROVIDER_ID,
+  antigravityContextWindow,
   type AntigravityProgressInfo,
   type AntigravityQuotaInfo,
   type AntigravityStatusInfo,
@@ -218,7 +219,7 @@ export function syncAntigravityProviderProfile(status: AntigravityStatusInfo): v
           settings: {
             ...defaultModelSettings("antigravity-acp"),
             apiType: "antigravity-acp",
-            maxContext: 1_000_000,
+            maxContext: antigravityContextWindow(model.id),
             maxOutput: 65_536,
             thinking: model.thinkingLevels?.includes("high") ? "high" : model.thinkingLevels?.[0] ?? "medium",
             ...(model.thinkingLevels?.length ? { supportedThinkingLevels: model.thinkingLevels } : {}),

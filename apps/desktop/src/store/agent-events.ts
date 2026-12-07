@@ -307,25 +307,34 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
           flushNow(ev.sessionId);
           const id = String(p?.toolCallId ?? "");
           const isErr = ev.type === "tool.failed" || Boolean(p?.isError ?? p?.error);
-          eventStore.setState((st) => ({
-            toolCalls: st.toolCalls.map((t) =>
-              t.toolCallId === id && t.runId === ev.runId
-                ? {
-                    ...t,
-                    status: t.status === "cancelled" || serverOperationCancelled(p?.result) ? "cancelled" : isErr ? "failed" : "success",
-                    serverOperation: serverOperationInfo(p?.result) ?? t.serverOperation,
-                    result: t.status === "cancelled" && !serverOperationCancelled(p?.result) ? t.result : preserveServerOperationResult(t.result, p?.result ?? p?.content),
-                    summary: undefined,
-                    completedAt: ev.timestamp,
-                    ...(typeof p?.durationMs === "number" ? { durationMs: p.durationMs } : {}),
-                  }
-                : t
-            ),
-            preparedToolCallIds: st.preparedToolCallIds.filter((preparedId) => preparedId !== id),
-            streamingParts: ev.runId === st.activeRunId
-              ? applyAssistantToolEvent(st.streamingParts, ev.type === "tool.failed" ? "tool.failed" : "tool.completed", p)
-              : st.streamingParts,
-          }));
+          eventStore.setState((st) => {
+            const activeRun = ev.runId === st.activeRunId;
+            // 工具执行期间已流出的正文早于该工具结束，不是结论：随工具结束一并归入 commentary，避免先跳成结论再被收回。
+            const priorText: AssistantMessagePart[] = activeRun && st.streaming
+              && st.streamingParts.some((part) => part.type === "tool-call" && part.toolCallId === id)
+              ? [{ type: "text", text: st.streaming, messageSequence: st.activeMessageSequence ?? ev.sequence, phase: "commentary" }]
+              : [];
+            return {
+              ...(priorText.length ? { streaming: "" } : {}),
+              toolCalls: st.toolCalls.map((t) =>
+                t.toolCallId === id && t.runId === ev.runId
+                  ? {
+                      ...t,
+                      status: t.status === "cancelled" || serverOperationCancelled(p?.result) ? "cancelled" : isErr ? "failed" : "success",
+                      serverOperation: serverOperationInfo(p?.result) ?? t.serverOperation,
+                      result: t.status === "cancelled" && !serverOperationCancelled(p?.result) ? t.result : preserveServerOperationResult(t.result, p?.result ?? p?.content),
+                      summary: undefined,
+                      completedAt: ev.timestamp,
+                      ...(typeof p?.durationMs === "number" ? { durationMs: p.durationMs } : {}),
+                    }
+                  : t
+              ),
+              preparedToolCallIds: st.preparedToolCallIds.filter((preparedId) => preparedId !== id),
+              streamingParts: activeRun
+                ? applyAssistantToolEvent([...st.streamingParts, ...priorText], ev.type === "tool.failed" ? "tool.failed" : "tool.completed", p)
+                : st.streamingParts,
+            };
+          });
         }
 
         // Approval requests from the permission layer

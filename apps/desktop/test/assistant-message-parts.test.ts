@@ -195,7 +195,7 @@ test("reasoning without tools creates an execution region before the final answe
 test("explicit commentary stays in activity while trailing streamed conclusion starts answer", () => {
   const parts: AssistantMessagePart[] = [
     { type: "text", text: "先查", messageSequence: 1, phase: "commentary" },
-    { type: "tool-call", toolCallId: "read", toolName: "read", args: {}, messageSequence: 1 },
+    { type: "tool-call", toolCallId: "read", toolName: "read", args: {}, messageSequence: 1, result: "ok" },
   ];
   const activeOnly = assistantMessageContent({ content: "", parts }, [], true) as PartState[];
   const activeSections = assistantRangeSections(assistantPartRanges(activeOnly));
@@ -224,6 +224,16 @@ test("explicit commentary stays in activity while trailing streamed conclusion s
   expect(finished.activity).toHaveLength(2);
   expect(finished.answer).toEqual([{ type: "text", index: 2, phase: "final_answer" }]);
   expect(hasVisibleAnswer(final, finished.answer)).toBe(true);
+});
+
+test("text streamed while a tool is still running stays in activity", () => {
+  const parts: AssistantMessagePart[] = [
+    { type: "tool-call", toolCallId: "schedule", toolName: "schedule", args: {}, messageSequence: 1 },
+  ];
+  const live = assistantMessageContent({ content: "2 分钟后续测", parts }, [], true) as PartState[];
+  const sections = assistantRangeSections(assistantPartRanges(live));
+  expect(sections.activity).toHaveLength(2);
+  expect(sections.answer).toEqual([]);
 });
 
 test("a text-only stream is an answer until an activity boundary is known", () => {

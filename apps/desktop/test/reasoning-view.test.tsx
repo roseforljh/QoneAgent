@@ -124,7 +124,7 @@ test("settled execution collapses with its toggle as soon as the conclusion begi
   expect(html.indexOf('aria-label="Expand or collapse execution details"')).toBeLessThan(html.indexOf("开始输出结论"));
 });
 
-test("unfinished tool keeps execution open even if text is present", () => {
+test("text streamed while a tool is unfinished stays inside the open execution", () => {
   const parts: AssistantMessagePart[] = [
     { type: "text", text: "先查", messageSequence: 1, phase: "commentary" },
     { type: "tool-call", toolName: "read", toolCallId: "running-read", args: {}, messageSequence: 1 },
@@ -133,8 +133,9 @@ test("unfinished tool keeps execution open even if text is present", () => {
   const html = renderToStaticMarkup(<PhaseFixture content={content} running />);
   expect(html).toContain('data-slot="assistant-execution"');
   expect(html).toContain("先查");
-  expect(html).toContain("等待结果");
-  expect(html).toContain('aria-expanded="true"');
+  expect(html).not.toContain('aria-label="Expand or collapse execution details"');
+  expect(html.indexOf('data-slot="assistant-execution"')).toBeLessThan(html.indexOf("等待结果"));
+  expect(html.indexOf('data-slot="file-read-activity"')).toBeLessThan(html.indexOf("等待结果"));
 });
 
 test("a completed process without a final answer keeps its status after the activity", () => {

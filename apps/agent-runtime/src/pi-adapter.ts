@@ -15,7 +15,7 @@ import {
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
-import { ANTIGRAVITY_PROVIDER_ID, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
 import { installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
@@ -542,7 +542,7 @@ export class PiAdapter {
             providerApiType: "antigravity-acp",
             apiType: "antigravity-acp",
             baseUrl: "",
-            maxContext: 1_000_000,
+            maxContext: antigravityContextWindow(modelId),
           },
         };
       }
@@ -590,7 +590,7 @@ export class PiAdapter {
     if (agyConfig) {
       const fallbackWindow = typeof agyConfig.config.maxContext === "number" && agyConfig.config.maxContext > 0
         ? agyConfig.config.maxContext
-        : 1_000_000;
+        : antigravityContextWindow(agyConfig.model);
       const history = this.restoreMessages?.(sessionId);
       return this.antigravityRuntime
         ? this.antigravityRuntime.getContextUsage(sessionId, fallbackWindow, history)
@@ -1261,7 +1261,7 @@ export class PiAdapter {
         const history = !isFresh && !isolated ? this.restoreMessages?.(sessionId, runId) : undefined;
         const contextWindow = typeof configuredAntigravityModel.config.maxContext === "number" && configuredAntigravityModel.config.maxContext > 0
           ? configuredAntigravityModel.config.maxContext
-          : 1_000_000;
+          : antigravityContextWindow(configuredAntigravityModel.id);
         // agy compacts its own context with its built-in `/compact`; Qone's transcript and checkpoints stay unchanged.
         const autoCompactAllowed = !isFresh && !isolated && !opts.subagentRunId && !opts.mcpServerId
           && !this.isSideConversation(sessionId)

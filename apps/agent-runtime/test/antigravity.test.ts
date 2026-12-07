@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { ACTIVITY_TITLE_TOOL, decodeCommand } from "@qone/protocol";
+import { ACTIVITY_TITLE_TOOL, antigravityContextWindow, decodeCommand } from "@qone/protocol";
 import {
   AntigravityAcpClient,
   isAcpAuthRequiredError,
@@ -1136,24 +1136,26 @@ rl.on("line", (line) => {
       await runtime.run("sess-u1", "investigate", {
         model: "antigravity/gemini-4-neon",
         modelConfigId: "antigravity/gemini-4-neon",
-        contextWindow: 1_048_576,
+        contextWindow: antigravityContextWindow("antigravity/gemini-4-neon"),
         cwd: dir,
         runId: "run-u1",
         eventSessionId: "sess-u1",
         permissionMode: "full",
       });
 
+      // agy reports the base model's 1M window; Antigravity documents 512K for Gemini 4 Neon.
       const ctxEvents = events.filter((e) => e.type === "context.usage");
       expect(ctxEvents).toHaveLength(1);
       expect(ctxEvents[0]?.payload).toEqual({
         model: "antigravity/gemini-4-neon",
         tokens: 180_000,
-        contextWindow: 1_048_576,
+        contextWindow: 524_288,
       });
-      expect(runtime.getContextUsage("sess-u1", 1_048_576)).toEqual({
+      expect(runtime.getContextUsage("sess-u1", 524_288)).toEqual({
         tokens: 180_000,
-        contextWindow: 1_048_576,
+        contextWindow: 524_288,
       });
+      expect(antigravityContextWindow("gemini-4-hydrogen")).toBe(1_048_576);
       expect(observed[0]).toMatchObject({
         input: 2_000_000,
         cacheRead: 5_900_000,

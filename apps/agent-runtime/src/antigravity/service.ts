@@ -10,7 +10,7 @@ import type {
   AntigravityStatusInfo,
   ModelConfigInfo,
 } from "@qone/protocol";
-import { ANTIGRAVITY_PROVIDER_ID } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow } from "@qone/protocol";
 import type { ModelConfigRepo, PreferencesRepo } from "@qone/database";
 import { createLogger } from "@qone/shared";
 import {
@@ -511,7 +511,7 @@ export class AntigravityService {
             displayName: model.label,
             input: ["text", "image"],
             output: ["text"],
-            maxContext: 1_000_000,
+            maxContext: antigravityContextWindow(model.id),
             maxOutput: 65_536,
             thinking: prev?.config?.thinking ?? (model.thinkingLevels?.includes("high") ? "high" : model.thinkingLevels?.[0] ?? "medium"),
             ...(model.thinkingLevels?.length ? { supportedThinkingLevels: model.thinkingLevels } : {}),

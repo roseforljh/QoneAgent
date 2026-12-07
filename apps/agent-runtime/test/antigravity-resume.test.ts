@@ -70,16 +70,16 @@ test("after a restart the context meter shows agy's last reported usage, not a t
   const store = memoryStore();
   const first = runtimeFor(launcher, store);
   await first.run("s3", "hello", { model: "antigravity/m", cwd: os.tmpdir(), runId: "r1", eventSessionId: "s3", permissionMode: "full" });
-  const live = first.getContextUsage("s3", 1_000_000);
+  const live = first.getContextUsage("s3", 1_048_576);
   await first.disposeAll();
   expect(live.contextWindow).toBe(1048576);
   expect(live.tokens).toBeGreaterThan(20000);
 
   const history = [message("user", "x".repeat(400_000), "r1", 1)];
   const second = runtimeFor(launcher, store);
-  expect(second.getContextUsage("s3", 1_000_000, history)).toEqual(live);
+  expect(second.getContextUsage("s3", 1_048_576, history)).toEqual(live);
   await second.disposeSession("s3");
-  expect(second.getContextUsage("s3", 1_000_000, history).tokens).toBe(100_000);
+  expect(second.getContextUsage("s3", 1_048_576, history).tokens).toBe(100_000);
 });
 
 test("bridged tool names fit agy's 64-character limit after the mcp_qone_ prefix", () => {

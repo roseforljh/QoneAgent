@@ -3,6 +3,21 @@ import type { RunThinkingLevel } from "./index";
 
 export const ANTIGRAVITY_PROVIDER_ID = "antigravity";
 
+/**
+ * Context window Antigravity grants each model. agy's ACP usage_update reports the base model's 1M
+ * window (1_048_576) for every model; models whose Antigravity window is documented smaller are listed
+ * here. Source: https://antigravity.google/docs/models ("Gemini 4 Neon … Context window: Up to 512K tokens").
+ */
+const ANTIGRAVITY_DOCUMENTED_CONTEXT_WINDOWS: Record<string, number> = {
+  "gemini-4-neon": 524_288,
+};
+
+/** Context window for an Antigravity model id, with or without the `antigravity/` prefix. */
+export function antigravityContextWindow(modelId: string): number {
+  const id = modelId.startsWith(`${ANTIGRAVITY_PROVIDER_ID}/`) ? modelId.slice(ANTIGRAVITY_PROVIDER_ID.length + 1) : modelId;
+  return ANTIGRAVITY_DOCUMENTED_CONTEXT_WINDOWS[id] ?? 1_048_576;
+}
+
 export interface AntigravityAuthMethodInfo {
   id: string;
   name: string;

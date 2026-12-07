@@ -1,6 +1,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ANTIGRAVITY_PROVIDER_ID,
+  antigravityContextWindow,
   normalizeThinkingLevelForApi,
   type MessageAttachmentInfo,
   type RunPermissionMode,
@@ -192,10 +193,10 @@ export class AntigravityAcpRuntime {
     history?: readonly PersistedPiMessage[],
   ): { tokens: number; contextWindow: number } {
     const reported = this.sessions.get(sessionId)?.contextUsage ?? this.store?.get(sessionId)?.contextUsage;
-    if (reported) return { ...reported };
+    if (reported) return { ...reported, contextWindow: Math.min(reported.contextWindow, fallbackContextWindow > 0 ? fallbackContextWindow : reported.contextWindow) };
     return {
       tokens: estimateHistoryTokens(history),
-      contextWindow: fallbackContextWindow > 0 ? fallbackContextWindow : 1_000_000,
+      contextWindow: fallbackContextWindow > 0 ? fallbackContextWindow : 1_048_576,
     };
   }
 
@@ -322,7 +323,7 @@ export class AntigravityAcpRuntime {
       runId: opts.runId,
       modelId,
       modelConfigId: opts.modelConfigId || `${ANTIGRAVITY_PROVIDER_ID}/${modelId}`,
-      contextWindow: typeof opts.contextWindow === "number" && opts.contextWindow > 0 ? opts.contextWindow : 1_000_000,
+      contextWindow: typeof opts.contextWindow === "number" && opts.contextWindow > 0 ? opts.contextWindow : antigravityContextWindow(modelId),
       permissionMode: opts.permissionMode,
       isolated: Boolean(opts.isolated),
       abortController,
@@ -534,8 +535,9 @@ export class AntigravityAcpRuntime {
     const turn = slot.activeTurn;
     if (!turn) {
       // `/compact` runs outside a turn; its usage_update is the context left after compaction.
+      // agy reports the base model window, so keep the documented window from the last turn.
       if (kind === "usage_update" && typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
-        slot.contextUsage = { tokens: Math.round(update.used), contextWindow: Math.round(update.size) };
+        slot.contextUsage = { tokens: Math.round(update.used), contextWindow: Math.min(Math.round(update.size), slot.contextUsage?.contextWindow ?? Infinity) };
       }
       return;
     }
@@ -897,7 +899,8 @@ export class AntigravityAcpRuntime {
     if (isContextUpdate && rawUsed !== undefined && rawUsed > 0) {
       slot.hasContextUsageUpdate = true;
     }
-    const contextWindow = rawSize ?? slot.contextUsage?.contextWindow ?? turn.contextWindow;
+    // agy reports the base model window (1M) for every model; Antigravity's documented window is the cap.
+    const contextWindow = Math.min(rawSize ?? turn.contextWindow, turn.contextWindow);
     const contextTokens = rawUsed !== undefined
       ? (rawUsed === 0 && (slot.contextUsage?.tokens ?? 0) > 0 ? slot.contextUsage!.tokens : rawUsed)
       : (!slot.hasContextUsageUpdate && input + cacheRead + cacheWrite > 0
