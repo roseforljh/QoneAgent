@@ -3,6 +3,7 @@ import type { CompactionEntry, FileEntry } from "@earendil-works/pi-coding-agent
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { readFile } from "node:fs/promises";
 import { parseMcpCommand, type MessageAttachmentInfo } from "@qone/protocol";
+import { safeToolName } from "@qone/mcp";
 import { googleMediaContent, isGoogleGeminiApi, localMediaMarker } from "./google-media.js";
 import type { MediaCapability } from "./media-capabilities.js";
 
@@ -141,6 +142,12 @@ function normalizeAssistantUsage(rawUsage: unknown): {
   };
 }
 
+/** Antigravity stored display names such as `mcp:server:tool`; model APIs only accept `^[a-zA-Z0-9_-]{1,64}$`. */
+function modelToolName(name: unknown): string {
+  if (typeof name !== "string" || !name) return "tool";
+  return /^[a-zA-Z0-9_-]{1,64}$/.test(name) ? name : safeToolName(name);
+}
+
 function normalizeAssistantContent(rawContent: unknown): unknown[] {
   if (typeof rawContent === "string") return rawContent ? [{ type: "text", text: rawContent }] : [];
   if (!Array.isArray(rawContent)) return [];
@@ -151,7 +158,7 @@ function normalizeAssistantContent(rawContent: unknown): unknown[] {
       const args = rec.arguments && typeof rec.arguments === "object" && !Array.isArray(rec.arguments)
         ? rec.arguments
         : {};
-      return { ...rec, arguments: args };
+      return { ...rec, name: modelToolName(rec.name), arguments: args };
     }
     return rec;
   });
@@ -160,6 +167,8 @@ function normalizeAssistantContent(rawContent: unknown): unknown[] {
 /**
  * 兜底修复历史落库的非完整 Pi 消息（例如旧版本 Antigravity 落库时缺失 `usage.totalTokens`、
  * provider 元数据或成对 `toolResult`），确保跨模型切换与自动压缩不再崩溃。
+ * Antigravity 的 usage 是整轮多步请求的计费累加，且对应 agy 自己裁剪过的上下文，不是这份 transcript 的大小；
+ * 保留它会让 Pi 用它当上下文用量，把实际 60 万 token 的历史显示成 22 万并据此判断是否压缩。
  */
 function normalizeRestoredPiMessages(
   rawMessages: readonly unknown[],
@@ -180,7 +189,7 @@ function normalizeRestoredPiMessages(
         api: typeof rec.api === "string" && rec.api ? rec.api : (model?.api ?? "unknown"),
         provider: typeof rec.provider === "string" && rec.provider ? rec.provider : (model?.provider ?? "unknown"),
         model: typeof rec.model === "string" && rec.model ? rec.model : (model?.id ?? "unknown"),
-        usage: normalizeAssistantUsage(rec.usage),
+        usage: normalizeAssistantUsage(rec.api === "antigravity-acp" ? undefined : rec.usage),
         stopReason,
         timestamp: typeof rec.timestamp === "number" && Number.isFinite(rec.timestamp) ? rec.timestamp : fallbackCreatedAt,
       };
@@ -194,7 +203,7 @@ function normalizeRestoredPiMessages(
             normalized.push({
               role: "toolResult",
               toolCallId: call.id,
-              toolName: typeof call.name === "string" && call.name ? call.name : "tool",
+              toolName: call.name,
               content: [{ type: "text", text: "Completed" }],
               isError: false,
               timestamp: fallbackCreatedAt,
@@ -212,7 +221,8 @@ function normalizeRestoredPiMessages(
           : [{ type: "text", text: "" }];
       normalized.push({
         ...rec,
-        content,
+        toolName: modelToolName(rec.toolName),
+        content: withoutEditedFileBodies(content, rec.details),
         isError: typeof rec.isError === "boolean" ? rec.isError : false,
         timestamp: typeof rec.timestamp === "number" && Number.isFinite(rec.timestamp) ? rec.timestamp : fallbackCreatedAt,
       });
@@ -221,6 +231,19 @@ function normalizeRestoredPiMessages(
     normalized.push(rec);
   }
   return normalized;
+}
+
+/** Antigravity rows saved before the fix put the whole edited file (also kept in details.fileChanges) after `Edited <path>`. */
+function withoutEditedFileBodies(content: unknown[], details: unknown): unknown[] {
+  const changes = (details as { fileChanges?: unknown } | undefined)?.fileChanges;
+  if (!Array.isArray(changes)) return content;
+  const bodies = changes.map((change) => (change as { newContent?: unknown })?.newContent)
+    .filter((body): body is string => typeof body === "string" && body.length > 0);
+  return content.map((block) => {
+    const text = (block as { type?: unknown; text?: unknown })?.text;
+    if ((block as { type?: unknown }).type !== "text" || typeof text !== "string" || !text.startsWith("Edited ")) return block;
+    return { ...(block as object), text: bodies.reduce((value, body) => value.split(`\n${body}`).join(""), text) };
+  });
 }
 
 /**

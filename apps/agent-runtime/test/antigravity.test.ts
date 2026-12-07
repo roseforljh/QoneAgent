@@ -12,7 +12,7 @@ import {
 } from "../src/antigravity/acp-client.js";
 import { AntigravityAcpRuntime } from "../src/antigravity/acp-runtime.js";
 import { buildAntigravityHistoryContext, estimateHistoryTokens } from "../src/antigravity/history.js";
-import { cleanAcpCommandOutput, cleanAcpPath, extractAcpFileChanges, normalizeAcpToolArgs, normalizeAcpToolName } from "../src/antigravity/acp-tool-normalizer.js";
+import { cleanAcpCommandOutput, cleanAcpPath, extractAcpFileChanges, formatAcpToolResult, normalizeAcpToolArgs, normalizeAcpToolName } from "../src/antigravity/acp-tool-normalizer.js";
 import { isQoneBridgeToolName, QoneAcpMcpBridge, sanitizeMcpInputSchema, stripQoneBridgeToolPrefix } from "../src/antigravity/mcp-bridge.js";
 import { createAntigravityCodemodeTool } from "../src/antigravity/codemode-bridge.js";
 import { captureBeforeSnapshots, collectDiskFileChanges, extractAcpMutationPaths } from "../src/antigravity/file-change-tracker.js";
@@ -952,6 +952,28 @@ return prev + "|" + a.stdout + "|" + b.stdout;
     expect(persistedEntries).toEqual([
       { type: "custom", customType: "codemode-store", data: { set: { last: "ru-2:uptime" }, delete: [] } },
     ]);
+  });
+
+  test("replays Antigravity MCP display names as API-legal tool names", () => {
+    const entries = createPiSessionEntries(process.cwd(), [{
+      role: "assistant", content: "", createdAt: 1000,
+      rawMessage: [
+        { role: "assistant", api: "antigravity-acp", usage: { input: 2860, output: 2584, cacheRead: 219194, totalTokens: 224638 }, content: [{ type: "toolCall", id: "call_mcp", name: "mcp:claude-dc4dba8fffffba7625f9:firecrawl_search", arguments: {} }], stopReason: "toolUse" },
+        { role: "toolResult", toolCallId: "call_mcp", toolName: "mcp:claude-dc4dba8fffffba7625f9:firecrawl_search", content: [{ type: "text", text: "ok" }] },
+        { role: "assistant", api: "antigravity-acp", content: [{ type: "toolCall", id: "call_edit", name: "edit", arguments: {} }], stopReason: "toolUse" },
+        { role: "toolResult", toolCallId: "call_edit", toolName: "edit", content: [{ type: "text", text: "Edited /C:/repo/a.ts\nconst whole = 'file';\nexport {};" }],
+          details: { fileChanges: [{ path: "C:/repo/a.ts", oldContent: "", newContent: "const whole = 'file';\nexport {};" }] } },
+      ],
+    }], { api: "openai-responses", provider: "openai", id: "gpt-6.2-sol" });
+    const messages = entries.filter((entry) => entry.type === "message").map((entry) => (entry as { message: any }).message);
+    expect(messages[0].content[0].name).toBe("mcp_claude-dc4dba8fffffba7625f9_firecrawl_search");
+    expect(messages[1].toolName).toBe("mcp_claude-dc4dba8fffffba7625f9_firecrawl_search");
+    // agy's turn billing must not be read as the size of this transcript.
+    expect(messages[0].usage.totalTokens).toBe(0);
+    // Saved edit results carried the whole file the model never saw.
+    expect(messages[3].content).toEqual([{ type: "text", text: "Edited /C:/repo/a.ts" }]);
+    expect(formatAcpToolResult("edit", undefined, [{ type: "diff", path: "/C:/repo/a.ts", oldText: "a", newText: "whole file" }], false).content)
+      .toEqual([{ type: "text", text: "Edited /C:/repo/a.ts" }]);
   });
 
   test("heals legacy Antigravity rawMessages missing usage.totalTokens and paired toolResult when switching back to Pi models", () => {

@@ -376,9 +376,9 @@ export function extractAcpContentText(content: unknown): string {
   if (obj.type === "text" && typeof obj.text === "string") return obj.text;
   if (obj.type === "content" && obj.content) return extractAcpContentText(obj.content);
   if (obj.type === "diff") {
-    const filePath = typeof obj.path === "string" ? obj.path : "";
-    const newText = typeof obj.newText === "string" ? obj.newText : "";
-    return filePath ? `Edited ${filePath}\n${newText}` : newText;
+    // The diff carries whole files for the change view (kept in details.fileChanges); agy's model only
+    // learns that the edit happened, so the transcript must not grow by a full file per edit.
+    return typeof obj.path === "string" && obj.path ? `Edited ${obj.path}` : "";
   }
   if (typeof obj.text === "string") return obj.text;
   return "";
