@@ -44,12 +44,17 @@ const LEGACY_DEFAULT_HASHES: Record<string, readonly string[]> = {
     "b12b8b60111d402621cdcdf3cb3c9d8be3926a72677dba32545b8aabba6b2d71",
     "f671bc61b975bf5022f2a51f31f4edf39cf3f791564a7c789f2ab86cdc38bd7d",
     "b1f99854139415189dc46d2791483b0be3ec3f5fcefd2d80d2880ed13e3287d9",
+    "6ad425722cbc28ad4ccadf2fa30420053f411829bc05132f279fe7691b6fb938",
   ],
   "05-coding.md": ["d8ce33353360625a652833aa1ccd2b8a8a9a81182d1c71e2f949f977edd58aff"],
   "06-verification.md": ["3fb488926e2e46611e9e6e6ad142e3dfaeffeecbfbdd265b304422389d662628"],
   "07-safety.md": ["2cd4b6819726c74c8bd8a5d8ed46ef6c6588793c4dd5242165843e6080352d0e"],
   "08-communication.md": ["ae07243a5c7e9665511560b9cf0af906cb8a54c6a04cde35d8e6b5aaaf485aa2"],
-  "10-command-execution.md": ["514e3f7283d3c1967d43869f77fef42c48baaaa998921f8a7178debd5f6ad92b"],
+  "09-codemode.md": ["77d7f64d895c0525da9bf27bf45a0350fd3ef604db8aa3cd255ca1c8db5c4b64"],
+  "10-command-execution.md": [
+    "514e3f7283d3c1967d43869f77fef42c48baaaa998921f8a7178debd5f6ad92b",
+    "69911092e4343bc3fca2de0c3af71753aace9c72fdcb1475efc3220a337b3371",
+  ],
 };
 
 /** Bundled Markdown seeds missing modules. Existing files stay user-editable. */

@@ -258,7 +258,7 @@ export async function createResourceLoader(cwd: string, additionalInstructions?:
     // Qone.md is user-level global guidance. It stays separate from Qone's
     // built-in rules so updating the file never replaces product behavior.
     appendSystemPromptOverride: () => {
-      const instructions = readGlobalInstructions().trim();
+      const instructions = promptGlobalInstructions();
       return [
         qoneConfigurationGuide(),
         ...(instructions ? [`## Qone.md\n\n${instructions}`] : []),
@@ -272,12 +272,17 @@ export async function createResourceLoader(cwd: string, additionalInstructions?:
   return { loader, skills: [...builtinSkills, ...loader.getSkills().skills.filter((skill) => !isBuiltinSkillName(skill.name)).map(toInfo)] };
 }
 
+/** 注入模型前剥离 Qone.md 中的 HTML 注释（如旧默认文件末尾的许可证声明），避免每轮浪费上下文。 */
+function promptGlobalInstructions(): string {
+  return readGlobalInstructions().replace(/<!--[\s\S]*?-->/g, "").trim();
+}
+
 /**
  * QoneAgent's part of the system prompt for Antigravity sessions: the same Qone.md and configuration
  * guide Pi appends. agy loads the workspace's AGENTS.md on its own.
  */
 export function antigravitySystemPrompt(): string {
-  const instructions = readGlobalInstructions().trim();
+  const instructions = promptGlobalInstructions();
   return [qoneConfigurationGuide(), ...(instructions ? [`## Qone.md\n\n${instructions}`] : [])].join("\n\n");
 }
 

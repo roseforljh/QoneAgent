@@ -24,6 +24,7 @@
     "typecheck": "bun run --cwd apps/agent-runtime typecheck && bun run --cwd apps/desktop build",
     "lint": "biome lint",
     "lint:fix": "biome lint --write",
+    "check:guards": "bun scripts/check-repo-guards.ts",
     "test": "bun test apps/agent-runtime/test",
     "test:smoke": "bun run apps/agent-runtime/test/smoke.ts"
   },
