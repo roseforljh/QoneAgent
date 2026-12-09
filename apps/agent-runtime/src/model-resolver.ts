@@ -46,7 +46,10 @@ export interface ResolvedModelDefinition {
 interface ResolverOptions {
   fetchImpl?: typeof fetch;
   modelsDevUrl?: string;
+  /** How long one lookup waits for models.dev before using the other sources. */
   timeoutMs?: number;
+  /** How long the models.dev download itself may run; it keeps going after a lookup stops waiting. */
+  downloadTimeoutMs?: number;
   disableModelsDev?: boolean;
   providerModelsFetcher?: (input: {
     provider: string;
@@ -459,11 +462,14 @@ async function fetchJsonWithTimeout(fetchImpl: typeof fetch, url: string, timeou
   }
 }
 
+// models.dev is a multi-megabyte download shared by every resolver using the same fetch.
+const modelsDevDownloads = new WeakMap<typeof fetch, Map<string, Promise<MetadataIndex | undefined>>>();
+
 export class ModelMetadataResolver {
-  private modelsDevPromise?: Promise<MetadataIndex>;
   private readonly fetchImpl: typeof fetch;
   private readonly modelsDevUrl: string;
   private readonly timeoutMs: number;
+  private readonly downloadTimeoutMs: number;
   private readonly disableModelsDev: boolean;
   private readonly providerModelsFetcher?: ResolverOptions["providerModelsFetcher"];
   private providerCatalogPromises = new Map<string, Promise<MetadataIndex>>();
@@ -472,23 +478,31 @@ export class ModelMetadataResolver {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.modelsDevUrl = options.modelsDevUrl ?? "https://models.dev/api.json";
     this.timeoutMs = options.timeoutMs ?? 2_500;
+    this.downloadTimeoutMs = options.downloadTimeoutMs ?? 60_000;
     this.disableModelsDev = options.disableModelsDev ?? false;
     this.providerModelsFetcher = options.providerModelsFetcher;
   }
 
   private async getModelsDev(): Promise<MetadataIndex> {
-    if (this.disableModelsDev) return { exact: new Map(), aliases: new Map() };
-    const existing = this.modelsDevPromise;
-    if (existing) return existing;
-    let promise: Promise<MetadataIndex>;
-    promise = fetchJsonWithTimeout(this.fetchImpl, this.modelsDevUrl, this.timeoutMs)
-      .then((data) => modelDevMap(data))
-      .catch(() => {
-        if (this.modelsDevPromise === promise) this.modelsDevPromise = undefined;
-        return { exact: new Map(), aliases: new Map() };
-      });
-    this.modelsDevPromise = promise;
-    return promise;
+    const empty: MetadataIndex = { exact: new Map(), aliases: new Map() };
+    if (this.disableModelsDev) return empty;
+    let downloads = modelsDevDownloads.get(this.fetchImpl);
+    if (!downloads) modelsDevDownloads.set(this.fetchImpl, downloads = new Map());
+    let download = downloads.get(this.modelsDevUrl);
+    if (!download) {
+      const cache = downloads;
+      const pending: Promise<MetadataIndex | undefined> = fetchJsonWithTimeout(this.fetchImpl, this.modelsDevUrl, this.downloadTimeoutMs)
+        .then((data) => modelDevMap(data), () => {
+          if (cache.get(this.modelsDevUrl) === pending) cache.delete(this.modelsDevUrl);
+          return undefined;
+        });
+      cache.set(this.modelsDevUrl, download = pending);
+    }
+    // A slow download must not stall model configuration: stop waiting, let it finish and serve later lookups.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([download, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), this.timeoutMs); })]);
+    clearTimeout(timer);
+    return result ?? empty;
   }
 
   private async getProviderCatalog(input: { provider: string; apiType: ProviderApiType; piApi: PiApi; baseUrl: string; catalogBaseUrl: string; apiKey?: string }): Promise<MetadataIndex> {

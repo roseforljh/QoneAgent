@@ -64,6 +64,7 @@ describe("model metadata resolver", () => {
     let calls = 0;
     const resolver = new ModelMetadataResolver({
       timeoutMs: 30,
+      downloadTimeoutMs: 20,
       fetchImpl: async () => {
         calls++;
         if (calls === 1) return new Promise<Response>(() => {});
@@ -78,6 +79,21 @@ describe("model metadata resolver", () => {
     expect(calls).toBe(2);
     expect(second.sources.maxTokens).toBe("models.dev");
     expect(second.maxTokens).toBe(6_000);
+  });
+
+  test("keeps a slow models.dev download for later lookups instead of restarting it", async () => {
+    let calls = 0;
+    let finish!: (response: Response) => void;
+    const resolver = new ModelMetadataResolver({
+      timeoutMs: 20,
+      fetchImpl: async () => { calls++; return new Promise<Response>((resolve) => { finish = resolve; }); },
+    });
+    const input = { provider: "merchant", model: "slow-model", config: baseConfig("openai-compatible") };
+    expect((await resolver.resolve(input)).sources.maxTokens).toBe("default");
+    finish(new Response(JSON.stringify({ catalog: { models: { "slow-model": { limit: { output: 5_000 } } } } })));
+    const second = await resolver.resolve(input);
+    expect(calls).toBe(1);
+    expect(second.maxTokens).toBe(5_000);
   });
 
   test("parses provider model limits, reasoning options and modalities", () => {
