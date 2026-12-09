@@ -15,20 +15,53 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "session.snapshot": {
       const events: RuntimeEvent[] = [];
       const snapshotServices = { ...services, send: (event: RuntimeEvent) => { events.push(event); } };
-      const requests: RuntimeCommand[] = [
-        { type: "session.messages", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "goal.get", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "session.queue.list", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "session.toolCalls", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "session.runs", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "session.subagents", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "session.subagentNotifications", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        { type: "artifact.list", requestId: cmd.requestId, sessionId: cmd.sessionId },
-      ];
-      const pending = requests.map((request) => handleSessionCommand(request, snapshotServices));
+      // 预取一次子代理列表并共享给 runs/toolCalls/subagents，消除切换会话时的 N+1 SQLite 查询。
+      const subagentRows = services.subagentRunRepo.listBySession(cmd.sessionId);
+      const subagentIds = new Set(subagentRows.map((row) => row.runId));
+      const allRuns = services.runRepo.listBySession(cmd.sessionId);
+
+      services.sendMessages(cmd.sessionId, cmd.requestId, snapshotServices.send);
+      await handleSessionCommand({ type: "goal.get", requestId: cmd.requestId, sessionId: cmd.sessionId }, snapshotServices);
+      services.sendQueue(cmd.sessionId, snapshotServices.send);
+      events.push({
+        type: "session.toolCalls",
+        sessionId: cmd.sessionId,
+        toolCalls: services.toolCallRepo.listBySession(cmd.sessionId)
+          .filter((call) => !subagentIds.has(call.runId) || call.toolName.startsWith("server_"))
+          .map((t) => ({
+            parentToolCallId: t.parentToolCallId ?? undefined,
+            serverOperation: t.serverOperation ? JSON.parse(t.serverOperation) : undefined,
+            sourceSubagentId: subagentIds.has(t.runId) ? t.runId : undefined,
+            id: t.id, runId: t.runId, toolName: t.toolName,
+            arguments: t.arguments ?? undefined, resultSummary: t.resultSummary ?? undefined,
+            status: t.status, startedAt: t.startedAt ?? undefined, completedAt: t.completedAt ?? undefined,
+            durationMs: t.durationMs ?? undefined,
+          })),
+      });
+      events.push({
+        type: "session.runs",
+        sessionId: cmd.sessionId,
+        runs: allRuns.filter((run) => !subagentIds.has(run.id)).map((r) => ({
+          id: r.id,
+          sessionId: r.sessionId,
+          status: r.status as never,
+          startedAt: r.startedAt ?? undefined,
+          completedAt: r.completedAt ?? undefined,
+          error: r.error ?? undefined,
+        })),
+      });
+      events.push({
+        type: "session.subagents",
+        sessionId: cmd.sessionId,
+        subagents: subagentRows.flatMap((row) => {
+          const info = subagentInfo(row.runId, services.subagentRunRepo, services.runRepo, services.subagentStreams, services.assistantPartsByRun.get(row.runId));
+          return info ? [services.subagentPublisher.snapshot(info)] : [];
+        }),
+      });
+      services.sendSubagentNotifications(cmd.sessionId, snapshotServices.send);
+      events.push({ type: "artifact.list", sessionId: cmd.sessionId, artifacts: services.artifactRepo.listBySession(cmd.sessionId).map(artifactInfo) });
       events.push({ type: "background-shell.jobs", sessionId: cmd.sessionId, jobs: services.backgroundShell.list(cmd.sessionId) });
       services.sendBatch(events);
-      await Promise.all(pending);
       return true;
     }
     case "ping":
@@ -69,7 +102,9 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       }
       const s = services.sessionRepo.create(cmd.title, cmd.workspaceId);
       if (cmd.resumeFrom) services.settingsRepo.set(`memory.resume:${s.id}`, cmd.resumeFrom);
-      services.send({ type: "session.created", session: services.toInfo(s) });
+      const info = services.toInfo(s);
+      services.projectResources.session(info);
+      services.send({ type: "session.created", session: info });
       return true;
     }
 
@@ -99,7 +134,9 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "session.renamed", session: services.toInfo(current) });
         return true;
       }
-      services.send({ type: "session.renamed", session: services.toInfo(services.sessionRepo.rename(cmd.sessionId, provisional)) });
+      const provisionalInfo = services.toInfo(services.sessionRepo.rename(cmd.sessionId, provisional));
+      services.projectResources.session(provisionalInfo);
+      services.send({ type: "session.renamed", session: provisionalInfo });
       services.titleControllers.get(cmd.sessionId)?.abort();
       const controller = new AbortController();
       services.titleControllers.set(cmd.sessionId, controller);
@@ -111,7 +148,9 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
             services.log.warn("title generation returned unusable title", { sessionId: cmd.sessionId, model: cmd.model, raw: raw.slice(0, 200) });
           }
         } else if (!controller.signal.aborted && services.sessionRepo.get(cmd.sessionId)?.title === provisional && title !== provisional) {
-          services.send({ type: "session.renamed", session: services.toInfo(services.sessionRepo.rename(cmd.sessionId, title)) });
+          const finalInfo = services.toInfo(services.sessionRepo.rename(cmd.sessionId, title));
+          services.projectResources.session(finalInfo);
+          services.send({ type: "session.renamed", session: finalInfo });
         }
       } catch (error) {
         if (!controller.signal.aborted) services.log.warn("title generation failed", { sessionId: cmd.sessionId, model: cmd.model, error: String(error) });
@@ -139,7 +178,9 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "session.rename": {
       services.titleControllers.get(cmd.sessionId)?.abort();
       try {
-        services.send({ type: "session.renamed", session: services.toInfo(services.sessionRepo.rename(cmd.sessionId, cmd.title)) });
+        const renamed = services.toInfo(services.sessionRepo.rename(cmd.sessionId, cmd.title));
+        services.projectResources.session(renamed);
+        services.send({ type: "session.renamed", session: renamed });
       } catch (error) {
         services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
       }
@@ -363,11 +404,12 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       services.sendQueue(cmd.sessionId);
       return true;
 
-    case "session.runs":
+    case "session.runs": {
+      const subagentIds = new Set(services.subagentRunRepo.listBySession(cmd.sessionId).map((row) => row.runId));
       services.send({
         type: "session.runs",
         sessionId: cmd.sessionId,
-        runs: services.runRepo.listBySession(cmd.sessionId).filter((run) => !services.subagentRunRepo.get(run.id)).map((r) => ({
+        runs: services.runRepo.listBySession(cmd.sessionId).filter((run) => !subagentIds.has(run.id)).map((r) => ({
           id: r.id,
           sessionId: r.sessionId,
           status: r.status as never,
@@ -377,18 +419,21 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         })),
       });
       return true;
+    }
 
-    case "session.toolCalls":
-      services.send({ type: "session.toolCalls", sessionId: cmd.sessionId, toolCalls: services.toolCallRepo.listBySession(cmd.sessionId).filter((call) => !services.subagentRunRepo.get(call.runId) || call.toolName.startsWith("server_")).map((t) => ({
+    case "session.toolCalls": {
+      const subagentIds = new Set(services.subagentRunRepo.listBySession(cmd.sessionId).map((row) => row.runId));
+      services.send({ type: "session.toolCalls", sessionId: cmd.sessionId, toolCalls: services.toolCallRepo.listBySession(cmd.sessionId).filter((call) => !subagentIds.has(call.runId) || call.toolName.startsWith("server_")).map((t) => ({
         parentToolCallId: t.parentToolCallId ?? undefined,
         serverOperation: t.serverOperation ? JSON.parse(t.serverOperation) : undefined,
-        sourceSubagentId: services.subagentRunRepo.get(t.runId)?.runId,
+        sourceSubagentId: subagentIds.has(t.runId) ? t.runId : undefined,
         id: t.id, runId: t.runId, toolName: t.toolName,
         arguments: t.arguments ?? undefined, resultSummary: t.resultSummary ?? undefined,
         status: t.status, startedAt: t.startedAt ?? undefined, completedAt: t.completedAt ?? undefined,
         durationMs: t.durationMs ?? undefined,
       })) });
       return true;
+    }
 
     case "session.subagents":
       services.send({ type: "session.subagents", sessionId: cmd.sessionId, subagents: services.subagentRunRepo.listBySession(cmd.sessionId).flatMap((row) => {

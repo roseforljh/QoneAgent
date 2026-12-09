@@ -833,12 +833,11 @@ const toInfo = (s: {
     lastUserMessageAt: s.lastUserMessageAt,
     sideChat: sideConversations.metadata(s.id),
   };
-  projectResources.session(info);
   return info;
 };
 
-for (const workspace of workspaceRepo.list()) projectResources.project(workspace);
-for (const session of sessionRepo.list()) toInfo(session);
+// 历史工作区与会话的磁盘投影延后至事件循环空闲时分片执行，避免阻塞冷启动握手与首屏会话列表。
+projectResources.scheduleBootstrap(workspaceRepo.list(), sessionRepo.list().map(toInfo));
 
 function touchSession(sessionId: string, userMessageAt?: number) {
   if (userMessageAt === undefined) sessionRepo.touch(sessionId);

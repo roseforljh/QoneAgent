@@ -48,6 +48,18 @@ export class ProjectResources {
     rmSync(file, { force: true });
   }
 
+  /** 启动后在事件循环空闲时分片投影历史目录，绝不阻塞冷启动握手与首屏渲染。 */
+  scheduleBootstrap(workspaces: readonly WorkspaceInfo[], sessions: readonly SessionInfo[]): void {
+    let wIdx = 0;
+    let sIdx = 0;
+    const step = () => {
+      for (let n = 0; n < 8 && wIdx < workspaces.length; n++, wIdx++) this.project(workspaces[wIdx]!);
+      for (let n = 0; n < 8 && sIdx < sessions.length; n++, sIdx++) this.session(sessions[sIdx]!);
+      if (wIdx < workspaces.length || sIdx < sessions.length) setImmediate(step).unref();
+    };
+    setImmediate(step).unref();
+  }
+
   private write(file: string, value: unknown, cacheKey: string): void {
     const content = `${JSON.stringify(value, null, 2)}\n`;
     try {
