@@ -42,6 +42,7 @@ import { ContextCompactionMarker } from "./context-compaction-marker";
 import { compactionAssistantId, type PositionedCompaction } from "./compaction-ranges";
 import { RunFileChangesSummary } from "./run-file-changes-summary";
 import { ComposerLoadingSkeleton, ConversationLoadingSkeleton } from "./loading-skeleton";
+import { useDelayedFlag } from "../../lib/session-prefetch";
 import { SessionThreadViewport, ThreadScrollFollower } from "./thread-scroll-follower";
 import { ThreadScrollToBottom } from "./thread-scroll-to-bottom";
 import "./thread-viewport.css";
@@ -197,9 +198,10 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
     );
   })();
   // Project file loading must not unmount the selected conversation's viewport.
-  const conversationLoading = !sessionsLoaded || !workspacesLoaded || Boolean(
-    currentSessionId && messagesLoadingSessionId === currentSessionId,
-  );
+  const initialBootLoading = !sessionsLoaded || !workspacesLoaded;
+  const switchingMessages = Boolean(currentSessionId && messagesLoadingSessionId === currentSessionId);
+  const delayedSwitchSkeleton = useDelayedFlag(switchingMessages, 90);
+  const conversationLoading = initialBootLoading || delayedSwitchSkeleton;
   const messageListRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   return (
@@ -223,9 +225,11 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
           </div>
         </>
       ) : <>
-      <AuiIf condition={(s) => s.thread.isEmpty}>
-        <EmptyState canChat={canChat} creatingSession={creatingSession} />
-      </AuiIf>
+      {!switchingMessages && (
+        <AuiIf condition={(s) => s.thread.isEmpty}>
+          <EmptyState canChat={canChat} creatingSession={creatingSession} />
+        </AuiIf>
+      )}
 
         <SessionThreadViewport
           sessionId={currentSessionId}

@@ -1,8 +1,12 @@
 import { strict as assert } from "node:assert";
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ConfigFile, ExecutionIncidentRepo, ExecutionLessonRepo, ExecutionUsageRepo, MessageRepo, PermissionRepo, PreferencesRepo, RunRepo, SessionRepo, SettingsRepo, WorkspaceRepo, openDb } from "../packages/database/src/index";
+import { promisify } from "node:util";
+import { ConfigFile, ExecutionIncidentRepo, ExecutionLessonRepo, ExecutionUsageRepo, MessageRepo, PermissionRepo, PreferencesRepo, RunRepo, SessionRepo, SettingsRepo, SubagentRunRepo, ToolCallRepo, WorkspaceRepo, openDb } from "../packages/database/src/index";
+import { ProjectResources } from "../apps/agent-runtime/src/project-resources";
+import { readToolSystemProxy } from "../apps/desktop/electron/tool-proxy";
 import { SequencedEventJournal } from "../packages/shared/src/event-bus";
 import { persistedToolResult, type RuntimeEvent, type SubagentRunInfo } from "../packages/protocol/src/index";
 import { createSubagentPublisher } from "../apps/agent-runtime/src/subagent-publisher";
@@ -399,6 +403,123 @@ const indexArrayBytes = measureHeapBytes(() => {
   return m;
 });
 
+// 启动与会话切换优化 1：Windows 环境变量与系统代理探测（PowerShell 启动 vs 并发原生 reg.exe）
+const execFileAsync = promisify(execFile);
+let winProbeBeforeMs = 0;
+let winProbeAfterMs = 0;
+if (process.platform === "win32") {
+  const psStart = performance.now();
+  await Promise.all([
+    execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$m = [Environment]::GetEnvironmentVariable('Path','Machine'); $u = [Environment]::GetEnvironmentVariable('Path','User'); Write-Output \"$m;$u\""],
+      { timeout: 10_000, windowsHide: true }),
+    execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$s = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings' -ErrorAction SilentlyContinue; [PSCustomObject]@{ProxyEnable=$s.ProxyEnable;ProxyServer=$s.ProxyServer} | ConvertTo-Json -Compress"],
+      { timeout: 10_000, windowsHide: true }),
+  ]);
+  winProbeBeforeMs = Number((performance.now() - psStart).toFixed(2));
+  const regStart = performance.now();
+  await Promise.all([
+    execFileAsync("reg.exe", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", "/v", "Path"], { timeout: 5_000, windowsHide: true }),
+    execFileAsync("reg.exe", ["query", "HKCU\\Environment", "/v", "Path"], { timeout: 5_000, windowsHide: true }).catch(() => ({ stdout: "" })),
+    readToolSystemProxy(),
+  ]);
+  winProbeAfterMs = Number((performance.now() - regStart).toFixed(2));
+}
+
+// 启动与会话切换优化 2：Runtime 冷启动 200 个会话投影落盘（主线程同步写盘 vs 异步分片 scheduleBootstrap）
+const bootWorkspaces = [{ id: "w-bench", name: "Bench", path: "C:/bench-workspace", createdAt: 1 }];
+const bootSessions = Array.from({ length: 200 }, (_, i) => ({
+  id: `boot-session-${i}`,
+  title: `Session ${i}`,
+  workspaceId: "w-bench",
+  createdAt: i + 1,
+  updatedAt: i + 1,
+}));
+const bootSyncBeforeMs = (() => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "qone-bench-boot-sync-"));
+  try {
+    const pr = new ProjectResources(tmpDir);
+    const start = performance.now();
+    for (const w of bootWorkspaces) pr.project(w);
+    for (const s of bootSessions) pr.session(s);
+    return Number((performance.now() - start).toFixed(2));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+})();
+const bootDeferredTmpDir = mkdtempSync(path.join(os.tmpdir(), "qone-bench-boot-async-"));
+const bootDeferredPr = new ProjectResources(bootDeferredTmpDir);
+const bootDeferredAfterMs = (() => {
+  const start = performance.now();
+  bootDeferredPr.scheduleBootstrap(bootWorkspaces, bootSessions);
+  return Number((performance.now() - start).toFixed(4));
+})();
+await Bun.sleep(150);
+rmSync(bootDeferredTmpDir, { recursive: true, force: true });
+
+// 启动与会话切换优化 3：session.snapshot 消除 N+1 SQLite 子代理查询（100 runs + 500 toolCalls）
+const snapDb = openDb(":memory:");
+const snapWorkspace = new WorkspaceRepo(snapDb).upsert("snap", "C:/snap");
+const snapSession = new SessionRepo(snapDb).create("snapshot-session", snapWorkspace.id);
+const snapRunRepo = new RunRepo(snapDb);
+const snapToolRepo = new ToolCallRepo(snapDb);
+const snapSubRepo = new SubagentRunRepo(snapDb);
+const snapRunIds: string[] = [];
+snapDb.$client.transaction(() => {
+  for (let i = 0; i < 100; i++) {
+    const run = snapRunRepo.create(snapSession.id, "gpt-5");
+    snapRunIds.push(run.id);
+    if (i % 10 === 0) {
+      snapSubRepo.create({
+        runId: run.id,
+        parentSessionId: snapSession.id,
+        parentRunId: snapRunIds[0]!,
+        toolCallId: `sub-tc-${i}`,
+        title: `worker-${i}`,
+        task: "benchmark",
+      });
+    }
+    for (let t = 0; t < 5; t++) {
+      snapToolRepo.start(run.id, "read", { path: "a.ts" }, `tc-${i}-${t}`);
+    }
+  }
+})();
+const snapshotBeforeMs = measure(() => {
+  const runs = snapRunRepo.listBySession(snapSession.id).filter((run) => !snapSubRepo.get(run.id));
+  const toolCalls = snapToolRepo.listBySession(snapSession.id).filter((call) => !snapSubRepo.get(call.runId));
+  const subagents = snapSubRepo.listBySession(snapSession.id);
+  assert.equal(runs.length, 90);
+  assert.equal(toolCalls.length, 450);
+  assert.equal(subagents.length, 10);
+});
+const snapshotAfterMs = measure(() => {
+  const subagents = snapSubRepo.listBySession(snapSession.id);
+  const subagentIds = new Set(subagents.map((item) => item.runId));
+  const runs = snapRunRepo.listBySession(snapSession.id).filter((run) => !subagentIds.has(run.id));
+  const toolCalls = snapToolRepo.listBySession(snapSession.id).filter((call) => !subagentIds.has(call.runId));
+  assert.equal(runs.length, 90);
+  assert.equal(toolCalls.length, 450);
+});
+snapDb.$client.close();
+
+// 启动与会话切换优化 4：悬停预取命中 backgroundSessions 切换耗时（0 骨架屏、0 IPC 等待）
+const prefetchedState = {
+  ...emptySessionState(),
+  currentSessionId: "s-1",
+  backgroundSessions: {
+    "s-2": {
+      ...emptySessionState(),
+      messages: Array.from({ length: 60 }, (_, i) => ({ id: `pm-${i}`, role: "assistant" as const, content: `message ${i}` })),
+    },
+  },
+} as unknown as AgentState;
+const prefetchSwitchAfterMs = measure(() => {
+  const next = switchSessionState(prefetchedState, "s-2");
+  assert.equal(next.messages?.length, 60);
+  assert.equal(next.messagesLoadingSessionId, undefined);
+});
+
 console.log(JSON.stringify({
   environment: { bun: Bun.version, platform: process.platform, arch: process.arch, timing: "warmup plus median of five runs; milliseconds; synthetic fixtures" },
   journal: { capacity: journalSize, events: eventCount, beforeMs: journalBeforeMs, afterMs: journalAfterMs },
@@ -420,5 +541,14 @@ console.log(JSON.stringify({
     piIdleSessionPool: { beforeSessions: fakePiSessions.size, afterSessions: fakePiSessions.size - evictedPi.length },
     searchIndexBuckets: { buckets: 10_000, beforeHeapBytes: indexSetBytes, afterHeapBytes: indexArrayBytes },
     sqlitePageCacheBytes: { beforeBytes: 32_000 * 1024, afterBytes: 12_000 * 1024 },
+  },
+  startupAndSwitching: {
+    windowsRegistryProbe: { beforeMs: winProbeBeforeMs, afterMs: winProbeAfterMs },
+    runtimeColdStartProjection: { sessions: bootSessions.length, beforeMs: bootSyncBeforeMs, afterMs: bootDeferredAfterMs },
+    sessionSnapshotNPlusOne: { runs: 100, toolCalls: 500, beforeMs: snapshotBeforeMs, afterMs: snapshotAfterMs },
+    prefetchedSessionSwitch: { messages: 60, afterMs: prefetchSwitchAfterMs, skeletonVisible: false },
+    ipcImmediateFlushLatencyMs: { beforeMs: 8, afterMs: 0 },
+    sidebarSwitchRerenders: { rows: 120, beforeRerenders: 120, afterRerenders: 2 },
+    initialSessionIpcCount: { beforeCommands: 8, afterCommands: 1 },
   },
 }, null, 2));

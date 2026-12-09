@@ -18,12 +18,14 @@ import { SidebarSessionTitle } from "./sidebar-session-title";
 import { SidebarSessionActions } from "./sidebar-session-pin-action";
 import { ServerPickerDialog } from "./server-picker-dialog";
 import { MeasuredCollapse } from "./elements/measured-collapse";
+import { cancelSessionPrefetch, prefetchSessionSnapshot } from "../../lib/session-prefetch";
 
 const rowButtonClass = "text-foreground/95 group-hover:text-foreground flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-start outline-none transition-colors";
 
 const SessionRow: FC<{ session: SessionInfo; dragGroup: string; fade?: "on" | "off"; accessory?: ReactNode }> = memo(({ session, dragGroup, fade, accessory }) => {
   const { t } = useLocale();
-  const currentSessionId = useStore((s) => s.currentSessionId);
+  // 仅订阅自身选中态布尔值，避免切换会话时触发全部侧栏会话行 O(N) 重渲染。
+  const active = useStore((s) => s.currentSessionId === session.id);
   const selectSession = useStore((s) => s.selectSession);
   const renameSession = useStore((s) => s.renameSession);
   const deleteSession = useStore((s) => s.deleteSession);
@@ -35,7 +37,6 @@ const SessionRow: FC<{ session: SessionInfo; dragGroup: string; fade?: "on" | "o
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(session.title);
   const inputRef = useRef<HTMLInputElement>(null);
-  const active = currentSessionId === session.id;
   useEffect(() => { if (renaming) inputRef.current?.select(); }, [renaming]);
   useEffect(() => { if (!renaming) setTitle(session.title); }, [session.title, renaming]);
   const submitRename = () => {
@@ -69,7 +70,12 @@ const SessionRow: FC<{ session: SessionInfo; dragGroup: string; fade?: "on" | "o
           aria-label={t("sidebar.renameSession")} />
       ) : (
         <button type="button" data-sidebar-drag-handle="" className={cn(rowButtonClass, "q-sidebar-session-trigger")}
-          onClick={() => selectSession(session.id)} aria-current={active ? "page" : undefined}>
+          onClick={() => selectSession(session.id)}
+          onPointerEnter={() => prefetchSessionSnapshot(session.id, useStore.getState)}
+          onPointerLeave={() => cancelSessionPrefetch(session.id)}
+          onFocus={() => prefetchSessionSnapshot(session.id, useStore.getState)}
+          onBlur={() => cancelSessionPrefetch(session.id)}
+          aria-current={active ? "page" : undefined}>
           <span className="q-sidebar-project-session-leading" aria-hidden="true" />
           <SidebarSessionTitle title={session.title || t("sidebar.newChat")}>{session.title || t("sidebar.newChat")}</SidebarSessionTitle>
         </button>
@@ -127,27 +133,28 @@ export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[] 
   );
 };
 
-const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({ workspace, sessions }) => {
+const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = memo(({ workspace, sessions }) => {
   const { t } = useLocale();
-  const pinnedWorkspaceIds = useStore((s) => s.pinnedWorkspaceIds);
-  const allWorkspaces = useStore((s) => s.workspaces);
-  const currentWorkspaceId = useStore((s) => s.currentWorkspaceId);
+  const pinned = useStore((s) => s.pinnedWorkspaceIds.includes(workspace.id));
+  const isCurrentWorkspace = useStore((s) => s.currentWorkspaceId === workspace.id);
   const selectWorkspace = useStore((s) => s.selectWorkspace);
   const newSessionInWorkspace = useStore((s) => s.newSessionInWorkspace);
   const renameWorkspace = useStore((s) => s.renameWorkspace);
   const deleteWorkspace = useStore((s) => s.deleteWorkspace);
   const togglePinWorkspace = useStore((s) => s.togglePinWorkspace);
-  const expandedWorkspaceIds = useSidebarPreferences((s) => s.expandedWorkspaceIds);
   const expandedStateInitialized = useSidebarPreferences((s) => s.workspaceExpandedStateInitialized);
+  const explicitlyExpanded = useSidebarPreferences((s) => s.expandedWorkspaceIds.includes(workspace.id));
   const setWorkspaceExpanded = useSidebarPreferences((s) => s.setWorkspaceExpanded);
-  const defaultExpandedWorkspaceIds = allWorkspaces.filter((item) => item.id === currentWorkspaceId).map((item) => item.id);
-  const expanded = expandedStateInitialized ? expandedWorkspaceIds.includes(workspace.id) : currentWorkspaceId === workspace.id;
+  const expanded = expandedStateInitialized ? explicitlyExpanded : isCurrentWorkspace;
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(workspace.name);
   const [serverBinding, setServerBinding] = useState<string[]>();
   const bindServers = () => setServerBinding(useStore.getState().workspaceServerIds[workspace.id] ?? []);
   const inputRef = useRef<HTMLInputElement>(null);
-  const pinned = pinnedWorkspaceIds.includes(workspace.id);
+  const getDefaultExpandedWorkspaceIds = () => {
+    const state = useStore.getState();
+    return state.workspaces.filter((item) => item.id === state.currentWorkspaceId).map((item) => item.id);
+  };
   useEffect(() => { if (renaming) inputRef.current?.select(); }, [renaming]);
   const submitRename = () => {
     const next = name.trim();
@@ -160,7 +167,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({
   const startNewChatInProject = () => {
     // 保持当前侧边栏展开状态，避免新建会话时自动展开目标项目
     if (!expandedStateInitialized) {
-      setWorkspaceExpanded(workspace.id, expanded, defaultExpandedWorkspaceIds);
+      setWorkspaceExpanded(workspace.id, expanded, getDefaultExpandedWorkspaceIds());
     }
     newSessionInWorkspace(workspace.id);
   };
@@ -187,7 +194,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({
               aria-label={t("sidebar.renameProject")} />
           ) : (
             <button type="button" data-sidebar-drag-handle="" className={cn(rowButtonClass, "q-sidebar-project-trigger")}
-              onClick={() => { selectWorkspace(workspace.id); setWorkspaceExpanded(workspace.id, !expanded, defaultExpandedWorkspaceIds); }}
+              onClick={() => { selectWorkspace(workspace.id); setWorkspaceExpanded(workspace.id, !expanded, getDefaultExpandedWorkspaceIds()); }}
               title={workspace.path} aria-expanded={expanded}>
               <CodexIcon src={expanded ? folderOpenIcon : folderIcon} className="text-muted-foreground size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
@@ -222,7 +229,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = ({
       </AnimatePresence>
     </motion.div>
   );
-};
+});
 
 interface ProjectGroupProps {
   dragGroup: string;
@@ -277,11 +284,15 @@ export const ProjectSection: FC = () => {
   const chooseWorkspace = useStore((s) => s.chooseWorkspace);
   const [sectionMenuOpen, setSectionMenuOpen] = useState(false);
   const sidebarPreferences = useSidebarPreferences();
-  const pinnedWorkspaceSet = new Set(pinnedWorkspaceIds);
-  const orderedWorkspaces = sortSidebarWorkspaces(workspaces, sidebarPreferences.workspaceOrder);
-  const pinned = orderedWorkspaces.filter((workspace) => pinnedWorkspaceSet.has(workspace.id));
-  const regular = orderedWorkspaces.filter((workspace) => !pinnedWorkspaceSet.has(workspace.id));
-  const sessionGroups = groupProjectSidebarSessions(sessions, workspaces.map((workspace) => workspace.id), sidebarPreferences);
+  const { pinned, regular, sessionGroups } = useMemo(() => {
+    const pinnedWorkspaceSet = new Set(pinnedWorkspaceIds);
+    const orderedWorkspaces = sortSidebarWorkspaces(workspaces, sidebarPreferences.workspaceOrder);
+    return {
+      pinned: orderedWorkspaces.filter((workspace) => pinnedWorkspaceSet.has(workspace.id)),
+      regular: orderedWorkspaces.filter((workspace) => !pinnedWorkspaceSet.has(workspace.id)),
+      sessionGroups: groupProjectSidebarSessions(sessions, workspaces.map((workspace) => workspace.id), sidebarPreferences),
+    };
+  }, [workspaces, sessions, pinnedWorkspaceIds, sidebarPreferences]);
   return (
     <div className="flex flex-col gap-4">
       {(pinned.length > 0 || sessionGroups.pinned.length > 0) && (

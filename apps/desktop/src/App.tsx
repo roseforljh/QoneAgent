@@ -61,7 +61,9 @@ import { nativeDroppedDirectories, useNativePathDrop } from "./lib/native-file-d
 
 type PendingRun = { text: string; attachments: MessageAttachmentInfo[]; goal?: boolean; quote?: MessageQuoteInfo };
 
-const Thread = lazy(async () => ({ default: (await import("./components/assistant-ui/Thread")).Thread }));
+// 启动时立即预加载主聊天区 chunk，消除首屏挂载时的 Suspense 骨架屏闪烁。
+const threadModulePromise = import("./components/assistant-ui/Thread");
+const Thread = lazy(async () => ({ default: (await threadModulePromise).Thread }));
 const SettingsDialog = lazy(async () => ({ default: (await import("./components/settings/SettingsDialog")).SettingsDialog }));
 const BrowserPage = lazy(async () => ({ default: (await loadBrowserPage()).BrowserPage }));
 const TeamPage = lazy(async () => ({ default: (await loadTeamPage()).TeamPage }));

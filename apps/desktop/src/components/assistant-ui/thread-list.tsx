@@ -27,6 +27,7 @@ import { SidebarContextMenu } from "./sidebar-menu";
 import { useSidebarDrag } from "../../hooks/use-sidebar-drag";
 import { sessionById } from "../../lib/store-indexes";
 import { isSidebarSessionRunning } from "../../lib/sidebar-sessions";
+import { cancelSessionPrefetch, prefetchSessionSnapshot } from "../../lib/session-prefetch";
 import "./sidebar-drag.css";
 
 export const ThreadListRoot: FC<ComponentPropsWithoutRef<typeof ThreadListPrimitive.Root>> = ({ className, ...props }) => {
@@ -168,6 +169,10 @@ export const ThreadListItem: FC = () => {
       {renaming ? <input ref={inputRef} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={submitRename} onKeyDown={(event) => { if (event.key === "Enter") submitRename(); if (event.key === "Escape") { setTitle(session?.title ?? ""); setRenaming(false); } }} className="border-input bg-background focus:border-ring mx-1 h-6 min-w-0 flex-1 rounded-md border px-2 text-xs outline-none" aria-label={t("sidebar.renameSession")} /> : <ThreadListItemPrimitive.Trigger
         data-slot="aui_thread-list-item-trigger"
         data-sidebar-drag-handle=""
+        onPointerEnter={() => prefetchSessionSnapshot(id, useStore.getState)}
+        onPointerLeave={() => cancelSessionPrefetch(id)}
+        onFocus={() => prefetchSessionSnapshot(id, useStore.getState)}
+        onBlur={() => cancelSessionPrefetch(id)}
         className="q-sidebar-session-trigger text-foreground/95 group-hover:text-foreground group-data-active:text-foreground flex h-full min-w-0 flex-1 items-center rounded-[10px] px-2 text-start outline-none"
       >
         <span data-slot="aui_thread-list-item-title" className="flex min-w-0 flex-1">

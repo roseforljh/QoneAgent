@@ -34,6 +34,7 @@ import { settleModelConfigSave } from "./lib/model-config-save";
 import { handleFeatureEvent, resetFeatureRequests } from "./store/feature-events";
 import { isTruncatingSession } from "./lib/user-message-edit";
 import { setTeamTransport, useTeamStore } from "./lib/team/store";
+import { cancelDeferredHandshakeCommands, clearSessionPrefetchState, registerSessionPrefetcher, scheduleDeferredHandshakeCommands } from "./lib/session-prefetch";
 function subagentChange(state: AgentState, subagents: AgentState["subagents"], trackActivity: boolean): Partial<AgentState> {
   return subagents === state.subagents ? state : { subagents, ...(trackActivity ? subagentActivity(state, subagents) : {}) };
 }
@@ -60,10 +61,13 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
   wired = true;
   // 团队模式的全部写操作直连运行时：补齐 requestId 后经同一条运行时连接发送。
   setTeamTransport({ send: (command) => useStore.getState().send({ ...command, requestId: rid() } as RuntimeCommand) });
+  registerSessionPrefetcher((sessionId) => requestSessionMessages(sessionId, true));
 
   const receive = (payload: RuntimeEvent | RuntimeEvent[] | string) => {
     for (const raw of runtimeEvents(payload)) {
       if (raw.type === "runtime.exited") {
+      cancelDeferredHandshakeCommands();
+      clearSessionPrefetchState();
       for (const controller of douyinRequests.values()) controller.abort();
       releaseAllAppOpenCliRequests();
       lastRunSequences.clear();
@@ -203,20 +207,13 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         s.send({ type: "session.list", requestId: rid() });
         s.send({ type: "workspace.list", requestId: rid() });
         s.send({ type: "model.list", requestId: rid() });
-        s.send({ type: "mcp.list", requestId: rid() });
-        s.send({ type: "subagent.list", requestId: rid() });
-        if (msg.capabilities?.includes("reach.channels")) s.send({ type: "reach.channels", requestId: rid() });
-        if (msg.capabilities?.includes("browser.connect")) {
-          s.send({ type: "browser.status", requestId: rid() });
-          if (browserAutoReconnectEnabled()) {
-            void s.send({ type: "browser.connect", requestId: rid() });
-          }
-        }
-        s.send({ type: "permission.list", requestId: rid() });
-        s.send({ type: "global-prompt.get", requestId: rid() });
-        s.send({ type: "servers.list", requestId: rid() });
-        s.send({ type: "team.state.get", requestId: rid() });
-        s.send({ type: "events.replay", requestId: rid(), sessionId: eventStore.getState().currentSessionId, afterSequence: lastSequence });
+        scheduleDeferredHandshakeCommands({
+          send: (command) => s.send(command),
+          rid,
+          capabilities: msg.capabilities,
+          browserAutoReconnect: browserAutoReconnectEnabled(),
+          getReplayArgs: () => ({ sessionId: eventStore.getState().currentSessionId, afterSequence: lastSequence }),
+        });
         break;
       case "memory.state":
         dispatchMemoryState(msg);
@@ -386,16 +383,18 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         });
         if (needsDefaults || staleOptions.length) saveRunOptions(prunedRunOptions);
         if (selected) {
-          requestSessionMessages(selected.id);
-          s.send({ type: "goal.get", requestId: rid(), sessionId: selected.id });
-          s.send({ type: "session.queue.list", requestId: rid(), sessionId: selected.id });
-          s.send({ type: "session.toolCalls", requestId: rid(), sessionId: selected.id });
-          s.send({ type: "session.runs", requestId: rid(), sessionId: selected.id });
-          s.send({ type: "session.subagents", requestId: rid(), sessionId: selected.id });
-          if (eventStore.getState().runtimeCapabilities.includes("subagent.notifications")) {
-            s.send({ type: "session.subagentNotifications", requestId: rid(), sessionId: selected.id });
+          requestSessionMessages(selected.id, true);
+          if (!eventStore.getState().runtimeCapabilities.includes("session.snapshot")) {
+            s.send({ type: "goal.get", requestId: rid(), sessionId: selected.id });
+            s.send({ type: "session.queue.list", requestId: rid(), sessionId: selected.id });
+            s.send({ type: "session.toolCalls", requestId: rid(), sessionId: selected.id });
+            s.send({ type: "session.runs", requestId: rid(), sessionId: selected.id });
+            s.send({ type: "session.subagents", requestId: rid(), sessionId: selected.id });
+            if (eventStore.getState().runtimeCapabilities.includes("subagent.notifications")) {
+              s.send({ type: "session.subagentNotifications", requestId: rid(), sessionId: selected.id });
+            }
+            s.send({ type: "artifact.list", requestId: rid(), sessionId: selected.id });
           }
-          s.send({ type: "artifact.list", requestId: rid(), sessionId: selected.id });
           if (selected.workspaceId) eventStore.getState().refreshWorkspace(selected.workspaceId);
         }
         break;

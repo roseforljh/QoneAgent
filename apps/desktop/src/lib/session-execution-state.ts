@@ -58,6 +58,16 @@ function isRetainedBackgroundSession(session: SessionExecutionState): boolean {
   return false;
 }
 
+function pruneIdleBackgroundSessions(backgroundSessions: Record<string, SessionExecutionState>): void {
+  const idleIds: string[] = [];
+  for (const key in backgroundSessions) {
+    const entry = backgroundSessions[key];
+    if (entry && !isRetainedBackgroundSession(entry)) idleIds.push(key);
+  }
+  const excess = idleIds.length - MAX_IDLE_BACKGROUND_SESSIONS;
+  for (let i = 0; i < excess; i++) delete backgroundSessions[idleIds[i]!];
+}
+
 export function switchSessionState(state: AgentState, sessionId?: string): Partial<AgentState> {
   const backgroundSessions = { ...state.backgroundSessions };
   if (state.currentSessionId) {
@@ -68,13 +78,7 @@ export function switchSessionState(state: AgentState, sessionId?: string): Parti
   const selected = sessionId ? backgroundSessions[sessionId] : undefined;
   if (sessionId) delete backgroundSessions[sessionId];
   // 限制空闲历史会话缓存数，防止反复切会话后渲染进程堆内存无界膨胀。
-  const idleIds: string[] = [];
-  for (const key in backgroundSessions) {
-    const entry = backgroundSessions[key];
-    if (entry && !isRetainedBackgroundSession(entry)) idleIds.push(key);
-  }
-  const excess = idleIds.length - MAX_IDLE_BACKGROUND_SESSIONS;
-  for (let i = 0; i < excess; i++) delete backgroundSessions[idleIds[i]!];
+  pruneIdleBackgroundSessions(backgroundSessions);
   return { ...emptySessionState(), ...selected, backgroundSessions };
 }
 
@@ -119,10 +123,11 @@ export function sessionStore(store: Store, sessionId?: string): Store {
       if (state.currentSessionId === sessionId) return patch;
       const local = Object.fromEntries(Object.entries(patch).filter(([key]) => sessionStateKeys.has(key)));
       const global = Object.fromEntries(Object.entries(patch).filter(([key]) => !sessionStateKeys.has(key) && key !== "currentSessionId"));
-      return { ...global, backgroundSessions: {
-        ...state.backgroundSessions,
-        [sessionId]: { ...emptySessionState(), ...state.backgroundSessions[sessionId], ...local },
-      } };
+      const backgroundSessions = { ...state.backgroundSessions };
+      delete backgroundSessions[sessionId];
+      backgroundSessions[sessionId] = { ...emptySessionState(), ...state.backgroundSessions[sessionId], ...local };
+      pruneIdleBackgroundSessions(backgroundSessions);
+      return { ...global, backgroundSessions };
     });
   };
   return { getState, setState };
