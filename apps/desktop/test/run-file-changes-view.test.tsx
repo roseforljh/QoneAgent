@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AssistantRuntimeProvider, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
+import { Thread } from "../src/components/assistant-ui/Thread";
 import { useStore } from "../src/store";
 import { RunFileChangesCard } from "../src/components/assistant-ui/elements/run-file-tree";
 import { RunFileChangesAttachment } from "../src/components/assistant-ui/run-file-changes-attachment";
@@ -107,6 +109,42 @@ test("attachment only renders on the completed run's last assistant message, nev
     expect(renderToStaticMarkup(<RunFileChangesAttachment messageId="final" runId="r2" />)).toBe("");
     serverState.activeRunId = "r1";
     expect(renderToStaticMarkup(<RunFileChangesAttachment messageId="final" runId="r1" />)).toBe("");
+  } finally { Object.assign(serverState, original); }
+});
+
+function DeliveryThread({ messages, running }: { messages: ThreadMessageLike[]; running: boolean }) {
+  const runtime = useExternalStoreRuntime({ messages, isRunning: running, adapters: { threadList: { threadId: "s" } }, convertMessage: (message) => message, onNew: async () => {} });
+  return <AssistantRuntimeProvider runtime={runtime}><Thread /></AssistantRuntimeProvider>;
+}
+
+test("delivered files stay hidden while answering and appear once below the final reply", () => {
+  const serverState = useStore.getInitialState();
+  const original = { ...serverState };
+  const activity = { id: "activity", role: "assistant" as const, content: "Preparing the file" };
+  const final = { id: "final", role: "assistant" as const, content: "Here is the finished file" };
+  const slot = 'data-slot="delivered-files"';
+  try {
+    Object.assign(serverState, {
+      currentSessionId: "s", sessionsLoaded: true, workspacesLoaded: true, messagesLoadingSessionId: undefined,
+      activeRunId: "r1", running: true, messages: [{ ...activity, runId: "r1" }],
+      artifacts: [{ id: "a1", sessionId: "s", runId: "r1", type: "file", name: "report.txt", path: "C:\\report.txt", createdAt: 1 }],
+    });
+    for (const content of ["", final.content]) {
+      const pending = renderToStaticMarkup(<DeliveryThread running messages={[activity, { ...final, id: "streaming", content }]} />);
+      expect(pending).toContain('data-message-id="streaming"');
+      expect(pending).not.toContain(slot);
+    }
+
+    Object.assign(serverState, { activeRunId: undefined, running: false, messages: [{ ...activity, runId: "r1" }, { ...final, runId: "r1" }] });
+    const completed = renderToStaticMarkup(<DeliveryThread running={false} messages={[activity, final]} />);
+    expect(completed).toContain(final.content);
+    expect(completed.match(/data-slot="delivered-files"/g)).toHaveLength(1);
+    expect(completed.indexOf(slot)).toBeGreaterThan(completed.lastIndexOf(final.content));
+
+    Object.assign(serverState, { activeRunId: "r2", running: true });
+    const next = renderToStaticMarkup(<DeliveryThread running messages={[activity, final, { id: "streaming", role: "assistant", content: "Next answer" }]} />);
+    expect(next.match(/data-slot="delivered-files"/g)).toHaveLength(1);
+    expect(next).toContain("report.txt");
   } finally { Object.assign(serverState, original); }
 });
 

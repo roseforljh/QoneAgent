@@ -496,12 +496,11 @@ const AssistantMessage: FC<{ userMessageId?: string; betweenContent?: ReactNode;
     if (!error || error.sessionId !== state.currentSessionId) return undefined;
     return messageId === chatRunErrorMessageId(error.userMessageId) ? error : undefined;
   });
-  const runId = useConversationStore((state) => messageId === "streaming" ? state.activeRunId : messageById(state.messages, messageId)?.runId);
+  const runId = useConversationStore((state) => messageById(state.messages, messageId)?.runId);
   const runIds = useMemo(() => runId ? [runId] : [], [runId]);
-  // A run can span several assistant messages; its files belong under the last one.
+  // Attach files only to the last saved assistant message after the run ends.
   const lastOfRun = useConversationStore((state) => {
-    if (messageId === "streaming" || !runId) return true;
-    if (state.running && state.activeRunId === runId) return false;
+    if (!runId || state.activeRunId === runId) return false;
     const index = state.messages.findIndex((message) => message.id === messageId);
     return !state.messages.slice(index + 1).some((message) => message.role === "assistant" && message.runId === runId);
   });

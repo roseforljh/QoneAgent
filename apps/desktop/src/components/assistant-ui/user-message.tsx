@@ -92,18 +92,41 @@ function UserMessageText({ paired = false }: { paired?: boolean }) {
     return () => observer.disconnect();
   }, []);
   if (textPartIndexes.length === 0) return null;
-  return <>
-    <div data-aui-quote-selectable="true" className={cn("q-user-message-bubble w-fit min-w-0 break-words text-start", paired ? "q-user-message-bubble-paired max-w-[70%]" : "max-w-[70%]")}>
-      <div ref={contentRef} className={cn(overflows && !expanded && "q-user-message-content-collapsed")}>
+  const collapsed = overflows && !expanded;
+  return (
+    <div
+      data-aui-quote-selectable="true"
+      className={cn(
+        "q-user-message-bubble w-fit min-w-0 break-words text-start",
+        paired ? "q-user-message-bubble-paired max-w-[70%]" : "max-w-[70%]",
+        collapsed && "q-user-message-bubble-collapsed",
+      )}
+    >
+      <div ref={contentRef} className={cn(collapsed && "q-user-message-content-collapsed")}>
         {textPartIndexes.map((index, partPosition) => (
           <MessagePrimitive.PartByIndex key={index} index={index} components={partPosition === 0 ? firstTextComponents : textComponents} />
         ))}
       </div>
+      {overflows && (
+        <div
+          data-aui-quote-selectable="false"
+          className={cn(
+            "q-user-message-toggle-bar",
+            collapsed ? "q-user-message-toggle-bar-collapsed" : "q-user-message-toggle-bar-expanded",
+          )}
+        >
+          <button
+            type="button"
+            className="q-user-message-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {t(expanded ? "chat.showLess" : "chat.showMore")}
+          </button>
+        </div>
+      )}
     </div>
-    {overflows && <button type="button" className="q-user-message-toggle" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-      {t(expanded ? "chat.showLess" : "chat.showMore")}
-    </button>}
-  </>;
+  );
 }
 
 function UserMessageAnnotation() {

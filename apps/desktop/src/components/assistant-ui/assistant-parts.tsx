@@ -47,20 +47,22 @@ const AssistantImageGallery: FC<{ parts: VisibleImagePart[] }> = ({ parts }) => 
   />;
 };
 
+function imageGenerationField(custom: unknown, key: "prompt" | "error"): string | undefined {
+  if (!custom || typeof custom !== "object") return undefined;
+  const value = (custom as Record<string, unknown>).qoneImageGeneration;
+  if (!value || typeof value !== "object") return undefined;
+  const field = (value as Record<string, unknown>)[key];
+  return typeof field === "string" ? field : undefined;
+}
+
 const PendingImageGeneration: FC = () => {
   const owner = useConversationStoreApi();
-  const generation = useAuiState((state) => {
-    const custom = state.message.metadata?.custom;
-    if (!custom || typeof custom !== "object") return undefined;
-    const value = (custom as Record<string, unknown>).qoneImageGeneration;
-    if (!value || typeof value !== "object") return undefined;
-    const prompt = (value as Record<string, unknown>).prompt;
-    const error = (value as Record<string, unknown>).error;
-    return typeof prompt === "string" ? { prompt, error: typeof error === "string" ? error : undefined } : undefined;
-  });
+  // Select primitives: a fresh object per snapshot makes useSyncExternalStore re-render forever.
+  const prompt = useAuiState((state) => imageGenerationField(state.message.metadata?.custom, "prompt"));
+  const error = useAuiState((state) => imageGenerationField(state.message.metadata?.custom, "error"));
   const messageId = useAuiState((state) => state.message.id);
-  if (!generation) return null;
-  return <ImageGeneration prompt={generation.prompt} error={generation.error} generating={!generation.error} onRegenerate={() => regenerateCurrentTurn(messageId, owner)} />;
+  if (prompt === undefined) return null;
+  return <ImageGeneration prompt={prompt} error={error} generating={!error} onRegenerate={() => regenerateCurrentTurn(messageId, owner)} />;
 };
 
 export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] }> = ({ compactions }) => {

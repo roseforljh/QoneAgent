@@ -77,6 +77,7 @@ body {
 }
 .aui-thread-root .q-message-root { overflow: visible; }
 .aui-thread-root .q-user-message-bubble {
+  position: relative;
   max-width: 70%;
   overflow: hidden;
   border-radius: 22px;
@@ -90,22 +91,77 @@ body {
 .aui-thread-root .q-user-message-bubble-paired {
   max-width: 70%;
 }
-/* Codex 26.928 collapses user text past 20 lines; the fade marks the cut. */
+/* 折叠态去掉底部内边距，让正文渐隐直达气泡底边，避免出现内层内边距断层。 */
+.aui-thread-root .q-user-message-bubble-collapsed {
+  min-width: 7.5rem;
+  padding-bottom: 0;
+}
+/* 超出 20 行折叠正文，底部使用多段平滑遮罩渐隐，并为居中切换按钮留出干净区域。 */
 .aui-thread-root .q-user-message-content-collapsed {
   overflow: hidden;
   max-height: calc(var(--q-user-message-collapse-lines) * 1lh);
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2rem), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 2rem), transparent);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 5.5rem),
+    #000000f4 calc(100% - 5rem),
+    #000000d7 calc(100% - 4.5rem),
+    #000000ae calc(100% - 4rem),
+    #00000080 calc(100% - 3.5rem),
+    #00000051 calc(100% - 3rem),
+    #00000028 calc(100% - 2.5rem),
+    #0000000b calc(100% - 2rem),
+    #0000 calc(100% - 1.5rem),
+    #0000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 5.5rem),
+    #000000f4 calc(100% - 5rem),
+    #000000d7 calc(100% - 4.5rem),
+    #000000ae calc(100% - 4rem),
+    #00000080 calc(100% - 3.5rem),
+    #00000051 calc(100% - 3rem),
+    #00000028 calc(100% - 2.5rem),
+    #0000000b calc(100% - 2rem),
+    #0000 calc(100% - 1.5rem),
+    #0000 100%
+  );
+}
+.aui-thread-root .q-user-message-toggle-bar {
+  display: flex;
+  justify-content: center;
+  user-select: none;
+}
+.aui-thread-root .q-user-message-toggle-bar-collapsed {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 4.5rem;
+  align-items: center;
+  padding-top: 0.75rem;
+  pointer-events: none;
+}
+.aui-thread-root .q-user-message-toggle-bar-expanded {
+  margin-top: 0.5rem;
 }
 .aui-thread-root .q-user-message-toggle {
-  margin-top: 0.375rem;
-  color: var(--muted-foreground);
-  font-size: var(--q-text-base);
-  line-height: 1.5;
-  transition: color 150ms ease;
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0.25rem 0.75rem;
+  border-radius: 9999px;
+  color: color-mix(in oklab, currentColor 76%, transparent);
+  font-size: var(--q-text-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: color 150ms ease, background-color 150ms ease;
 }
-.aui-thread-root .q-user-message-toggle:hover { color: var(--foreground); }
-.aui-thread-root .q-user-message-toggle:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 0.25rem; }
+.aui-thread-root .q-user-message-toggle:hover {
+  color: currentColor;
+  background: color-mix(in oklab, currentColor 10%, transparent);
+}
+.aui-thread-root .q-user-message-toggle:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .aui-thread-root .q-user-message-bubble .aui-md {
   line-height: inherit;
 }
