@@ -14,8 +14,8 @@ export function emptySessionState() {
 }
 
 export type SessionExecutionState = Pick<AgentState, keyof ReturnType<typeof emptySessionState>>;
-const sessionKeys = Object.keys(emptySessionState()) as (keyof SessionExecutionState)[];
-export const sessionStateKeys: ReadonlySet<string> = new Set(sessionKeys);
+export const sessionKeyList: readonly (keyof SessionExecutionState)[] = Object.keys(emptySessionState()) as (keyof SessionExecutionState)[];
+export const sessionStateKeys: ReadonlySet<string> = new Set(sessionKeyList);
 const idleSessionState = emptySessionState();
 
 /** Runtime state can reset; unsent edits remain owned by their conversations. */
@@ -29,14 +29,52 @@ export function queueEditsOnDisconnect(state: Pick<AgentState, "editingQueueItem
 }
 
 function snapshot(state: AgentState): SessionExecutionState {
-  return Object.fromEntries(sessionKeys.map((key) => [key, state[key]])) as SessionExecutionState;
+  const result = {} as Record<string, unknown>;
+  for (let i = 0; i < sessionKeyList.length; i++) {
+    const key = sessionKeyList[i]!;
+    result[key] = state[key];
+  }
+  return result as unknown as SessionExecutionState;
+}
+
+const MAX_IDLE_BACKGROUND_SESSIONS = 4;
+
+/** 正在运行、流式输出、有待审批/编辑草稿/排队消息/活跃子代理的后台会话不可淘汰。 */
+function isRetainedBackgroundSession(session: SessionExecutionState): boolean {
+  if (
+    session.running
+    || session.streaming
+    || session.streamingParts.length > 0
+    || session.editingQueueItem
+    || session.approvals.length > 0
+    || session.messagesLoadingSessionId
+    || session.waitingSubagents.length > 0
+    || session.queueItems.length > 0
+  ) return true;
+  for (let i = 0; i < session.subagents.length; i++) {
+    const status = session.subagents[i]!.status;
+    if (status === "running" || status === "waiting_approval" || status === "paused") return true;
+  }
+  return false;
 }
 
 export function switchSessionState(state: AgentState, sessionId?: string): Partial<AgentState> {
   const backgroundSessions = { ...state.backgroundSessions };
-  if (state.currentSessionId) backgroundSessions[state.currentSessionId] = snapshot(state);
+  if (state.currentSessionId) {
+    // 先删后写以维持对象键的 LRU 访问顺序。
+    delete backgroundSessions[state.currentSessionId];
+    backgroundSessions[state.currentSessionId] = snapshot(state);
+  }
   const selected = sessionId ? backgroundSessions[sessionId] : undefined;
   if (sessionId) delete backgroundSessions[sessionId];
+  // 限制空闲历史会话缓存数，防止反复切会话后渲染进程堆内存无界膨胀。
+  const idleIds: string[] = [];
+  for (const key in backgroundSessions) {
+    const entry = backgroundSessions[key];
+    if (entry && !isRetainedBackgroundSession(entry)) idleIds.push(key);
+  }
+  const excess = idleIds.length - MAX_IDLE_BACKGROUND_SESSIONS;
+  for (let i = 0; i < excess; i++) delete backgroundSessions[idleIds[i]!];
   return { ...emptySessionState(), ...selected, backgroundSessions };
 }
 

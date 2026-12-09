@@ -15,6 +15,7 @@ import {
   requestHighlight,
   type HighlightLine,
 } from "../../../lib/shiki-highlight";
+import { contentFingerprint } from "../../../lib/content-fingerprint";
 import { cn } from "../../../lib/utils";
 
 type DiffLineType = "add" | "del" | "normal" | "skip";
@@ -39,9 +40,24 @@ interface SplitLinePair {
   right: ParsedLine | null;
 }
 
+const MAX_DIFF_CACHE = 12;
+const MAX_DIFF_CACHE_LINES = 12_000;
+const patchCache = new Map<string, { lines: number; files: ParsedFile[] }>();
+let patchCacheLines = 0;
+const computeDiffCache = new Map<string, { lines: number; value: { lines: ParsedLine[]; additions: number; deletions: number } }>();
+let computeDiffCacheLines = 0;
+
 function parsePatch(patch: string): ParsedFile[] {
+  const key = contentFingerprint(patch);
+  const cached = patchCache.get(key);
+  if (cached) {
+    patchCache.delete(key);
+    patchCache.set(key, cached);
+    return cached.files;
+  }
   const files = parseDiff(patch);
-  return files.map((file) => {
+  let totalLines = 0;
+  const parsed = files.map((file) => {
     const lines: ParsedLine[] = [];
     let additions = 0;
     let deletions = 0;
@@ -78,6 +94,7 @@ function parsePatch(patch: string): ParsedFile[] {
       }
       previousOldEnd = oldLine;
     }
+    totalLines += lines.length;
     return {
       oldName: file.from,
       newName: file.to,
@@ -86,14 +103,46 @@ function parsePatch(patch: string): ParsedFile[] {
       deletions,
     };
   });
+  if (totalLines <= MAX_DIFF_CACHE_LINES) {
+    patchCache.set(key, { lines: totalLines, files: parsed });
+    patchCacheLines += totalLines;
+    while (patchCache.size > MAX_DIFF_CACHE || patchCacheLines > MAX_DIFF_CACHE_LINES) {
+      const oldest = patchCache.keys().next().value;
+      if (oldest === undefined) break;
+      const removed = patchCache.get(oldest);
+      patchCache.delete(oldest);
+      if (removed) patchCacheLines -= removed.lines;
+    }
+  }
+  return parsed;
 }
 
 function computeDiff(
   oldContent: string,
   newContent: string,
 ): { lines: ParsedLine[]; additions: number; deletions: number } {
+  const key = `${contentFingerprint(oldContent)}\0${contentFingerprint(newContent)}`;
+  const cached = computeDiffCache.get(key);
+  if (cached) {
+    computeDiffCache.delete(key);
+    computeDiffCache.set(key, cached);
+    return cached.value;
+  }
   const file = parsePatch(createTwoFilesPatch("old", "new", oldContent, newContent))[0];
-  return file ?? { lines: [], additions: 0, deletions: 0 };
+  const result = file ?? { lines: [], additions: 0, deletions: 0 };
+  const lineCount = result.lines.length;
+  if (lineCount <= MAX_DIFF_CACHE_LINES) {
+    computeDiffCache.set(key, { lines: lineCount, value: result });
+    computeDiffCacheLines += lineCount;
+    while (computeDiffCache.size > MAX_DIFF_CACHE || computeDiffCacheLines > MAX_DIFF_CACHE_LINES) {
+      const oldest = computeDiffCache.keys().next().value;
+      if (oldest === undefined) break;
+      const removed = computeDiffCache.get(oldest);
+      computeDiffCache.delete(oldest);
+      if (removed) computeDiffCacheLines -= removed.lines;
+    }
+  }
+  return result;
 }
 
 function pairLinesForSplit(lines: ParsedLine[]): SplitLinePair[] {

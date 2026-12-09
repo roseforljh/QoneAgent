@@ -83,6 +83,17 @@ export class MemoryService {
   private preferredModel?: string;
   /** The user text of the run that owns each session's tool; save/forget evidence must quote it. */
   private userTexts = new Map<string, { text: string; version: number }>();
+  private searchDocsCache?: {
+    key: string;
+    version: number;
+    workspaceSessionIds?: Map<string, string>;
+    docs: (
+      | (RetrievalDocument & { kind: "page"; item: MemoryPageInfo })
+      | (RetrievalDocument & { kind: "observation"; item: MemoryObservationInfo })
+      | (RetrievalDocument & { kind: "note"; item: MemoryNoteInfo })
+      | (RetrievalDocument & { kind: "summary"; item: MemorySummaryInfo })
+    )[];
+  };
 
   constructor(private options: MemoryServiceOptions) {
     this.consolidator = new MemoryConsolidator(options.store, options.source, options.now);
@@ -270,24 +281,43 @@ export class MemoryService {
         const range = parseTimeRange({ since: args.since, until: args.until }, now);
         const budget = clampTokenBudget(args.max_tokens);
 
-        const visibleNotes = store.notes().filter((note) => !note.preference?.workspaceId || !workspace || note.preference.workspaceId === workspace);
-        const ids = workspace ? this.options.workspaceIndex?.(workspace) : undefined;
-        const visibleSummaries = store.summaries().filter((item) => item.id !== sessionId && (!this.options.workspaceOf || ids?.has(item.id)));
-        const visiblePages = this.visiblePages(workspace);
-        const visibleObs = this.visibleObservations(workspace);
-
         type Candidate =
           | (RetrievalDocument & { kind: "page"; item: MemoryPageInfo })
           | (RetrievalDocument & { kind: "observation"; item: MemoryObservationInfo })
           | (RetrievalDocument & { kind: "note"; item: MemoryNoteInfo })
           | (RetrievalDocument & { kind: "summary"; item: MemorySummaryInfo });
 
-        const docs: Candidate[] = [
-          ...visiblePages.map((item) => ({ id: `page:${item.slug}`, text: `${item.title}\n${item.content}`, timestamp: item.updatedAt, priority: 3, kind: "page" as const, item })),
-          ...visibleObs.map((item) => ({ id: `obs:${item.id}`, text: `${item.topic}\n${item.content}`, timestamp: item.updatedAt, priority: 2 + Math.min(3, item.proofCount * 0.25), kind: "observation" as const, item })),
-          ...visibleNotes.map((item) => ({ id: `note:${item.id}`, text: item.content, timestamp: item.updatedAt, priority: 2, kind: "note" as const, item })),
-          ...visibleSummaries.map((item) => ({ id: `sum:${item.id}`, text: `${item.title}\n${item.content}`, timestamp: item.sourceUpdatedAt, priority: 1, kind: "summary" as const, item })),
-        ];
+        const storageVer = store.storageVersion();
+        const cacheKey = `${workspace ?? ""}\0${sessionId}`;
+        const ids = workspace ? this.options.workspaceIndex?.(workspace) : undefined;
+        const sameWorkspaceSessions = (prev?: Map<string, string>, cur?: Map<string, string>) => {
+          if (prev === cur) return true;
+          if (!prev || !cur || prev.size !== cur.size) return false;
+          for (const id of cur.keys()) if (!prev.has(id)) return false;
+          return true;
+        };
+        let docs: Candidate[];
+        if (
+          storageVer >= 0
+          && this.searchDocsCache
+          && this.searchDocsCache.version === storageVer
+          && this.searchDocsCache.key === cacheKey
+          && sameWorkspaceSessions(this.searchDocsCache.workspaceSessionIds, ids)
+        ) {
+          docs = this.searchDocsCache.docs;
+        } else {
+          const visibleNotes = store.notes().filter((note) => !note.preference?.workspaceId || !workspace || note.preference.workspaceId === workspace);
+          const visibleSummaries = store.summaries().filter((item) => item.id !== sessionId && (!this.options.workspaceOf || ids?.has(item.id)));
+          const visiblePages = this.visiblePages(workspace);
+          const visibleObs = this.visibleObservations(workspace);
+          docs = [
+            ...visiblePages.map((item) => ({ id: `page:${item.slug}`, text: `${item.title}\n${item.content}`, timestamp: item.updatedAt, priority: 3, kind: "page" as const, item })),
+            ...visibleObs.map((item) => ({ id: `obs:${item.id}`, text: `${item.topic}\n${item.content}`, timestamp: item.updatedAt, priority: 2 + Math.min(3, item.proofCount * 0.25), kind: "observation" as const, item })),
+            ...visibleNotes.map((item) => ({ id: `note:${item.id}`, text: item.content, timestamp: item.updatedAt, priority: 2, kind: "note" as const, item })),
+            ...visibleSummaries.map((item) => ({ id: `sum:${item.id}`, text: `${item.title}\n${item.content}`, timestamp: item.sourceUpdatedAt, priority: 1, kind: "summary" as const, item })),
+          ];
+          if (storageVer >= 0) this.searchDocsCache = { key: cacheKey, version: storageVer, workspaceSessionIds: ids, docs };
+        }
 
         const ranked = hybridSearch(docs, query, { range, now });
         const totalNotes = ranked.filter((match) => match.doc.kind === "note").length;

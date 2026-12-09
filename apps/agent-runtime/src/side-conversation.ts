@@ -11,20 +11,52 @@ export const SIDE_CHAT_BOUNDARY = "Side conversation boundary. Everything before
 
 /** Ownership of the input and the history snapshot changes in one SQLite transaction. */
 export class SideConversationService {
+  private cacheGeneration = -1;
+  private metadataCache = new Map<string, SessionInfo["sideChat"]>();
+  private childrenByParent = new Map<string, string[]>();
+
   constructor(private db: Db) {}
 
+  private ensureCache() {
+    const gen = this.db.$client.settingsGeneration;
+    if (this.cacheGeneration === gen) return;
+    this.cacheGeneration = gen;
+    this.metadataCache.clear();
+    this.childrenByParent.clear();
+    const rows = this.db.$client.prepare(
+      "SELECT key, value FROM settings WHERE key GLOB 'side-chat:*'",
+    ).all() as { key: string; value: string }[];
+    const prefixLen = "side-chat:".length;
+    for (const row of rows) {
+      const sessionId = row.key.slice(prefixLen);
+      if (!sessionId || sessionId.startsWith("created:")) continue;
+      try {
+        const parsed = JSON.parse(row.value) as SessionInfo["sideChat"];
+        if (parsed && typeof parsed === "object" && typeof parsed.parentSessionId === "string") {
+          this.metadataCache.set(sessionId, parsed);
+          let list = this.childrenByParent.get(parsed.parentSessionId);
+          if (!list) { list = []; this.childrenByParent.set(parsed.parentSessionId, list); }
+          list.push(sessionId);
+        }
+      } catch { /* 忽略格式异常的侧栏配置 */ }
+    }
+  }
+
   metadata(sessionId: string): SessionInfo["sideChat"] {
-    return new SettingsRepo(this.db).get<SessionInfo["sideChat"]>(`side-chat:${sessionId}`) ?? undefined;
+    this.ensureCache();
+    return this.metadataCache.get(sessionId);
   }
 
   childrenOf(parentSessionId: string): string[] {
-    const rows = this.db.$client.prepare(`
-      SELECT s.id FROM settings st
-      JOIN sessions s ON s.id = substr(st.key, length('side-chat:') + 1)
-      WHERE st.key GLOB 'side-chat:*'
-        AND CASE WHEN json_valid(st.value) THEN json_extract(st.value, '$.parentSessionId') END = ?
-    `).all(parentSessionId) as { id: string }[];
-    return rows.map(({ id }) => id);
+    this.ensureCache();
+    const candidates = this.childrenByParent.get(parentSessionId);
+    if (!candidates || candidates.length === 0) return [];
+    const check = this.db.$client.prepare("SELECT id FROM sessions WHERE id = ?");
+    const live: string[] = [];
+    for (const id of candidates) {
+      if (check.get(id)) live.push(id);
+    }
+    return live;
   }
 
   /** The chat this side conversation was opened from; its requests are that chat's usage. */

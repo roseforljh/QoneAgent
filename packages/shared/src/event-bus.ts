@@ -3,14 +3,19 @@ export type EventListener<E> = (event: E) => void;
 /** Small synchronous typed bus used inside the sidecar. */
 export class EventBus<E extends { type: string }> {
   private listeners = new Set<EventListener<E>>();
+  private snapshot: EventListener<E>[] | null = null;
 
   subscribe(listener: EventListener<E>): () => void {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    this.snapshot = null;
+    return () => {
+      if (this.listeners.delete(listener)) this.snapshot = null;
+    };
   }
 
   emit(event: E): void {
-    for (const listener of [...this.listeners]) listener(event);
+    const list = this.snapshot ?? (this.snapshot = [...this.listeners]);
+    for (let i = 0; i < list.length; i++) list[i]!(event);
   }
 }
 

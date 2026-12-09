@@ -6,9 +6,18 @@ function canMerge(previous: StreamEvent, next: StreamEvent) {
   const a = previous.event, b = next.event;
   if (a.type !== b.type || a.sessionId !== b.sessionId || a.runId !== b.runId || a.scope !== b.scope) return false;
   const before = a.payload as Record<string, unknown>, after = b.payload as Record<string, unknown>;
-  return typeof before?.delta === "string" && typeof after?.delta === "string"
-    && Object.keys(before).every((key) => key === "delta" || before[key] === after[key])
-    && Object.keys(after).every((key) => key === "delta" || before[key] === after[key]);
+  if (typeof before?.delta !== "string" || typeof after?.delta !== "string") return false;
+  let beforeCount = 0;
+  for (const key in before) {
+    beforeCount++;
+    if (key !== "delta" && before[key] !== after[key]) return false;
+  }
+  let afterCount = 0;
+  for (const key in after) {
+    afterCount++;
+    if (key !== "delta" && before[key] !== after[key]) return false;
+  }
+  return beforeCount === afterCount;
 }
 
 export function createRuntimeOutput(options: {
@@ -43,8 +52,14 @@ export function createRuntimeOutput(options: {
       }
       // Concurrent runs interleave their tokens; merge into this run's latest
       // pending entry so per-run order holds and the batch stays one entry per run.
-      const last = pending.filter((entry) => entry.message.event.sessionId === message.event.sessionId
-        && entry.message.event.runId === message.event.runId).at(-1);
+      let last: { message: StreamEvent; chunks: string[] } | undefined;
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const entry = pending[i]!;
+        if (entry.message.event.sessionId === message.event.sessionId && entry.message.event.runId === message.event.runId) {
+          last = entry;
+          break;
+        }
+      }
       if (last && canMerge(last.message, message)) {
         last.chunks.push((message.event.payload as { delta: string }).delta);
         last.message = message;

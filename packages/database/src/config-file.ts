@@ -40,11 +40,27 @@ export class ConfigFile {
   }
 
   snapshot(): Json { return structuredClone(this.data); }
-  read<T = unknown>(section: string): T | undefined { return structuredClone(this.data[section]) as T | undefined; }
-  /** 仅克隆单个键，避免读取大缓存文件（如 state.json）时整段深拷贝数 MB 对象。 */
+  read<T = unknown>(section: string): T | undefined {
+    const value = this.data[section];
+    if (value === null || typeof value !== "object") return value as T | undefined;
+    return structuredClone(value) as T | undefined;
+  }
+  /** 仅克隆单个键，原始值直接零拷贝返回，避免高频读取偏好或权限时反复 structuredClone。 */
   readKey<T = unknown>(section: string, key: string): T | undefined {
     const entries = this.data[section];
-    return isObject(entries) ? structuredClone(entries[key]) as T | undefined : undefined;
+    if (!isObject(entries)) return undefined;
+    const value = entries[key];
+    if (value === null || typeof value !== "object") return value as T | undefined;
+    return structuredClone(value) as T | undefined;
+  }
+  /** 直接读取两级嵌套的原始值，用于权限表等高频查询，避免克隆整个父对象。 */
+  readNestedPrimitive<T extends string | number | boolean>(section: string, key: string, subKey: string): T | undefined {
+    const entries = this.data[section];
+    if (!isObject(entries)) return undefined;
+    const child = entries[key];
+    if (!isObject(child)) return undefined;
+    const value = child[subKey];
+    return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value as T : undefined;
   }
 
   /** Reload first so a local save cannot overwrite an external edit waiting for the watcher. */
@@ -234,7 +250,7 @@ export class PermissionRepo {
   }
 
   get(subjectId: string, permission: string): PermissionDecision | undefined {
-    const decision = this.entries()[subjectId]?.[permission];
+    const decision = this.file.readNestedPrimitive<string>("permissions", subjectId, permission);
     return decision === "allow" || decision === "ask" || decision === "deny" ? decision : undefined;
   }
 

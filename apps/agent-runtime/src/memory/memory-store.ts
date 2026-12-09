@@ -55,10 +55,37 @@ const KEY = {
  * content, so a slow background task holding an older version cannot write back.
  */
 export class MemoryStore {
+  private cachedVersion = -1;
+  private parsedCache = new Map<string, unknown>();
+
   constructor(private repo: SettingsRepo) {}
 
+  private repoVersion(): number {
+    return typeof (this.repo as { version?: () => number }).version === "function"
+      ? (this.repo as { version: () => number }).version()
+      : -1;
+  }
+
+  private readCached<T>(key: string): T | undefined {
+    const version = this.repoVersion();
+    if (version < 0) return this.repo.get<T>(key);
+    if (this.cachedVersion !== version) {
+      this.cachedVersion = version;
+      this.parsedCache.clear();
+    }
+    if (this.parsedCache.has(key)) return this.parsedCache.get(key) as T | undefined;
+    const value = this.repo.get<T>(key);
+    this.parsedCache.set(key, value);
+    return value;
+  }
+
+  /** 对外暴露当前底层设置版本号，便于上层按版本复用检索文档集与索引。 */
+  storageVersion(): number {
+    return this.repoVersion();
+  }
+
   settings(): Settings {
-    const value = this.repo.get<Partial<Settings>>(KEY.settings);
+    const value = this.readCached<Partial<Settings>>(KEY.settings);
     return { enabled: value?.enabled === true, version: Number(value?.version) || 0 };
   }
 
@@ -78,7 +105,7 @@ export class MemoryStore {
   }
 
   notes(): MemoryNoteInfo[] {
-    return this.repo.get<MemoryNoteInfo[]>(KEY.notes) ?? [];
+    return this.readCached<MemoryNoteInfo[]>(KEY.notes) ?? [];
   }
 
   /** Model writes pass the version they were authorized with; manual edits do not need it. */
@@ -117,7 +144,7 @@ export class MemoryStore {
 
   /** Includes blank summaries: they remember the source time so unchanged chats are not re-summarized. */
   allSummaries(): Record<string, MemorySummaryInfo> {
-    return this.repo.get<Record<string, MemorySummaryInfo>>(KEY.summaries) ?? {};
+    return this.readCached<Record<string, MemorySummaryInfo>>(KEY.summaries) ?? {};
   }
 
   summaries(): MemorySummaryInfo[] {
@@ -151,7 +178,7 @@ export class MemoryStore {
   }
 
   overview(): Overview | undefined {
-    const value = this.repo.get<Overview>(KEY.overview);
+    const value = this.readCached<Overview>(KEY.overview);
     return value?.content ? value : undefined;
   }
 
@@ -160,7 +187,7 @@ export class MemoryStore {
   }
 
   observations(): MemoryObservationInfo[] {
-    return this.repo.get<MemoryObservationInfo[]>(KEY.observations) ?? [];
+    return this.readCached<MemoryObservationInfo[]>(KEY.observations) ?? [];
   }
 
   setObservations(items: MemoryObservationInfo[]) {
@@ -168,7 +195,7 @@ export class MemoryStore {
   }
 
   pages(): MemoryPageInfo[] {
-    return this.repo.get<MemoryPageInfo[]>(KEY.pages) ?? [];
+    return this.readCached<MemoryPageInfo[]>(KEY.pages) ?? [];
   }
 
   page(slug: string): MemoryPageInfo | undefined {
@@ -180,6 +207,7 @@ export class MemoryStore {
   }
 
   allChunks(): Record<string, StoredSessionChunks> {
+    // 分块历史体积较大且仅后台增量摘要时读取，不常驻解析缓存。
     return this.repo.get<Record<string, StoredSessionChunks>>(KEY.chunks) ?? {};
   }
 
@@ -196,7 +224,7 @@ export class MemoryStore {
     // consolidation prompt changes the fingerprint and regenerates the preferences.
     const automatic = this.overview()?.automaticPreferences;
     if (!automatic?.length) return [];
-    const suppressed = new Set(this.repo.get<string[]>(KEY.reviewed));
+    const suppressed = new Set(this.readCached<string[]>(KEY.reviewed));
     const pinned = new Set(this.notes().flatMap(({ content, preference }) => preference ? [preferenceContentKey(content, preference.workspaceId)] : []));
     const counts = new Map<string | undefined, number>();
     const summaries = this.allSummaries();
@@ -218,7 +246,7 @@ export class MemoryStore {
       const item = this.automaticPreferences(isLive).find((entry) => entry.id === id);
       if (!overview || !item) throw runtimeError("memory.automatic_preference_unavailable");
       if (value) this.saveNote(value.content, { preference: value.preference });
-      const suppressed = new Set(this.repo.get<string[]>(KEY.reviewed));
+      const suppressed = new Set(this.readCached<string[]>(KEY.reviewed));
       item.keys.forEach((key) => suppressed.add(key));
       this.repo.set(KEY.reviewed, [...suppressed]);
       this.setOverview({ ...overview, automaticPreferences: overview.automaticPreferences?.filter((entry) => entry.id !== id) });

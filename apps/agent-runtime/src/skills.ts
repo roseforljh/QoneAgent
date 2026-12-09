@@ -1,5 +1,5 @@
 import { runtimeError } from "./runtime-localization";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -31,17 +31,28 @@ export function qoneAgentDir(): string {
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_SKILL_CONTENT_BYTES = 2 * 1024 * 1024;
 
+const materializedEccRoots = new Map<string, string[]>();
+
 async function ensureEccReferenceSkills(): Promise<string[]> {
   const root = path.join(qoneBuiltinSkillsDir(), "ecc-reference", eccResources.revision);
+  const cached = materializedEccRoots.get(root);
+  if (cached && existsSync(root)) return cached.slice();
   const paths = new Set<string>();
+  const ensuredDirs = new Set<string>();
   for (const [relative, content] of Object.entries(eccResources.files)) {
     const destination = path.resolve(root, relative.replaceAll("/", path.sep));
     if (destination !== root && !destination.startsWith(`${root}${path.sep}`)) throw new Error("Invalid ECC reference path");
-    await mkdir(path.dirname(destination), { recursive: true });
+    const dir = path.dirname(destination);
+    if (!ensuredDirs.has(dir)) {
+      await mkdir(dir, { recursive: true });
+      ensuredDirs.add(dir);
+    }
     if (!existsSync(destination)) await writeFile(destination, content, "utf8");
-    if (relative.startsWith("skills/") && relative.endsWith("/SKILL.md")) paths.add(path.dirname(destination));
+    if (relative.startsWith("skills/") && relative.endsWith("/SKILL.md")) paths.add(dir);
   }
-  return [...paths];
+  const list = [...paths];
+  materializedEccRoots.set(root, list);
+  return list.slice();
 }
 
 export async function deleteLocalSkill(skillId: string): Promise<void> {
@@ -341,15 +352,25 @@ function toInfo(skill: Skill): SkillInfo {
   };
 }
 
+const publisherMetaCache = new Map<string, { mtimeMs: number; value: Pick<SkillInfo, "source" | "revision"> }>();
+
 /** Read the origin recorded at install time so the UI can show the publisher. */
 function installedSource(filePath: string): Pick<SkillInfo, "source" | "revision"> {
+  const metaFile = path.join(path.dirname(filePath), SKILL_PUBLISHER_FILE);
   try {
-    const meta = JSON.parse(readFileSync(path.join(path.dirname(filePath), SKILL_PUBLISHER_FILE), "utf8")) as { source?: unknown; revision?: unknown };
-    return {
+    const mtimeMs = statSync(metaFile).mtimeMs;
+    const cached = publisherMetaCache.get(metaFile);
+    if (cached && cached.mtimeMs === mtimeMs) return cached.value;
+    const meta = JSON.parse(readFileSync(metaFile, "utf8")) as { source?: unknown; revision?: unknown };
+    const value: Pick<SkillInfo, "source" | "revision"> = {
       ...(typeof meta.source === "string" ? { source: meta.source } : {}),
       ...(typeof meta.revision === "string" ? { revision: meta.revision } : {}),
     };
+    if (publisherMetaCache.size > 256) publisherMetaCache.clear();
+    publisherMetaCache.set(metaFile, { mtimeMs, value });
+    return value;
   } catch {
+    publisherMetaCache.delete(metaFile);
     return {};
   }
 }

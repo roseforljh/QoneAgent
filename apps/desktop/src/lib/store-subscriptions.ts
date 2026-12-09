@@ -1,6 +1,6 @@
 import type { StoreApi } from "zustand";
 import type { AgentState } from "../store";
-import { sessionStateKeys } from "./session-execution-state";
+import { sessionKeyList, sessionStateKeys } from "./session-execution-state";
 
 const sources = new WeakMap<StoreApi<AgentState>["getState"], StoreApi<AgentState>["subscribe"]>();
 // Cache comparisons without linking each live state to the entire update history.
@@ -9,19 +9,34 @@ const sharedChanges = new WeakMap<AgentState, { previous: WeakRef<AgentState>; c
 export function conversationStateChanged(state: AgentState, previous: AgentState, sessionId: string) {
   let shared = sharedChanges.get(state);
   if (!shared || shared.previous.deref() !== previous) {
-    shared = { previous: new WeakRef(previous), changed: Object.keys(state).some((key) => key !== "backgroundSessions" && !sessionStateKeys.has(key)
-      && state[key as keyof AgentState] !== previous[key as keyof AgentState]) };
+    let changed = false;
+    for (const key in state) {
+      if (key !== "backgroundSessions" && !sessionStateKeys.has(key)
+        && state[key as keyof AgentState] !== previous[key as keyof AgentState]) {
+        changed = true;
+        break;
+      }
+    }
+    shared = { previous: new WeakRef(previous), changed };
     sharedChanges.set(state, shared);
   }
   if (shared.changed) return true;
   if (state.currentSessionId !== sessionId) return state.backgroundSessions[sessionId] !== previous.backgroundSessions[sessionId];
-  return [...sessionStateKeys].some((key) => state[key as keyof AgentState] !== previous[key as keyof AgentState]);
+  for (let i = 0; i < sessionKeyList.length; i++) {
+    const key = sessionKeyList[i]!;
+    if (state[key] !== previous[key]) return true;
+  }
+  return false;
 }
 
 export function sameVisibleState(left: AgentState, right: AgentState) {
-  const equal = (key: string) => key === "backgroundSessions"
-    || left[key as keyof AgentState] === right[key as keyof AgentState];
-  return Object.keys(left).every(equal) && Object.keys(right).every(equal);
+  for (const key in left) {
+    if (key !== "backgroundSessions" && left[key as keyof AgentState] !== right[key as keyof AgentState]) return false;
+  }
+  for (const key in right) {
+    if (key !== "backgroundSessions" && !(key in left)) return false;
+  }
+  return true;
 }
 
 export function isolateBackgroundSubscriptions(store: StoreApi<AgentState>) {

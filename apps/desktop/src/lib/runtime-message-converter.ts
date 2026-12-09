@@ -20,31 +20,63 @@ export interface MessageConversionContext {
 // assistant-ui also caches by input identity. Preconvert with explicit local
 // dependencies, so affected messages get new identities without flushing history.
 export function createMessageConverter() {
-  const cache = new WeakMap<ChatMessage, { dependencies: unknown[]; message: ThreadMessageLike }>();
+  type CacheEntry = {
+    fastStaticAssistant: boolean;
+    dependencies: unknown[] | null;
+    message: ThreadMessageLike;
+  };
+  const cache = new WeakMap<ChatMessage, CacheEntry>();
   return (message: ChatMessage, context: MessageConversionContext): ThreadMessageLike => {
     const role = message.role === "assistant" ? "assistant" : "user";
     const streaming = role === "assistant" && message.id === "streaming";
+    const cached = cache.get(message);
+
+    // 历史已保存的结构化助手消息在无子代理图片覆盖时完全静态，零数组分配直接命中缓存。
+    if (
+      cached?.fastStaticAssistant
+      && (context.childImagesByRun.size === 0 || !message.runId || !context.childImagesByRun.has(message.runId))
+    ) {
+      return cached.message;
+    }
+
     const calls = role === "assistant" && !message.parts && message.runId
       ? context.toolCallsByRun.get(message.runId) ?? [] : [];
-    const window = context.imageWindows.get(message.id);
-    const images = role === "assistant" && message.runId
-      ? context.childImagesByRun.get(message.runId)?.filter((image) =>
+    const rawChildImages = role === "assistant" && message.runId && context.childImagesByRun.size > 0
+      ? context.childImagesByRun.get(message.runId) : undefined;
+    const window = rawChildImages ? context.imageWindows.get(message.id) : undefined;
+    const images = rawChildImages
+      ? rawChildImages.filter((image) =>
         (window?.after === undefined || image.startedAt > window.after)
-        && (window?.through === undefined || image.startedAt <= window.through)) ?? [] : [];
+        && (window?.through === undefined || image.startedAt <= window.through))
+      : [];
     const failure = role === "assistant" && message.id.startsWith("image-error:")
       ? context.imageGenerationError : undefined;
     const goalKickoff = role === "user" && Boolean(context.goalKickoffIds?.has(message.id));
-    const dependencies: unknown[] = role === "user"
-      ? [message.content, message.quote?.text, message.quote?.messageId, message.communication, goalKickoff,
-        ...(message.attachments ?? []).flatMap((attachment) => attachment.type === "image" && attachment.localPath
-          ? [context.imagePreviews[attachment.localPath]] : [])]
-      : [streaming && context.running, streaming && context.imageModel,
-        failure?.content, failure ? context.chatRunErrorDetail : undefined,
-        calls.length, ...calls,
-        ...images.flatMap((image) => [image.image, image.filename, image.startedAt])];
-    const cached = cache.get(message);
-    if (cached && cached.dependencies.length === dependencies.length
-      && dependencies.every((value, index) => Object.is(value, cached.dependencies[index]))) return cached.message;
+
+    const fastStaticAssistant = role === "assistant"
+      && !streaming
+      && Boolean(message.parts)
+      && !message.id.startsWith("image-error:")
+      && images.length === 0;
+
+    let dependencies: unknown[] | null = null;
+    if (!fastStaticAssistant) {
+      dependencies = role === "user"
+        ? [message.content, message.quote?.text, message.quote?.messageId, message.communication, goalKickoff,
+          ...(message.attachments ?? []).flatMap((attachment) => attachment.type === "image" && attachment.localPath
+            ? [context.imagePreviews[attachment.localPath]] : [])]
+        : [streaming && context.running, streaming && context.imageModel,
+          failure?.content, failure ? context.chatRunErrorDetail : undefined,
+          calls.length, ...calls,
+          ...images.flatMap((image) => [image.image, image.filename, image.startedAt])];
+      if (cached?.dependencies && cached.dependencies.length === dependencies.length) {
+        let same = true;
+        for (let i = 0; i < dependencies.length; i++) {
+          if (!Object.is(dependencies[i], cached.dependencies[i])) { same = false; break; }
+        }
+        if (same) return cached.message;
+      }
+    }
 
     const createdAt = cached?.message.createdAt ?? new Date(message.createdAt ?? Date.now());
     let converted: ThreadMessageLike;
@@ -87,7 +119,7 @@ export function createMessageConverter() {
         status: streaming && context.running ? { type: "running" } : { type: "complete", reason: "stop" },
       };
     }
-    cache.set(message, { dependencies, message: converted });
+    cache.set(message, { fastStaticAssistant, dependencies, message: converted });
     return converted;
   };
 }

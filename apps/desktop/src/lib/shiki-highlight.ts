@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { createElement } from "react";
+import { contentFingerprint } from "./content-fingerprint";
 import type { HighlightLine, HighlightThemes, HighlightToken } from "./shiki-tokenize";
 import type { ShikiWorkerResponse } from "./shiki-worker";
 
@@ -11,8 +12,8 @@ export const DEFAULT_HIGHLIGHT_THEMES: HighlightThemes = {
 };
 
 const PLAIN_LANGS = new Set(["", "text", "txt", "plain", "plaintext"]);
-const MAX_CACHE_ENTRIES = 24;
-const MAX_CACHE_CHARS = 4_000_000;
+const MAX_CACHE_ENTRIES = 16;
+const MAX_CACHE_CHARS = 1_000_000;
 
 interface CacheEntry {
   lines: HighlightLine[];
@@ -23,7 +24,7 @@ const cache = new Map<string, CacheEntry>();
 let cachedChars = 0;
 
 function makeCacheKey(code: string, language: string, themes: HighlightThemes): string {
-  return `${language.trim().toLowerCase()}\0${themes.dark}\0${themes.light}\0${code}`;
+  return `${language.trim().toLowerCase()}\0${themes.dark}\0${themes.light}\0${contentFingerprint(code)}`;
 }
 
 export function getCachedHighlight(code: string, language: string, themes = DEFAULT_HIGHLIGHT_THEMES): HighlightLine[] | undefined {
@@ -204,7 +205,12 @@ export function requestHighlight(request: HighlightRequest): () => void {
   };
 }
 
+const tokenStyleCache = new Map<string, CSSProperties>();
+
 function tokenStyle(color?: string, fontStyle?: number): CSSProperties {
+  const key = `${color ?? ""}|${fontStyle ?? 0}`;
+  const cached = tokenStyleCache.get(key);
+  if (cached) return cached;
   const style: CSSProperties = {};
   if (color) style.color = color;
   if (fontStyle) {
@@ -215,6 +221,7 @@ function tokenStyle(color?: string, fontStyle?: number): CSSProperties {
     if (fontStyle & 8) decorations.push("line-through");
     if (decorations.length) style.textDecoration = decorations.join(" ");
   }
+  tokenStyleCache.set(key, style);
   return style;
 }
 

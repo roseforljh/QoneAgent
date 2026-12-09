@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { sessions, messages, runs, subagentRuns, subagentNotifications, subagentMessages, turns, toolCalls, workspaces, settings, events, artifacts, plugins, skills, goals, goalEvents } from "./schema.js";
+import { sessions, messages, runs, subagentRuns, subagentNotifications, subagentMessages, turns, toolCalls, workspaces, events, artifacts, plugins, skills, goals, goalEvents } from "./schema.js";
 import type { Db } from "./index.js";
+import { loadSearchableSessions, notifyMessageInserted, searchSessionMessages } from "./search-index.js";
 import { persistedToolResult, type AgentCommunicationInfo, type CompactionMarkerInfo, type AssistantMessagePart, type GoalInfo, type GoalStatus, type MessageAttachmentInfo, type QueueItemInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentNotificationInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
 
 export { TeamRepo } from "./team-repo.js";
@@ -35,68 +36,27 @@ export class SessionRepo {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle || limit <= 0) return [];
     const tokens = [...new Set(needle.split(/\s+/u).filter((token) => token.length > 0))];
-    const matchesText = (raw: string) => {
-      const folded = raw.toLocaleLowerCase();
+    const matchesFolded = (folded: string) => {
       if (folded.includes(needle)) return 2;
       if (tokens.length <= 1) return 0;
-      const hits = tokens.filter((token) => folded.includes(token)).length;
+      let hits = 0;
+      for (let i = 0; i < tokens.length; i++) if (folded.includes(tokens[i]!)) hits++;
       return hits === tokens.length ? 1 : 0;
     };
-    const since = scope?.since;
-    const until = scope?.until;
-    const rows = this.db.select().from(sessions)
-      .where(and(
-        isNotNull(sessions.workspaceId),
-        sql`EXISTS (SELECT 1 FROM ${workspaces} WHERE ${workspaces.id} = ${sessions.workspaceId})`,
-        scope ? and(eq(sessions.workspaceId, scope.workspaceId), sql`${sessions.id} != ${scope.excludeId}`) : undefined,
-        since !== undefined ? sql`${sessions.updatedAt} >= ${since}` : undefined,
-        until !== undefined ? sql`${sessions.updatedAt} <= ${until}` : undefined,
-      ))
-      .orderBy(desc(sessions.updatedAt), sql`${sessions}.rowid DESC`)
-      .all();
+    const matchesText = (raw: string) => matchesFolded(raw.toLocaleLowerCase());
+    const { rows, foldedTitles, ranks } = loadSearchableSessions(this.db.$client, scope);
     if (!rows.length) return [];
-    const ranks = new Map(rows.map((session, index) => [session.id, index]));
     const results: { session: typeof rows[number]; match: "title" | "content"; content?: string; score?: number }[] = [];
     const matched = new Set<string>();
-    for (const session of rows) {
-      const score = matchesText(session.title);
+    for (let i = 0; i < rows.length; i++) {
+      const score = matchesFolded(foldedTitles[i]!);
       if (!score) continue;
+      const session = rows[i]!;
       results.push({ session, match: "title", score });
       matched.add(session.id);
       if (results.length >= limit) break;
     }
-    let lastRank = results.length >= limit ? ranks.get(results.at(-1)!.session.id)! : rows.length;
-    // CROSS JOIN fixes the traversal order: indexed sessions, then indexed
-    // messages. SQLite can stream this order without sorting all message text.
-    // lower() cannot replace JS folding: even ASCII "k" must match Unicode K.
-    const clauses: string[] = [];
-    const params: (string | number)[] = [];
-    if (scope) {
-      clauses.push("s.workspace_id = ?", "s.id != ?", "m.communication IS NULL", "m.role IN ('user', 'assistant')");
-      params.push(scope.workspaceId, scope.excludeId);
-    }
-    if (since !== undefined) { clauses.push("s.updated_at >= ?"); params.push(since); }
-    if (until !== undefined) { clauses.push("s.updated_at <= ?"); params.push(until); }
-    const cursor = this.db.$client.prepare(`
-      SELECT s.id AS sessionId, m.content
-      FROM sessions s
-      CROSS JOIN workspaces w ON w.id = s.workspace_id
-      CROSS JOIN messages m ON m.session_id = s.id
-      ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
-      ORDER BY s.updated_at DESC, s.rowid DESC, m.created_at ASC, m.rowid ASC
-    `);
-    for (const row of cursor.iterate(...params) as Iterable<{ sessionId: string; content: string }>) {
-      const rank = ranks.get(row.sessionId);
-      if (rank === undefined || rank > lastRank) break;
-      if (matched.has(row.sessionId)) continue;
-      const score = matchesText(row.content);
-      if (!score) continue;
-      const position = results.findIndex((result) => ranks.get(result.session.id)! > rank);
-      results.splice(position < 0 ? results.length : position, 0, { session: rows[rank]!, match: "content", content: row.content, score });
-      matched.add(row.sessionId);
-      if (results.length > limit) matched.delete(results.pop()!.session.id);
-      if (results.length >= limit) lastRank = ranks.get(results.at(-1)!.session.id)!;
-    }
+    searchSessionMessages(this.db.$client, rows, ranks, results, matched, tokens, matchesText, limit, scope);
     return results.map(({ score: _score, ...item }) => item);
   }
 
@@ -158,7 +118,9 @@ export class MessageRepo {
       createdAt: now,
       updatedAt: now,
     };
+    const genBefore = this.db.$client.messagesGeneration;
     this.db.insert(messages).values(row).run();
+    notifyMessageInserted(this.db.$client, sessionId, role, content, Boolean(communication), genBefore);
     return row;
   }
 
@@ -838,22 +800,23 @@ export class WorkspaceRepo {
 
 export class SettingsRepo {
   constructor(private db: Db) {}
-
-  transaction<T>(write: () => T): T {
-    return this.db.$client.transaction(write).immediate();
-  }
-
+  version(): number { return this.db.$client.settingsGeneration; }
+  transaction<T>(write: () => T): T { return this.db.$client.transaction(write).immediate(); }
   get<T = unknown>(key: string): T | undefined {
-    const row = this.db.select().from(settings).where(eq(settings.key, key)).get();
-    if (!row) return undefined;
-    try { return JSON.parse(row.value) as T; } catch { return row.value as T; }
+    let raw = this.db.$client.getSettingRaw(key);
+    if (raw === undefined) {
+      const row = this.db.$client.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+      raw = row ? row.value : null;
+      this.db.$client.setSettingRaw(key, raw);
+    }
+    if (raw === null) return undefined;
+    try { return JSON.parse(raw) as T; } catch { return raw as T; }
   }
-
   set(key: string, value: unknown) {
-    const row = { key, value: JSON.stringify(value), updatedAt: Date.now() };
-    this.db.insert(settings).values(row).onConflictDoUpdate({ target: settings.key, set: { value: row.value, updatedAt: row.updatedAt } }).run();
+    const raw = JSON.stringify(value);
+    this.db.$client.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(key, raw, Date.now());
+    this.db.$client.setSettingRaw(key, raw);
   }
-
   /** Prefixes are internal keys; LIKE wildcards in them are escaped. */
   deletePrefix(prefix: string) {
     this.db.$client.prepare("DELETE FROM settings WHERE key LIKE ? ESCAPE '\\'").run(`${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
@@ -902,6 +865,10 @@ export class QueueRepo {
 
   remove(sessionId: string, itemId: string): QueueItemInfo[] {
     this.consumed.add(itemId);
+    if (this.consumed.size > 1_000) {
+      const oldest = this.consumed.values().next().value;
+      if (oldest !== undefined) this.consumed.delete(oldest);
+    }
     const items = this.list(sessionId).filter((item) => item.id !== itemId).map((item, position) => ({ ...item, position }));
     this.settingsRepo.set(`queue:${sessionId}`, items);
     return items;
@@ -1101,6 +1068,7 @@ export class SkillRepo {
 /** Raw provider usage; one row per request, never aggregated in place, so time ranges stay exact. */
 export class ExecutionUsageRepo {
   constructor(private db: Db) {}
+  version(): number { return this.db.$client.usageGeneration; }
 
   /** requestKey is unique per recorded request; identical usage in the same millisecond stays distinct. */
   add(row: { requestKey: string; sessionId?: string; at: number; source: string; provider: string; model: string; cache: string; input: number; output: number; cacheRead: number; cacheWrite: number }) {
@@ -1108,6 +1076,21 @@ export class ExecutionUsageRepo {
       (request_key, session_id, at, source, provider, model, cache, input, output, cache_read, cache_write)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(row.requestKey, row.sessionId ?? null, row.at, row.source, row.provider, row.model, row.cache, row.input, row.output, row.cacheRead, row.cacheWrite);
+  }
+
+  /** 单事务批量写入请求用量，减少高频写入时的 WAL 提交次数。 */
+  addMany(rows: readonly { requestKey: string; sessionId?: string; at: number; source: string; provider: string; model: string; cache: string; input: number; output: number; cacheRead: number; cacheWrite: number }[]) {
+    if (rows.length === 0) return;
+    if (rows.length === 1) { this.add(rows[0]!); return; }
+    const insert = this.db.$client.prepare(`INSERT OR IGNORE INTO execution_usage
+      (request_key, session_id, at, source, provider, model, cache, input, output, cache_read, cache_write)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    this.db.$client.transaction(() => {
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+        insert.run(row.requestKey, row.sessionId ?? null, row.at, row.source, row.provider, row.model, row.cache, row.input, row.output, row.cacheRead, row.cacheWrite);
+      }
+    })();
   }
 
   /** Deleted chats drop their usage, like every other record derived from them. */
@@ -1119,6 +1102,18 @@ export class ExecutionUsageRepo {
       WHERE at >= ? AND at < ? ORDER BY at`).all(since, until) as unknown as {
         at: number; source: string; provider: string; model: string;
         cache: string; input: number; output: number; cacheRead: number; cacheWrite: number;
+      }[];
+  }
+
+  /** 在 SQLite 内按维度预聚合用量，避免统计页拉取数万条原始请求到 JS 内存。 */
+  summarize(since: number, until: number) {
+    return this.db.$client.prepare(`SELECT source, provider, model, cache,
+      COUNT(*) AS requests, SUM(input) AS input, SUM(output) AS output,
+      SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite
+      FROM execution_usage WHERE at >= ? AND at < ?
+      GROUP BY source, provider, model, cache`).all(since, until) as unknown as {
+        source: string; provider: string; model: string; cache: string;
+        requests: number; input: number; output: number; cacheRead: number; cacheWrite: number;
       }[];
   }
 }

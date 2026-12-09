@@ -57,12 +57,22 @@ export function assistantPartsFromPiMessage(payload: unknown, messageSequence: n
 /** Keep provider reasoning separate from answer text, including interrupted turns. */
 export function applyReasoningDelta(parts: readonly AssistantMessagePart[], payload: unknown, messageSequence: number): AssistantMessagePart[] {
   const event = asRecord(payload);
-  if (!event || (event.complete !== true && (typeof event.delta !== "string" || !event.delta))) return [...parts];
+  if (!event || (event.complete !== true && (typeof event.delta !== "string" || !event.delta))) return parts.slice();
   const delta = typeof event.delta === "string" ? event.delta : "";
   const contentIndex = typeof event.contentIndex === "number" ? event.contentIndex : undefined;
-  const index = parts.findIndex((part) => part.type === "reasoning" && part.messageSequence === messageSequence && part.contentIndex === contentIndex);
-  if (index < 0) return delta ? [...parts, { type: "reasoning", text: delta, messageSequence, contentIndex, ...(event.complete === true ? { complete: true } : {}) }] : [...parts];
-  return parts.map((part, i) => i === index && part.type === "reasoning" ? { ...part, text: part.text + delta, ...(event.complete === true ? { complete: true } : {}) } : part);
+  let index = -1;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i]!;
+    if (part.type === "reasoning" && part.messageSequence === messageSequence && part.contentIndex === contentIndex) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) return delta ? [...parts, { type: "reasoning", text: delta, messageSequence, contentIndex, ...(event.complete === true ? { complete: true } : {}) }] : parts.slice();
+  const next = parts.slice();
+  const existing = next[index]! as Extract<AssistantMessagePart, { type: "reasoning" }>;
+  next[index] = { ...existing, text: existing.text + delta, ...(event.complete === true ? { complete: true } : {}) };
+  return next;
 }
 
 export function applyAssistantToolEvent(
@@ -71,18 +81,18 @@ export function applyAssistantToolEvent(
   payload: unknown,
 ): AssistantMessagePart[] {
   const event = asRecord(payload);
-  if (typeof event?.toolCallId !== "string") return [...parts];
-  return parts.map((part) => {
-    if (part.type !== "tool-call" || part.toolCallId !== event.toolCallId) return part;
-    if (type === "tool.started") return {
-      ...part,
-      toolName: typeof event.toolName === "string" ? event.toolName : part.toolName,
-      args: event.args ?? event.input ?? part.args,
-    };
-    return {
-      ...part,
-      result: persistedToolResult(event.result ?? event.content),
-      isError: type === "tool.failed" || event.isError === true,
-    };
-  });
+  if (typeof event?.toolCallId !== "string") return parts.slice();
+  const targetId = event.toolCallId;
+  let matched = false;
+  let next: AssistantMessagePart[] | undefined;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part.type !== "tool-call" || part.toolCallId !== targetId) continue;
+    if (!next) next = parts.slice();
+    matched = true;
+    next[i] = type === "tool.started"
+      ? { ...part, toolName: typeof event.toolName === "string" ? event.toolName : part.toolName, args: event.args ?? event.input ?? part.args }
+      : { ...part, result: persistedToolResult(event.result ?? event.content), isError: type === "tool.failed" || event.isError === true };
+  }
+  return matched ? next! : parts.slice();
 }

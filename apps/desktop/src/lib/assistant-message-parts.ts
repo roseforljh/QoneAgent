@@ -26,24 +26,39 @@ function stringifyToolValue(value: unknown): string {
   try { return JSON.stringify(value ?? {}) ?? "{}"; } catch { return "{}"; }
 }
 
+const orderedPartCache = new WeakMap<AssistantMessagePart, { parentId: string; streaming: boolean; converted: ThreadAssistantMessagePart }>();
+
 function orderedPart(part: AssistantMessagePart, parentId: string, streaming: boolean): ThreadAssistantMessagePart {
-  if (part.type === "text") return { type: "text", text: part.text, parentId: part.phase ? textParentId(part.phase, part.messageSequence) : parentId };
-  if (part.type === "reasoning") return {
-    type: "reasoning", text: part.text,
-    parentId: `${parentId}:reasoning:${part.contentIndex ?? 0}`,
-    status: { type: streaming && !part.complete ? "running" : "complete" },
-  };
-  if (part.type === "image") return { type: "image", image: part.image, filename: part.filename };
-  return {
-    type: "tool-call",
-    toolCallId: part.toolCallId,
-    toolName: part.toolName,
-    args: asJsonObject(part.args),
-    argsText: stringifyToolValue(part.args),
-    ...(part.result !== undefined ? { result: part.result } : {}),
-    ...(part.isError ? { isError: true } : {}),
-    parentId,
-  };
+  // 对已完成且未变化的分片复用转换结果，避免流式刷新时重复 JSON.stringify 大型工具参数。
+  const effectiveStreaming = part.type === "reasoning" ? streaming && !part.complete : false;
+  const cached = orderedPartCache.get(part);
+  if (cached && cached.parentId === parentId && cached.streaming === effectiveStreaming) return cached.converted;
+
+  let converted: ThreadAssistantMessagePart;
+  if (part.type === "text") {
+    converted = { type: "text", text: part.text, parentId: part.phase ? textParentId(part.phase, part.messageSequence) : parentId };
+  } else if (part.type === "reasoning") {
+    converted = {
+      type: "reasoning", text: part.text,
+      parentId: `${parentId}:reasoning:${part.contentIndex ?? 0}`,
+      status: { type: effectiveStreaming ? "running" : "complete" },
+    };
+  } else if (part.type === "image") {
+    converted = { type: "image", image: part.image, filename: part.filename };
+  } else {
+    converted = {
+      type: "tool-call",
+      toolCallId: part.toolCallId,
+      toolName: part.toolName,
+      args: asJsonObject(part.args),
+      argsText: stringifyToolValue(part.args),
+      ...(part.result !== undefined ? { result: part.result } : {}),
+      ...(part.isError ? { isError: true } : {}),
+      parentId,
+    };
+  }
+  orderedPartCache.set(part, { parentId, streaming: effectiveStreaming, converted });
+  return converted;
 }
 
 export function assistantMessageContent(

@@ -119,7 +119,12 @@ const componentsByLanguage = {
   tsx: { SyntaxHighlighter: PrismCode },
   python: { SyntaxHighlighter: PrismCode },
 };
-const preprocessMarkdown = (text: string) => escapeCurrencyDollars(normalizeMultilineDisplayMath(normalizeMathDelimiters(text)));
+const preprocessMarkdown = (text: string) => {
+  if (!text.includes("$") && !text.includes("\\") && !text.includes("[/math]")) return text;
+  const step1 = text.includes("\\") || text.includes("[/math]") ? normalizeMathDelimiters(text) : text;
+  const step2 = step1.includes("$$") ? normalizeMultilineDisplayMath(step1) : step1;
+  return step2.includes("$") ? escapeCurrencyDollars(step2) : step2;
+};
 
 type MarkdownBlockProps = Pick<MarkdownTextPrimitiveProps, "urlTransform" | "remarkPlugins" | "components"> & { text: string };
 
@@ -148,12 +153,32 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({ components, urlTransform = ma
   const status = part.status.type;
   const text = useSmoothText(part.text, status === "running");
   const splitState = useRef<MarkdownBlockState | undefined>(undefined);
+  const processedBlockCache = useRef<Map<string, string>>(new Map());
   const blocks = useMemo(() => {
-    const source = preprocessMarkdown(text);
-    if (wholeDocument) return [source];
-    const result = splitMarkdownBlocks(source, splitState.current);
+    if (wholeDocument) return [preprocessMarkdown(text)];
+    // 若文本含跨块 LaTeX 括号定界符，保持整篇预处理后再切分；否则先切分再按块缓存预处理，避免流式每帧 O(全文) 扫描。
+    if (text.includes("\\[") || text.includes("[/math]")) {
+      const source = preprocessMarkdown(text);
+      const result = splitMarkdownBlocks(source, splitState.current);
+      splitState.current = result.state;
+      return result.blocks;
+    }
+    const result = splitMarkdownBlocks(text, splitState.current);
     splitState.current = result.state;
-    return result.blocks;
+    const cache = processedBlockCache.current;
+    if (cache.size > result.blocks.length + 64) cache.clear();
+    return result.blocks.map((block, index) => {
+      // 仅缓存已冻结块；尾块仍在流式增长，直接轻量预处理。
+      if (index < result.blocks.length - 1) {
+        let cached = cache.get(block);
+        if (cached === undefined) {
+          cached = preprocessMarkdown(block);
+          cache.set(block, cached);
+        }
+        return cached;
+      }
+      return preprocessMarkdown(block);
+    });
   }, [text, wholeDocument]);
 
   return (

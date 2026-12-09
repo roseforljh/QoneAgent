@@ -7,6 +7,9 @@ const RRF_K = 60;
 const BM25_K1 = 1.5;
 const BM25_B = 0.75;
 const SEMANTIC_THRESHOLD = 0.3;
+const MAX_ANALYZED_CACHE = 512;
+const MAX_ANALYZED_CACHE_CHARS = 1_500_000;
+const MAX_SINGLE_ANALYZED_CHARS = 32_768;
 
 export const DEFAULT_SEARCH_TOKEN_BUDGET = 1_800;
 export const MAX_SEARCH_TOKEN_BUDGET = 6_000;
@@ -32,19 +35,48 @@ export interface RetrievalMatch<T extends RetrievalDocument> {
   exact: boolean;
 }
 
+// 预计算 FNV-1a 前缀哈希（"t:" 与 "g:"），与原字符串拼接哈希逐位一致且零临时字符串分配。
+const FNV_OFFSET = 2166136261;
+const FNV_PRIME = 16777619;
+const fnvStep = (h: number, code: number) => Math.imul(h ^ code, FNV_PRIME);
+const FNV_T_PREFIX = fnvStep(fnvStep(FNV_OFFSET, 116), 58); // "t:"
+const FNV_G_PREFIX = fnvStep(fnvStep(FNV_OFFSET, 103), 58); // "g:"
+
+const isCjkCode = (code: number) =>
+  (code >= 0x4e00 && code <= 0x9fff)
+  || (code >= 0x3400 && code <= 0x4dbf)
+  || (code >= 0x3040 && code <= 0x30ff)
+  || (code >= 0xac00 && code <= 0xd7af);
+
+const isAsciiAlnum = (code: number) =>
+  (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+
+const isAsciiLowerOrDigit = (code: number) =>
+  (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+
+const isAsciiUpper = (code: number) => code >= 65 && code <= 90;
+
+const TOKEN_SEGMENT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[a-z0-9]+/gu;
+const ASCII_TOKEN_RE = /^[a-z0-9]+$/;
+
 /** 估算文本 token 数（CJK 字符按 1.5，其余按 0.28，宁可略高避免超预算）。 */
 export function estimateTokens(text: string): number {
-  if (!text) return 0;
+  const len = text.length;
+  if (len === 0) return 0;
   let cjk = 0;
   let other = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)
-      || (code >= 0x3040 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7af)) {
-      cjk += 1;
-    } else {
-      other += 1;
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        i++;
+        other++;
+        continue;
+      }
     }
+    if (isCjkCode(code)) cjk++;
+    else other++;
   }
   return Math.max(1, Math.ceil(cjk * 1.5 + other * 0.28));
 }
@@ -55,18 +87,13 @@ export function clampTokenBudget(value?: number): number {
   return Math.max(MIN_SEARCH_TOKEN_BUDGET, Math.min(MAX_SEARCH_TOKEN_BUDGET, Math.floor(value)));
 }
 
-/**
- * 中英文混合分词：
- * - 拉丁/数字词元做小写化并拆分 camelCase 与路径片段；
- * - CJK 连续段（长度 >= 2）生成双字 bigram，避免单字共现（如“参数”误匹配“数据库”）产生噪声；孤立单字原样保留。
- */
-export function tokenize(text: string): string[] {
+function tokenizeFallback(text: string): string[] {
   const tokens: string[] = [];
   const normalized = text.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLocaleLowerCase();
-  const segments = normalized.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[a-z0-9]+/gu);
+  const segments = normalized.match(TOKEN_SEGMENT_RE);
   if (!segments) return tokens;
   for (const seg of segments) {
-    if (/^[a-z0-9]+$/u.test(seg)) {
+    if (ASCII_TOKEN_RE.test(seg)) {
       tokens.push(seg);
       continue;
     }
@@ -82,44 +109,281 @@ export function tokenize(text: string): string[] {
   return tokens;
 }
 
-/** 提取字符 3-gram 与词元特征并映射到 256 维归一化特征向量（无外部模型依赖）。 */
-function embedText(text: string): Float32Array {
-  const vec = new Float32Array(VECTOR_DIM);
-  const tokens = tokenize(text);
-  const addFeature = (feature: string, weight: number) => {
-    // FNV-1a 32-bit 哈希，同时用符号哈希降低碰撞偏差
-    let h = 2166136261;
-    for (let i = 0; i < feature.length; i++) {
-      h ^= feature.charCodeAt(i);
-      h = Math.imul(h, 16777619);
+/**
+ * 中英文混合分词：
+ * - 拉丁/数字词元做小写化并拆分 camelCase 与路径片段；
+ * - CJK 连续段（长度 >= 2）生成双字 bigram，避免单字共现产生噪声；孤立单字原样保留。
+ */
+export function tokenize(text: string): string[] {
+  const len = text.length;
+  if (len === 0) return [];
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    // 遇到代理对或非常规非 ASCII 字母（如 K / İ / CJK 扩展区）回退至 Unicode 正则以保 100% 语义一致。
+    if (c >= 0xd800 && c <= 0xdfff) return tokenizeFallback(text);
+    if (c >= 0x80 && !isCjkCode(c) && !(c >= 0x2000 && c <= 0x206f) && !(c >= 0x3000 && c <= 0x303f) && !(c >= 0xff00 && c <= 0xffef)) {
+      return tokenizeFallback(text);
     }
-    const idx = (h >>> 0) % VECTOR_DIM;
-    const sign = (h & 0x80000000) === 0 ? 1 : -1;
-    vec[idx] = vec[idx]! + sign * weight;
+    if (isAsciiLowerOrDigit(c) || isAsciiUpper(c)) {
+      const start = i;
+      let hasUpper = isAsciiUpper(c);
+      let prevLowerOrDigit = isAsciiLowerOrDigit(c);
+      i++;
+      while (i < len) {
+        const next = text.charCodeAt(i);
+        if (isAsciiUpper(next)) {
+          if (prevLowerOrDigit) break; // camelCase 边界
+          hasUpper = true;
+          prevLowerOrDigit = false;
+          i++;
+        } else if (isAsciiLowerOrDigit(next)) {
+          prevLowerOrDigit = true;
+          i++;
+        } else {
+          break;
+        }
+      }
+      const raw = text.slice(start, i);
+      tokens.push(hasUpper ? raw.toLowerCase() : raw);
+      continue;
+    }
+    if (isCjkCode(c)) {
+      const start = i;
+      i++;
+      while (i < len && isCjkCode(text.charCodeAt(i))) i++;
+      const segLen = i - start;
+      if (segLen === 1) {
+        tokens.push(text.charAt(start));
+      } else {
+        for (let j = start; j + 1 < i; j++) {
+          tokens.push(text.slice(j, j + 2));
+        }
+      }
+      continue;
+    }
+    i++;
+  }
+  return tokens;
+}
+
+interface SparseVector {
+  indices: Uint16Array;
+  values: Float32Array;
+}
+
+const SCRATCH_VEC = new Float32Array(VECTOR_DIM);
+const SCRATCH_TOUCHED = new Uint16Array(VECTOR_DIM);
+
+function buildSparseVector(tokens: readonly string[]): SparseVector {
+  let touchedCount = 0;
+  const addIdx = (h: number, weight: number) => {
+    const idx = (h >>> 0) & (VECTOR_DIM - 1);
+    if (SCRATCH_VEC[idx] === 0) SCRATCH_TOUCHED[touchedCount++] = idx;
+    SCRATCH_VEC[idx] = SCRATCH_VEC[idx]! + ((h & 0x80000000) === 0 ? weight : -weight);
   };
 
-  for (const token of tokens) {
-    addFeature(`t:${token}`, 1.0);
-    if (token.length >= 4 && /^[a-z0-9]+$/u.test(token)) {
-      for (let i = 0; i <= token.length - 3; i++) {
-        addFeature(`g:${token.slice(i, i + 3)}`, 0.45);
+  for (let t = 0; t < tokens.length; t++) {
+    const token = tokens[t]!;
+    const tlen = token.length;
+    let h = FNV_T_PREFIX;
+    let asciiAlnum = true;
+    for (let i = 0; i < tlen; i++) {
+      const code = token.charCodeAt(i);
+      if (asciiAlnum && !isAsciiAlnum(code)) asciiAlnum = false;
+      h = fnvStep(h, code);
+    }
+    addIdx(h, 1.0);
+    if (tlen >= 4 && asciiAlnum) {
+      for (let i = 0; i <= tlen - 3; i++) {
+        let gh = FNV_G_PREFIX;
+        gh = fnvStep(gh, token.charCodeAt(i));
+        gh = fnvStep(gh, token.charCodeAt(i + 1));
+        gh = fnvStep(gh, token.charCodeAt(i + 2));
+        addIdx(gh, 0.45);
       }
     }
   }
 
   let norm = 0;
-  for (let i = 0; i < VECTOR_DIM; i++) norm += vec[i]! * vec[i]!;
+  let nonZero = 0;
+  for (let i = 0; i < touchedCount; i++) {
+    const idx = SCRATCH_TOUCHED[i]!;
+    const v = SCRATCH_VEC[idx]!;
+    if (v !== 0) {
+      norm += v * v;
+      nonZero++;
+    }
+  }
+  const indices = new Uint16Array(nonZero);
+  const values = new Float32Array(nonZero);
   if (norm > 0) {
     const inv = 1 / Math.sqrt(norm);
-    for (let i = 0; i < VECTOR_DIM; i++) vec[i] = vec[i]! * inv;
+    let pos = 0;
+    for (let i = 0; i < touchedCount; i++) {
+      const idx = SCRATCH_TOUCHED[i]!;
+      const v = SCRATCH_VEC[idx]!;
+      SCRATCH_VEC[idx] = 0;
+      if (v !== 0) {
+        indices[pos] = idx;
+        values[pos] = v * inv;
+        pos++;
+      }
+    }
+  } else {
+    for (let i = 0; i < touchedCount; i++) SCRATCH_VEC[SCRATCH_TOUCHED[i]!] = 0;
   }
-  return vec;
+  return { indices, values };
 }
 
-function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  let dot = 0;
-  for (let i = 0; i < VECTOR_DIM; i++) dot += a[i]! * b[i]!;
-  return dot;
+interface AnalyzedDoc {
+  lower: string;
+  tokenCount: number;
+  tf: Map<string, number>;
+  vec: SparseVector;
+}
+
+const analyzedCache = new Map<string, AnalyzedDoc>();
+let analyzedCacheChars = 0;
+
+function analyzeText(text: string): AnalyzedDoc {
+  const cached = analyzedCache.get(text);
+  if (cached) {
+    analyzedCache.delete(text);
+    analyzedCache.set(text, cached);
+    return cached;
+  }
+  const tokens = tokenize(text);
+  const tf = new Map<string, number>();
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    tf.set(tok, (tf.get(tok) ?? 0) + 1);
+  }
+  const doc: AnalyzedDoc = {
+    lower: text.toLocaleLowerCase(),
+    tokenCount: tokens.length,
+    tf,
+    vec: buildSparseVector(tokens),
+  };
+  if (text.length <= MAX_SINGLE_ANALYZED_CHARS) {
+    analyzedCache.set(text, doc);
+    analyzedCacheChars += text.length;
+    while (analyzedCache.size > MAX_ANALYZED_CACHE || analyzedCacheChars > MAX_ANALYZED_CACHE_CHARS) {
+      const oldest = analyzedCache.keys().next().value;
+      if (oldest === undefined) break;
+      analyzedCache.delete(oldest);
+      analyzedCacheChars -= oldest.length;
+    }
+  }
+  return doc;
+}
+
+interface CorpusIndex {
+  analyzed: AnalyzedDoc[];
+  avgLen: number;
+  df: Map<string, number>;
+  tokenPostings: Map<string, { docIdx: number; freq: number }[]>;
+  dimPostings: Array<{ docIdx: number; val: number }[] | undefined>;
+  unigrams: Map<number, number[]>;
+  bigrams: Map<number, number[]>;
+  // 复用扁平数值缓冲避免查询热路径频繁创建 Map 桶。
+  bm25Buf: Float64Array;
+  semBuf: Float64Array;
+  seenStamp: Uint32Array;
+  stamp: number;
+}
+
+const corpusCache = new WeakMap<readonly RetrievalDocument[], CorpusIndex>();
+
+function getCorpusIndex(docs: readonly RetrievalDocument[]): CorpusIndex {
+  let index = corpusCache.get(docs);
+  if (index) return index;
+
+  const N = docs.length;
+  const analyzed = new Array<AnalyzedDoc>(N);
+  const df = new Map<string, number>();
+  const tokenPostings = new Map<string, { docIdx: number; freq: number }[]>();
+  const dimPostings = new Array<{ docIdx: number; val: number }[] | undefined>(VECTOR_DIM);
+  const unigrams = new Map<number, number[]>();
+  const bigrams = new Map<number, number[]>();
+  let totalTokens = 0;
+
+  for (let i = 0; i < N; i++) {
+    const info = analyzeText(docs[i]!.text);
+    analyzed[i] = info;
+    totalTokens += info.tokenCount;
+
+    for (const [token, freq] of info.tf) {
+      df.set(token, (df.get(token) ?? 0) + 1);
+      let list = tokenPostings.get(token);
+      if (!list) { list = []; tokenPostings.set(token, list); }
+      list.push({ docIdx: i, freq });
+    }
+
+    const { indices, values } = info.vec;
+    for (let k = 0; k < indices.length; k++) {
+      const dim = indices[k]!;
+      let list = dimPostings[dim];
+      if (!list) { list = []; dimPostings[dim] = list; }
+      list.push({ docIdx: i, val: values[k]! });
+    }
+
+    // 记录文档的去重 1-gram / 2-gram，用于快速定位精确子串候选而无需扫全库。
+    const lower = info.lower;
+    const len = lower.length;
+    if (len > 0) {
+      const seenU = new Set<number>();
+      const seenB = new Set<number>();
+      let prev = lower.charCodeAt(0);
+      seenU.add(prev);
+      for (let j = 1; j < len; j++) {
+        const cur = lower.charCodeAt(j);
+        seenU.add(cur);
+        seenB.add(((prev << 16) | cur) >>> 0);
+        prev = cur;
+      }
+      for (const u of seenU) {
+        let list = unigrams.get(u);
+        if (!list) { list = []; unigrams.set(u, list); }
+        list.push(i);
+      }
+      for (const b of seenB) {
+        let list = bigrams.get(b);
+        if (!list) { list = []; bigrams.set(b, list); }
+        list.push(i);
+      }
+    }
+  }
+
+  index = {
+    analyzed,
+    avgLen: Math.max(1, totalTokens / Math.max(1, N)),
+    df,
+    tokenPostings,
+    dimPostings,
+    unigrams,
+    bigrams,
+    bm25Buf: new Float64Array(N),
+    semBuf: new Float64Array(N),
+    seenStamp: new Uint32Array(N),
+    stamp: 0,
+  };
+  corpusCache.set(docs, index);
+  return index;
+}
+
+function findExactCandidates(index: CorpusIndex, needle: string): number[] {
+  const len = needle.length;
+  if (len === 0) return [];
+  if (len === 1) return index.unigrams.get(needle.charCodeAt(0)) ?? [];
+  let smallest: number[] | undefined;
+  for (let i = 0; i + 1 < len; i++) {
+    const list = index.bigrams.get(((needle.charCodeAt(i) << 16) | needle.charCodeAt(i + 1)) >>> 0);
+    if (!list || list.length === 0) return [];
+    if (!smallest || list.length < smallest.length) smallest = list;
+  }
+  return smallest ?? [];
 }
 
 function parseSingleTime(raw: string, bound: "start" | "end", now: number): number {
@@ -208,11 +472,12 @@ export function hybridSearch<T extends RetrievalDocument>(
 ): RetrievalMatch<T>[] {
   const now = options.now ?? Date.now();
   const range = options.range ?? {};
-  const filtered = docs.filter((doc) => inTimeRange(doc.timestamp, range));
-  if (!filtered.length) return [];
-
+  const hasRange = range.since !== undefined || range.until !== undefined;
   const trimmed = query.trim();
+
   if (!trimmed) {
+    const filtered = hasRange ? docs.filter((doc) => inTimeRange(doc.timestamp, range)) : docs;
+    if (!filtered.length) return [];
     return filtered
       .map((doc) => ({ doc, score: (doc.priority ?? 0) + doc.timestamp / 1e15, bm25: 0, semantic: 0, exact: false }))
       .sort((a, b) => b.doc.timestamp - a.doc.timestamp || (b.doc.priority ?? 0) - (a.doc.priority ?? 0));
@@ -221,43 +486,120 @@ export function hybridSearch<T extends RetrievalDocument>(
   const needle = trimmed.toLocaleLowerCase();
   const queryTokens = tokenize(trimmed);
   const uniqueQueryTokens = [...new Set(queryTokens)];
-  const queryVec = embedText(trimmed);
+  const queryVec = buildSparseVector(queryTokens);
 
-  // 统计文档词频与平均长度
-  const docTokens = filtered.map((doc) => tokenize(doc.text));
-  const avgLen = Math.max(1, docTokens.reduce((sum, list) => sum + list.length, 0) / filtered.length);
-  const df = new Map<string, number>();
-  const tfMaps = docTokens.map((list) => {
-    const tf = new Map<string, number>();
-    for (const token of list) tf.set(token, (tf.get(token) ?? 0) + 1);
-    for (const token of tf.keys()) df.set(token, (df.get(token) ?? 0) + 1);
-    return tf;
-  });
+  type RawCandidate = { doc: T; bm25: number; semantic: number; exact: boolean };
+  const candidates: RawCandidate[] = [];
 
-  const N = filtered.length;
-  const rawScores = filtered.map((doc, i) => {
-    const tf = tfMaps[i]!;
-    const dl = docTokens[i]!.length || 1;
-    let bm25 = 0;
-    for (const token of uniqueQueryTokens) {
-      const freq = tf.get(token) ?? 0;
-      if (!freq) continue;
-      const docFreq = df.get(token) ?? 0;
-      const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
-      bm25 += idf * ((freq * (BM25_K1 + 1)) / (freq + BM25_K1 * (1 - BM25_B + BM25_B * (dl / avgLen))));
+  if (!hasRange) {
+    if (docs.length === 0) return [];
+    const index = getCorpusIndex(docs);
+    const N = docs.length;
+    const avgLen = index.avgLen;
+
+    // 仅对倒排表命中文档累积 BM25 与稀疏余弦点积，使用扁平数值缓冲实现零 Map 分配。
+    const bm25Buf = index.bm25Buf;
+    const semBuf = index.semBuf;
+    const seenStamp = index.seenStamp;
+    if (++index.stamp === 0xffffffff) {
+      seenStamp.fill(0);
+      index.stamp = 1;
     }
-    const exact = doc.text.toLocaleLowerCase().includes(needle);
-    const semantic = Math.max(0, cosineSimilarity(queryVec, embedText(doc.text)));
-    return { doc, bm25, semantic, exact };
-  });
+    const stamp = index.stamp;
+    const touched: number[] = [];
+    const touch = (docIdx: number) => {
+      if (seenStamp[docIdx] !== stamp) {
+        seenStamp[docIdx] = stamp;
+        bm25Buf[docIdx] = 0;
+        semBuf[docIdx] = 0;
+        touched.push(docIdx);
+      }
+    };
 
-  // 过滤完全无关的条目：需命中精确子串、BM25 > 0 或语义相似度跨过阈值
-  const candidates = rawScores.filter((item) => item.exact || item.bm25 > 0 || item.semantic >= SEMANTIC_THRESHOLD);
+    for (const token of uniqueQueryTokens) {
+      const postings = index.tokenPostings.get(token);
+      if (!postings) continue;
+      const docFreq = index.df.get(token) ?? 0;
+      const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
+      for (let i = 0; i < postings.length; i++) {
+        const { docIdx, freq } = postings[i]!;
+        touch(docIdx);
+        const dl = index.analyzed[docIdx]!.tokenCount || 1;
+        bm25Buf[docIdx] = bm25Buf[docIdx]! + idf * ((freq * (BM25_K1 + 1)) / (freq + BM25_K1 * (1 - BM25_B + BM25_B * (dl / avgLen))));
+      }
+    }
+
+    const { indices: qIndices, values: qValues } = queryVec;
+    for (let k = 0; k < qIndices.length; k++) {
+      const postings = index.dimPostings[qIndices[k]!];
+      if (!postings) continue;
+      const qv = qValues[k]!;
+      for (let i = 0; i < postings.length; i++) {
+        const { docIdx, val } = postings[i]!;
+        touch(docIdx);
+        semBuf[docIdx] = semBuf[docIdx]! + qv * val;
+      }
+    }
+
+    const exactList = findExactCandidates(index, needle);
+    for (let i = 0; i < exactList.length; i++) touch(exactList[i]!);
+
+    for (let i = 0; i < touched.length; i++) {
+      const docIdx = touched[i]!;
+      const bm25 = bm25Buf[docIdx]!;
+      const semantic = Math.max(0, semBuf[docIdx]!);
+      const exact = index.analyzed[docIdx]!.lower.includes(needle);
+      if (exact || bm25 > 0 || semantic >= SEMANTIC_THRESHOLD) {
+        candidates.push({ doc: docs[docIdx]!, bm25, semantic, exact });
+      }
+    }
+  } else {
+    const filtered = docs.filter((doc) => inTimeRange(doc.timestamp, range));
+    const N = filtered.length;
+    if (N === 0) return [];
+    const analyzed = new Array<AnalyzedDoc>(N);
+    let totalTokens = 0;
+    const df = new Map<string, number>();
+    for (let i = 0; i < N; i++) {
+      const info = analyzeText(filtered[i]!.text);
+      analyzed[i] = info;
+      totalTokens += info.tokenCount;
+      for (const token of uniqueQueryTokens) {
+        if (info.tf.has(token)) df.set(token, (df.get(token) ?? 0) + 1);
+      }
+    }
+    const avgLen = Math.max(1, totalTokens / N);
+    // 将稀疏查询向量展开到临时表以便 O(docNonZero) 查表点积
+    const qDense = new Float32Array(VECTOR_DIM);
+    for (let k = 0; k < queryVec.indices.length; k++) qDense[queryVec.indices[k]!] = queryVec.values[k]!;
+
+    for (let i = 0; i < N; i++) {
+      const info = analyzed[i]!;
+      const dl = info.tokenCount || 1;
+      let bm25 = 0;
+      for (const token of uniqueQueryTokens) {
+        const freq = info.tf.get(token) ?? 0;
+        if (!freq) continue;
+        const docFreq = df.get(token) ?? 0;
+        const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
+        bm25 += idf * ((freq * (BM25_K1 + 1)) / (freq + BM25_K1 * (1 - BM25_B + BM25_B * (dl / avgLen))));
+      }
+      let dot = 0;
+      const { indices, values } = info.vec;
+      for (let k = 0; k < indices.length; k++) dot += values[k]! * qDense[indices[k]!]!;
+      const semantic = Math.max(0, dot);
+      const exact = info.lower.includes(needle);
+      if (exact || bm25 > 0 || semantic >= SEMANTIC_THRESHOLD) {
+        candidates.push({ doc: filtered[i]!, bm25, semantic, exact });
+      }
+    }
+  }
+
   if (!candidates.length) return [];
 
   // RRF 排名融合
-  const bm25Order = [...candidates].filter((item) => item.bm25 > 0).sort((a, b) => b.bm25 - a.bm25);
-  const semOrder = [...candidates].filter((item) => item.semantic > 0).sort((a, b) => b.semantic - a.semantic);
+  const bm25Order = candidates.filter((item) => item.bm25 > 0).sort((a, b) => b.bm25 - a.bm25);
+  const semOrder = candidates.filter((item) => item.semantic > 0).sort((a, b) => b.semantic - a.semantic);
   const bm25Rank = new Map(bm25Order.map((item, idx) => [item.doc.id, idx + 1]));
   const semRank = new Map(semOrder.map((item, idx) => [item.doc.id, idx + 1]));
 

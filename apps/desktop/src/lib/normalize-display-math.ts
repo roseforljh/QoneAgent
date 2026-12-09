@@ -1,6 +1,7 @@
 // remark-math requires multiline $$ blocks to have their markers on separate lines.
 // Models often put the expression on the opening line instead.
 export function normalizeMultilineDisplayMath(text: string): string {
+  if (!text.includes("$$")) return text;
   let output = "";
   let copiedThrough = 0;
   let cursor = 0;

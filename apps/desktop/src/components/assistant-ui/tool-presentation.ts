@@ -1,6 +1,7 @@
 import { limitPreviewText, toolFileChanges, TOOL_PREVIEW_TEXT_LIMIT } from "@qone/protocol";
 import { getLanguageSetting, resolveLocale, translate, translateCurrent, type Locale } from "../../localization";
 import { diffLines, parsePatch, formatPatch } from "diff";
+import { contentFingerprint } from "../../lib/content-fingerprint";
 import { commandForTool } from "./tool-action-summary";
 import { isCommandTool } from "./tool-activity-category";
 
@@ -295,36 +296,112 @@ export function toolMutationPresentations(toolName: string, result: unknown, arg
   return splitMutationPatch(presentation);
 }
 
+const MAX_PATCH_SPLIT_CACHE = 24;
+const MAX_PATCH_SPLIT_CHARS = 512_000;
+const splitPatchCache = new Map<string, { chars: number; items: Extract<ToolPresentation, { kind: "diff" }>[] }>();
+let splitPatchCachedChars = 0;
+
 export function splitMutationPatch(presentation: Extract<ToolPresentation, { kind: "diff" }>): Extract<ToolPresentation, { kind: "diff" }>[] {
   if (!presentation.patch) return [presentation];
+  const patchLen = presentation.patch.length;
+  const cacheable = patchLen <= MAX_PATCH_SPLIT_CHARS;
+  const cacheKey = cacheable ? `${presentation.name ?? ""}\0${contentFingerprint(presentation.patch)}` : "";
+  if (cacheable) {
+    const cached = splitPatchCache.get(cacheKey);
+    if (cached) {
+      splitPatchCache.delete(cacheKey);
+      splitPatchCache.set(cacheKey, cached);
+      return cached.items;
+    }
+  }
   try {
-    return parsePatch(presentation.patch).map((file) => ({
-      kind: "diff", patch: formatPatch(file),
+    const result = parsePatch(presentation.patch).map((file) => ({
+      kind: "diff" as const, patch: formatPatch(file),
       name: presentation.name ?? (file.newFileName === "/dev/null" ? file.oldFileName : file.newFileName)?.replace(/^[ab]\//, ""),
     }));
+    if (cacheable) {
+      splitPatchCache.set(cacheKey, { chars: patchLen, items: result });
+      splitPatchCachedChars += patchLen;
+      while (splitPatchCache.size > MAX_PATCH_SPLIT_CACHE || splitPatchCachedChars > MAX_PATCH_SPLIT_CHARS) {
+        const oldest = splitPatchCache.keys().next().value;
+        if (oldest === undefined) break;
+        const removed = splitPatchCache.get(oldest);
+        splitPatchCache.delete(oldest);
+        if (removed) splitPatchCachedChars -= removed.chars;
+      }
+    }
+    return result;
   } catch { return []; }
 }
+
+const MAX_DIFF_STATS_CACHE = 128;
+const diffStatsCache = new Map<string, { added: number; removed: number }>();
+const diffStatsByRef = new WeakMap<ToolPresentation, { file: string; added: number; removed: number }>();
 
 /** Use the same ordered line diff as Diff Viewer, not a line multiset. */
 export function toolDiffStats(presentation: ToolPresentation): { file: string; added: number; removed: number } | undefined {
   if (presentation.kind !== "diff") return undefined;
+  const byRef = diffStatsByRef.get(presentation);
+  if (byRef) return byRef;
   const file = presentation.name ?? translateCurrent("attachment.file");
-  let added = 0;
-  let removed = 0;
   if (presentation.patch) {
+    const patch = presentation.patch;
+    const key = `p:${contentFingerprint(patch)}`;
+    const cached = diffStatsCache.get(key);
+    if (cached) {
+      diffStatsCache.delete(key);
+      diffStatsCache.set(key, cached);
+      const hit = { file, added: cached.added, removed: cached.removed };
+      diffStatsByRef.set(presentation, hit);
+      return hit;
+    }
+    let added = 0;
+    let removed = 0;
     try {
-      for (const patch of parsePatch(presentation.patch)) for (const hunk of patch.hunks) for (const line of hunk.lines) {
+      for (const item of parsePatch(patch)) for (const hunk of item.hunks) for (const line of hunk.lines) {
         if (line.startsWith("+")) added++;
         else if (line.startsWith("-")) removed++;
       }
     } catch { return undefined; }
-  } else {
-    for (const change of diffLines(presentation.oldFile?.content ?? "", presentation.newFile?.content ?? "")) {
-      if (change.added) added += change.count;
-      else if (change.removed) removed += change.count;
+    if (diffStatsCache.size >= MAX_DIFF_STATS_CACHE) {
+      const oldest = diffStatsCache.keys().next().value;
+      if (oldest !== undefined) diffStatsCache.delete(oldest);
     }
+    diffStatsCache.set(key, { added, removed });
+    const computed = { file, added, removed };
+    diffStatsByRef.set(presentation, computed);
+    return computed;
   }
-  return { file, added, removed };
+  const oldContent = presentation.oldFile?.content ?? "";
+  const newContent = presentation.newFile?.content ?? "";
+  if (oldContent === newContent) {
+    const empty = { file, added: 0, removed: 0 };
+    diffStatsByRef.set(presentation, empty);
+    return empty;
+  }
+  const key = `c:${contentFingerprint(oldContent)}\0${contentFingerprint(newContent)}`;
+  const cached = diffStatsCache.get(key);
+  if (cached) {
+    diffStatsCache.delete(key);
+    diffStatsCache.set(key, cached);
+    const hit = { file, added: cached.added, removed: cached.removed };
+    diffStatsByRef.set(presentation, hit);
+    return hit;
+  }
+  let added = 0;
+  let removed = 0;
+  for (const change of diffLines(oldContent, newContent)) {
+    if (change.added) added += change.count;
+    else if (change.removed) removed += change.count;
+  }
+  if (diffStatsCache.size >= MAX_DIFF_STATS_CACHE) {
+    const oldest = diffStatsCache.keys().next().value;
+    if (oldest !== undefined) diffStatsCache.delete(oldest);
+  }
+  diffStatsCache.set(key, { added, removed });
+  const computed = { file, added, removed };
+  diffStatsByRef.set(presentation, computed);
+  return computed;
 }
 
 export function toolPresentationSummary(presentation: ToolPresentation, locale: Locale = resolveLocale(getLanguageSetting())): string {

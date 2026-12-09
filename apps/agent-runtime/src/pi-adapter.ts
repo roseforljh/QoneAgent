@@ -15,7 +15,7 @@ import {
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
-import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
 import { installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
@@ -52,7 +52,7 @@ import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromRes
 import { executionAdviceExtension } from "./execution-advice.js";
 import { chunkedCompactionExtension } from "./compaction-chunking.js";
 import { memoryDeliveryExtension, type MemoryAddition, type MemoryDelivery } from "./memory/memory-context.js";
-import type { CacheObservation } from "@qone/protocol";
+import { collectEvictableIdleSessions, touchSessionLru } from "./session-lru.js";
 import type { BackgroundShellJobs } from "./background-shell.js";
 import type { SecretInputs } from "./secret-input.js";
 import type { AntigravityAcpRuntime, AntigravityRuntimeHooks } from "./antigravity/acp-runtime.js";
@@ -759,7 +759,7 @@ export class PiAdapter {
         await existing.setModel(nextModel);
          if (thinking) existing.setThinkingLevel(thinking);
       }
-      return existing;
+      touchSessionLru(this.sessions, sessionId, existing); return existing;
       }
     }
 
@@ -1044,11 +1044,12 @@ export class PiAdapter {
       push: (type, payload, fromSessionId, runId) => this.push(type, payload, fromSessionId, runId),
     }));
 
-    this.sessions.set(sessionId, session);
+    touchSessionLru(this.sessions, sessionId, session);
     this.sessionSettingsManagers.set(sessionId, sessionSettings);
     this.toolCatalogs.set(session, loadout.catalog);
     this.serverScopes.set(session, scopeKey);
     if (loadout.catalog && restoredMessages.some(message => extractTextContent(message.rawMessage).includes(loadout.catalog))) this.sentToolCatalogs.set(session, loadout.catalog);
+    for (const staleId of collectEvictableIdleSessions(this.sessions, sessionId, (id, item) => !item.isIdle || this.activeRunIds.has(id) || this.compactingSessions.has(id) || Boolean(this.pendingApprovalIds.get(id)?.size))) void this.disposeSession(staleId);
     return session;
   }
 

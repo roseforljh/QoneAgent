@@ -38,6 +38,11 @@ export const NOT_REPLAYED = new Set([
   "context.usage", "model.request.started", "model.request.response", "model.request.retry", "model.response.timing",
 ]);
 
+const SUBAGENT_SAVE_EVENTS = new Set(["message.completed", "tool.completed", "tool.failed"]);
+const SUBAGENT_TERMINAL_EVENTS = new Set(["agent.completed", "agent.cancelled", "agent.failed"]);
+const SERVER_TOOL_EVENT_RE = /^tool\.(started|updated|completed|failed)$/;
+const TERMINAL_AGENT_EVENT_RE = /^agent\.(cancelled|completed|failed)$/;
+
 /**
  * Everything the bus subscriber reads or writes. Collections are passed by
  * reference on purpose: the subscriber mutates them in place, exactly as it did
@@ -180,7 +185,7 @@ function publishSubagentEvent(
     ctx.subagentStreams.delete(runId);
   }
   const parts = ctx.assistantPartsByRun.get(runId) ?? [];
-  if (["message.completed", "tool.completed", "tool.failed"].includes(agentEvent.type)) {
+  if (SUBAGENT_SAVE_EVENTS.has(agentEvent.type)) {
     ctx.subagentRunRepo.save(runId, ctx.assistantBuffers.get(runId) ?? "", parts);
   }
   ctx.subagentController()?.recordEvent(runId, agentEvent.type, agentEvent.payload, completedMessageSequence);
@@ -200,7 +205,7 @@ function publishSubagentEvent(
     ctx.subagentPublisher.patch(runId, { status: "running" });
   } else if (agentEvent.type === "approval.requested") {
     ctx.subagentPublisher.patch(runId, { status: "waiting_approval" });
-  } else if (["agent.completed", "agent.cancelled", "agent.failed"].includes(agentEvent.type)) {
+  } else if (SUBAGENT_TERMINAL_EVENTS.has(agentEvent.type)) {
     ctx.subagentPublisher.patch(runId, {
       status: agentEvent.type === "agent.failed" ? "failed" : agentEvent.type === "agent.cancelled" ? "cancelled" : "completed",
     });
@@ -286,8 +291,8 @@ export function handleRuntimeEvent(
   // Child tokens and tool events have their own compact delta protocol. Sending
   // them again as agent.event only duplicates IPC work and is ignored by the UI.
   if (!isSubagentExecution) ctx.send({ type: "agent.event", event: agentEvent });
-  else if (agentEvent.runId && (/^tool\.(started|updated|completed|failed)$/.test(agentEvent.type) && String((agentEvent.payload as { toolName?: string })?.toolName).startsWith("server_")
-    || /^agent\.(cancelled|completed|failed)$/.test(agentEvent.type))) {
+  else if (agentEvent.runId && (SERVER_TOOL_EVENT_RE.test(agentEvent.type) && String((agentEvent.payload as { toolName?: string })?.toolName).startsWith("server_")
+    || TERMINAL_AGENT_EVENT_RE.test(agentEvent.type))) {
     const child = ctx.subagentRunRepo.get(agentEvent.runId);
     if (child) ctx.send({ type: "agent.event", event: { ...agentEvent, sessionId: child.parentSessionId, sourceSubagentId: child.runId } });
   }

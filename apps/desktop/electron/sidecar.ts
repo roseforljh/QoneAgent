@@ -12,6 +12,20 @@ import { nativeCopy } from "./native-menus";
 import { readToolSystemProxy } from "./tool-proxy";
 import { toolProxyEnvironmentKey } from "@qone/protocol/proxy-environment";
 
+const SECRET_EVENT_TYPES = new Set([
+  "mcp.credentials.request",
+  "claude-code.credentials",
+  "mcp.oauth.token",
+  "mcp.oauth.credential",
+  "mcp.oauth.invalidated",
+]);
+
+function requiresSecretInterception(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  const type = (event as { type?: unknown }).type;
+  return typeof type === "string" && SECRET_EVENT_TYPES.has(type);
+}
+
 export class SidecarManager {
   private child: ChildProcess | null = null;
   administratorHost: AdministratorTerminalHost | null = null;
@@ -21,6 +35,7 @@ export class SidecarManager {
   private readiness: Promise<void> = Promise.resolve();
   private batchQueue: unknown[] = [];
   private batchTimer: NodeJS.Timeout | null = null;
+  private inFlightAsync = 0;
   private getMainWindow: () => AppWindow | null;
 
   constructor(getMainWindow: () => AppWindow | null) {
@@ -116,10 +131,57 @@ export class SidecarManager {
   // Secret storage is async; chaining keeps runtime events in their original order.
   private lines: Promise<void> = Promise.resolve();
   private handleRuntimeLine(rawLine: string, generation = this.generation): Promise<void> {
+    // 绝大多数流式事件不含凭据；当无待决异步行时直接同步入队，消除每行 Promise 链与微任务开销。
+    if (this.inFlightAsync === 0 && this.generation === generation) {
+      let parsed: unknown;
+      let parseFailed = false;
+      try { parsed = JSON.parse(rawLine); } catch { parseFailed = true; }
+      if (parseFailed) {
+        this.enqueueBatch(rawLine);
+        return this.lines;
+      }
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      let needsAsync = false;
+      for (let i = 0; i < list.length; i++) {
+        if (requiresSecretInterception(list[i])) { needsAsync = true; break; }
+      }
+      if (!needsAsync) {
+        this.forwardEvents(list);
+        return this.lines;
+      }
+      this.inFlightAsync++;
+      this.lines = this.lines
+        .then(() => { if (this.generation === generation) return this.processParsedEvents(list); })
+        .catch(error => console.error("[sidecar] runtime line failed:", error))
+        .finally(() => { this.inFlightAsync--; });
+      return this.lines;
+    }
+
+    this.inFlightAsync++;
     this.lines = this.lines
       .then(() => { if (this.generation === generation) return this.processRuntimeLine(rawLine); })
-      .catch(error => console.error("[sidecar] runtime line failed:", error));
+      .catch(error => console.error("[sidecar] runtime line failed:", error))
+      .finally(() => { this.inFlightAsync--; });
     return this.lines;
+  }
+
+  private forwardEvents(events: readonly unknown[]): void {
+    for (let i = 0; i < events.length; i++) {
+      const event = events[i];
+      if (!event || typeof event !== "object") continue;
+      const record = event as { type?: unknown; event?: { type?: unknown } };
+      if (record.type === "agent.event" && record.event?.type === "agent.completed") {
+        try {
+          new Notification({
+            title: "QoneAgent",
+            body: nativeCopy.completed,
+          }).show();
+        } catch (e) {
+          console.error("[sidecar] notification failed:", e);
+        }
+      }
+      this.enqueueBatch(event);
+    }
   }
 
   private async processRuntimeLine(rawLine: string): Promise<void> {
@@ -130,13 +192,27 @@ export class SidecarManager {
       this.enqueueBatch(rawLine);
       return;
     }
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    let needsAsync = false;
+    for (let i = 0; i < list.length; i++) {
+      if (requiresSecretInterception(list[i])) { needsAsync = true; break; }
+    }
+    if (!needsAsync) {
+      this.forwardEvents(list);
+      return;
+    }
+    await this.processParsedEvents(list);
+  }
 
+  private async processParsedEvents(list: readonly unknown[]): Promise<void> {
     // Batched payloads arrive as NDJSON arrays; intercept every event so no
     // credential-bearing event slips through to the renderer.
-    const events = (await Promise.all((Array.isArray(parsed) ? parsed : [parsed])
+    const events = (await Promise.all(list
       .map(async (event): Promise<unknown[]> => {
-        if (event?.type === "mcp.credentials.request") {
-          const { requestId, keys } = event;
+        if (!requiresSecretInterception(event)) return [event];
+        const record = event as { type?: string; requestId?: unknown; keys?: unknown };
+        if (record.type === "mcp.credentials.request") {
+          const { requestId, keys } = record;
           if (typeof requestId !== "string") return [];
           let values: Record<string, string> = {}, ok = false;
           try {
@@ -154,21 +230,7 @@ export class SidecarManager {
       }))).flat()
       .filter((event): event is object => event !== null);
 
-    for (const event of events) {
-      const record = event as { type?: unknown; event?: { type?: unknown } };
-      if (record.type === "agent.event" && record.event?.type === "agent.completed") {
-        try {
-          new Notification({
-            title: "QoneAgent",
-            body: nativeCopy.completed,
-          }).show();
-        } catch (e) {
-          console.error("[sidecar] notification failed:", e);
-        }
-      }
-    }
-
-    for (const event of events) this.enqueueBatch(event);
+    this.forwardEvents(events);
   }
 
   private enqueueBatch(item: unknown): void {

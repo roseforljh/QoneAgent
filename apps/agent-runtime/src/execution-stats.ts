@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExecutionIncidentRepo, ExecutionLessonRepo, ExecutionUsageRepo, PreferencesRepo } from "@qone/database";
 import {
-  accumulate, emptyStats, executionModelKey, finishStats, newStats, rangeStart,
+  emptyStats, executionModelKey, finishStats, newStats, rangeStart,
   type ExecutionSource, type ExecutionStatsInfo, type ExecutionStatsRange, type ModelUsageStats,
 } from "@qone/protocol";
 import type { ProviderUsageReport } from "./usage-capture.js";
@@ -29,6 +29,7 @@ export class ExecutionStats {
   private flushScheduled = false;
   private closed = false;
   private permissionVersion = 0;
+  private periodCache = new Map<ExecutionStatsRange, { version: number; from: number; maxAt: number; result: ExecutionStatsInfo["period"] }>();
   get consentVersion() { return this.permissionVersion; }
 
   constructor(private input: {
@@ -85,15 +86,15 @@ export class ExecutionStats {
     const batch = this.queue;
     this.queue = [];
     try {
-      for (const record of batch) {
-        this.input.usage.add({
-          requestKey: randomUUID(),
-          sessionId: record.sessionId,
-          at: record.at, source: record.source,
-          provider: record.provider, model: record.model, cache: record.cache,
-          input: record.input, output: record.output, cacheRead: record.cacheRead, cacheWrite: record.cacheWrite,
-        });
-      }
+      const rows = batch.map((record) => ({
+        requestKey: randomUUID(),
+        sessionId: record.sessionId,
+        at: record.at, source: record.source,
+        provider: record.provider, model: record.model, cache: record.cache,
+        input: record.input, output: record.output, cacheRead: record.cacheRead, cacheWrite: record.cacheWrite,
+      }));
+      if (typeof this.input.usage.addMany === "function") this.input.usage.addMany(rows);
+      else for (const row of rows) this.input.usage.add(row);
     } catch (error) { this.input.onError(error); }
   }
 
@@ -163,28 +164,68 @@ export class ExecutionStats {
   period(range: ExecutionStatsRange): ExecutionStatsInfo["period"] {
     const to = this.now();
     const from = rangeStart(range, to);
-    let rows: ReturnType<ExecutionUsageRepo["list"]> = [];
-    try { rows = this.input.usage.list(from, to + 1); }
-    catch (error) { this.input.onError(error); }
+    const usageVer = typeof (this.input.usage as { version?: () => number }).version === "function"
+      ? (this.input.usage as { version: () => number }).version()
+      : -1;
+    if (usageVer >= 0) {
+      const cached = this.periodCache.get(range);
+      // 仅当统计数据未变更、起始边界未跨天且时间未回退到已缓存区间之前时直接复用聚合快照。
+      if (cached && cached.version === usageVer && cached.from === from && to >= cached.maxAt) {
+        return { ...cached.result, to };
+      }
+    }
     const byKey = new Map<string, ModelUsageStats>();
     const bySource = new Map<ExecutionSource, Map<string, ModelUsageStats>>();
-    for (const row of rows) {
-      const cache = row.cache === "reported" ? "reported" as const : "unknown" as const;
-      const key = `${row.provider}/${row.model}`;
+    const addGrouped = (
+      sourceRaw: string,
+      provider: string,
+      model: string,
+      cache: "reported" | "unknown",
+      requests: number,
+      input: number,
+      output: number,
+      cacheRead: number,
+      cacheWrite: number,
+    ) => {
+      const key = `${provider}/${model}`;
       let target = byKey.get(key);
-      if (!target) byKey.set(key, target = newStats(row.provider, row.model));
-      accumulate(target, { ...row, cache });
-      const source = (SOURCES as string[]).includes(row.source) ? row.source as ExecutionSource : "other";
+      if (!target) byKey.set(key, target = newStats(provider, model));
+      const apply = (dest: ModelUsageStats) => {
+        dest.requests += requests;
+        dest.inputTokens += input;
+        dest.outputTokens += output;
+        dest.cacheReadTokens += cacheRead;
+        dest.cacheWriteTokens += cacheWrite;
+        if (cache === "reported") {
+          dest.cacheObservedTokens += input + cacheWrite;
+          dest.cacheObservedReadTokens += cacheRead;
+          dest.cacheObservedRequests += requests;
+        }
+      };
+      apply(target);
+      const source = (SOURCES as string[]).includes(sourceRaw) ? sourceRaw as ExecutionSource : "other";
       let bucket = bySource.get(source);
       if (!bucket) bySource.set(source, bucket = new Map());
       let sourceRow = bucket.get(key);
-      if (!sourceRow) bucket.set(key, sourceRow = newStats(row.provider, row.model));
-      accumulate(sourceRow, { ...row, cache });
-    }
+      if (!sourceRow) bucket.set(key, sourceRow = newStats(provider, model));
+      apply(sourceRow);
+    };
+
+    try {
+      if (typeof this.input.usage.summarize === "function") {
+        for (const row of this.input.usage.summarize(from, to + 1)) {
+          addGrouped(row.source, row.provider, row.model, row.cache === "reported" ? "reported" : "unknown", row.requests, row.input, row.output, row.cacheRead, row.cacheWrite);
+        }
+      } else {
+        for (const row of this.input.usage.list(from, to + 1)) {
+          addGrouped(row.source, row.provider, row.model, row.cache === "reported" ? "reported" : "unknown", 1, row.input, row.output, row.cacheRead, row.cacheWrite);
+        }
+      }
+    } catch (error) { this.input.onError(error); }
     const order = (a: ModelUsageStats, b: ModelUsageStats) =>
       (b.inputTokens + b.outputTokens + b.cacheReadTokens) - (a.inputTokens + a.outputTokens + a.cacheReadTokens)
       || a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model);
-    return {
+    const result: ExecutionStatsInfo["period"] = {
       from, to,
       total: mergeRows([...byKey.values()]),
       rows: [...byKey.values()].map(finishStats).sort(order),
@@ -193,6 +234,8 @@ export class ExecutionStats {
         return bucket.length ? [{ source, total: mergeRows(bucket), rows: bucket.map(finishStats).sort(order) }] : [];
       }),
     };
+    if (usageVer >= 0) this.periodCache.set(range, { version: usageVer, from, maxAt: to, result });
+    return result;
   }
 
   /** Everything the statistics page shows for one range; the same range for usage and incidents. */

@@ -94,25 +94,31 @@ export function parseGitStatus(raw: string): WorkspaceGitEntry[] {
   return entries;
 }
 
+async function hasGitDir(root: string): Promise<boolean> {
+  if (process.env.GIT_DIR) return true;
+  let directory = await realpath(root);
+  while (true) {
+    try {
+      await lstat(path.join(directory, ".git"));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return false;
+    directory = parent;
+  }
+}
+
 export async function workspaceGit(root: string) {
   // Git also discovers repositories through parent folders and worktree .git files.
-  let directory = await realpath(root);
-  if (!process.env.GIT_DIR) {
-    while (true) {
-      try {
-        await lstat(path.join(directory, ".git"));
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      const parent = path.dirname(directory);
-      if (parent === directory) return { entries: [], status: "" };
-      directory = parent;
-    }
-  }
+  if (!await hasGitDir(root)) return { entries: [], status: "" };
   // porcelain paths are repository-relative even when -C points to a subfolder.
-  const repository = (await git(root, ["rev-parse", "--show-toplevel"])).text.trim();
-  const result = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], [0], 8_000_000);
+  const [topLevel, result] = await Promise.all([
+    git(root, ["rev-parse", "--show-toplevel"]),
+    git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], [0], 8_000_000),
+  ]);
+  const repository = topLevel.text.trim();
   if (result.truncated) throw new Error("Too many Git changes to list");
   const entries = parseGitStatus(result.text).map((entry) => ({
     ...entry,
@@ -124,10 +130,19 @@ export async function workspaceGit(root: string) {
 
 export async function workspaceDiff(root: string, relative: string, scope: "staged" | "unstaged" = "unstaged") {
   const target = await resolveWorkspacePath(root, relative);
-  const { entries } = await workspaceGit(root);
+  if (!await hasGitDir(root)) return { diff: "", truncated: false };
   const normalized = path.relative(root, target).split(path.sep).join("/");
-  const entry = entries.find((item) => item.path === normalized);
+  // 单文件优先定向查询状态，避免大仓库每次预览单个文件 diff 时全仓扫描所有变更。
+  const single = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", normalized], [0], 64_000);
+  const singleEntries = parseGitStatus(single.text);
+  let entry: WorkspaceGitEntry | undefined = singleEntries[0];
   if (!entry) return { diff: "", truncated: false };
+  if (/[ARC]/.test(entry.code)) {
+    // 涉及新增/重命名/复制时回退全仓状态以解析准确的原路径，不丢失重命名证据。
+    const { entries } = await workspaceGit(root);
+    entry = entries.find((item) => item.path === normalized);
+    if (!entry) return { diff: "", truncated: false };
+  }
   if (entry.code === "??") {
     if (scope === "staged") return { diff: "", truncated: false };
     if ((await lstat(target)).isSymbolicLink()) throw new Error("Symbolic link preview is unavailable");

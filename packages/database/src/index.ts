@@ -56,9 +56,11 @@ function openDatabase(path: string, driver: SqliteDriver, initialize: (sqlite: S
   sqlite.exec("PRAGMA synchronous = NORMAL;");
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec("PRAGMA busy_timeout = 5000;");
-  // 增大页缓存并将临时排序放入内存，避免大库频繁淘汰缓存引发随机磁盘读放大。
-  sqlite.exec("PRAGMA cache_size = -32000;");
+  // 适度页缓存（12MB）并将临时排序放入内存，兼顾大库读性能与原生堆内存上限。
+  sqlite.exec("PRAGMA cache_size = -12000;");
   sqlite.exec("PRAGMA temp_store = MEMORY;");
+  // Windows 下强杀子进程后 mmap 文件映射释放存在延迟，易引发目录清理 EBUSY，仅在非 Windows 启用。
+  if (process.platform !== "win32") sqlite.exec("PRAGMA mmap_size = 268435456;");
   initialize(sqlite);
   return drizzleSqlite(sqlite, schema);
 }
@@ -421,6 +423,12 @@ function migrate(sqlite: SqliteClient) {
   sqlite.exec(`
     CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id);
     CREATE INDEX IF NOT EXISTS idx_events_session_type_seq ON events(session_id, type, sequence);
+    CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+    CREATE INDEX IF NOT EXISTS idx_tool_calls_status ON tool_calls(status);
+    CREATE INDEX IF NOT EXISTS idx_subagent_runs_execution_session ON subagent_runs(execution_session_id);
+    CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
+    CREATE INDEX IF NOT EXISTS idx_execution_usage_session ON execution_usage(session_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_session_run_role ON messages(session_id, run_id, role);
   `);
 
   // 一次性清理废弃表 browser_items 与已压缩检查点之前的助手 raw_message（不阻塞启动、不触碰未压缩上下文）。
