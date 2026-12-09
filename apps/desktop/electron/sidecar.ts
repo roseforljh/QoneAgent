@@ -20,6 +20,28 @@ const SECRET_EVENT_TYPES = new Set([
   "mcp.oauth.invalidated",
 ]);
 
+const IMMEDIATE_FLUSH_TYPES = new Set([
+  "pong",
+  "session.list",
+  "session.created",
+  "session.messages",
+  "session.search",
+  "workspace.list",
+  "workspace.files",
+  "workspace.git",
+  "workspace.gitDiff",
+  "model.list",
+  "file.read",
+  "file.preview",
+  "error",
+]);
+
+function shouldFlushImmediately(item: unknown): boolean {
+  if (!item || typeof item !== "object") return false;
+  const type = (item as { type?: unknown }).type;
+  return typeof type === "string" && IMMEDIATE_FLUSH_TYPES.has(type);
+}
+
 function requiresSecretInterception(event: unknown): boolean {
   if (!event || typeof event !== "object") return false;
   const type = (event as { type?: unknown }).type;
@@ -50,12 +72,12 @@ export class SidecarManager {
       : path.resolve(__dirname, "../binaries/qone-runtime.mjs");
   }
 
-  public start(ready = this.readiness): Promise<void> {
+  public start(ready = this.readiness, prefetchedProxy?: Promise<Record<string, string> | undefined>): Promise<void> {
     this.readiness = ready;
     this.stop();
     const generation = ++this.generation;
     // Gate sends while PATH is refreshed or the previous process tree exits.
-    return this.starting = Promise.all([this.exiting, ready, readToolSystemProxy()]).then(([, , proxy]) => {
+    return this.starting = Promise.all([this.exiting, ready, prefetchedProxy ?? readToolSystemProxy()]).then(([, , proxy]) => {
       if (generation === this.generation) this.spawnRuntime(generation, proxy);
     });
   }
@@ -166,6 +188,7 @@ export class SidecarManager {
   }
 
   private forwardEvents(events: readonly unknown[]): void {
+    let flushNow = false;
     for (let i = 0; i < events.length; i++) {
       const event = events[i];
       if (!event || typeof event !== "object") continue;
@@ -180,7 +203,15 @@ export class SidecarManager {
           console.error("[sidecar] notification failed:", e);
         }
       }
-      this.enqueueBatch(event);
+      if (shouldFlushImmediately(event)) flushNow = true;
+      this.batchQueue.push(event);
+    }
+    if (flushNow || this.batchQueue.length >= 16) {
+      this.flushBatch();
+    } else if (this.batchQueue.length > 0 && !this.batchTimer) {
+      this.batchTimer = setTimeout(() => {
+        this.flushBatch();
+      }, 8);
     }
   }
 

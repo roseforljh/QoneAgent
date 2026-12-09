@@ -22,6 +22,7 @@ import { DesktopUpdater } from "./updater";
 import { installDevtoolsShortcutGuard } from "./devtools-policy";
 import { localRangeResponse } from "./local-file-range";
 import { refreshWindowsPath } from "./system-path";
+import { readToolSystemProxy } from "./tool-proxy";
 import { administratorLaunchEnabled, tryAdministratorTerminal } from "./windows-administrator";
 import { DockCdp } from "./dock-cdp";
 import { installApplicationMenu, installContextMenu, nativeCopy } from "./native-menus";
@@ -309,8 +310,9 @@ function updateTrayMenu(): void {
 }
 
 function startDesktop(): void {
-  // Started before app ready so the registry read overlaps Electron startup.
+  // Started before app ready so registry reads overlap Electron startup.
   const systemPathReady = refreshWindowsPath();
+  const proxyReady = readToolSystemProxy();
   const administratorReady = administratorRequested
     ? tryAdministratorTerminal(path.join(process.resourcesPath, "binaries", "qone-terminal-worker.mjs"), administratorLifetime.signal)
       .then(host => {
@@ -371,7 +373,7 @@ function startDesktop(): void {
       restricted: restricted || administratorRequested, systemPathReady, administratorReady, administratorSupported,
     }, updateTrayMenu);
 
-    void sidecar.start(Promise.all([systemPathReady, administratorReady]).then(() => {}));
+    void sidecar.start(Promise.all([systemPathReady, administratorReady]).then(() => {}), proxyReady);
     mainWindow = createMainWindow();
     createTray();
 
