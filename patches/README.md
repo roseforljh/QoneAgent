@@ -4,7 +4,7 @@ JavaScript dependency patches use Bun's `patchedDependencies`; run `bun install`
 Do not edit installed packages by hand. The app-local PSReadLine source patch is
 built separately as described below.
 
-## Bounded compaction summaries — `@earendil-works/pi-coding-agent@1.8.0`
+## Bounded compaction summaries — `@earendil-works/pi-coding-agent@1.9.0`
 
 Ask Pi to keep the checkpoint around 2,000 tokens and merge or remove details that no longer matter. This limits summary growth across repeated compactions without imposing a hard output cap. The patch applies to Pi's SDK compaction prompt, not Qone's session storage.
 

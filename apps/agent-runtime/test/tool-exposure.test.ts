@@ -24,6 +24,7 @@ test("durable session rebuilding preserves discovered tools without duplicating 
       expect((adapter as any).sessions.get("restore").getActiveToolNames()).toContain("server_exec");
       const user = context.messages.findLast(message => message.role === "user");
       expect(JSON.stringify(user?.content)).not.toContain("on-demand-tools");
+      expect(JSON.stringify(context.messages.filter(message => message.role === "system"))).toContain("- servers: SSH servers");
       expect(JSON.stringify(context.messages)).toContain("first result");
       return fauxAssistantMessage(fauxText("restored result"));
     },
@@ -52,14 +53,14 @@ test("integrations defer their schemas and restore only tools used in history", 
   expect(loadout.tools[1]!.exposure).toBeUndefined();
   expect((loadout.tools[1] as { promptSnippet?: unknown }).promptSnippet).toBe("direct snippet");
   expect((loadout.tools[1] as { promptGuidelines?: unknown }).promptGuidelines).toEqual(["direct rule"]);
-  expect(loadout.catalog).toContain("- servers: SSH servers");
-  expect(loadout.catalog).not.toContain("server_exec");
+  expect(loadout.namespaces).toContain("- servers: SSH servers");
+  expect(loadout.namespaces).not.toContain("server_exec");
   const mcpTool = { ...tool, name: "mcp_fixture_read_record", qoneToolName: "mcp:fixture:read_record" };
   const mcp = applyToolExposure([mcpTool]);
-  expect(mcp.catalog).toContain("- mcp_fixture: MCP server fixture");
-  expect(mcp.catalog).toContain("MCP server fixture, connected. Execute an SSH server command");
-  expect(mcp.catalog).not.toContain(mcpTool.name);
-  expect(applyToolExposure([mcpTool, { ...mcpTool, name: "mcp_fixture_search", qoneToolName: "mcp:fixture:search" }]).catalog).toBe(mcp.catalog);
+  expect(mcp.namespaces).toContain("- mcp_fixture: MCP server fixture");
+  expect(mcp.namespaces).toContain("MCP server fixture, connected. Execute an SSH server command");
+  expect(mcp.namespaces).not.toContain(mcpTool.name);
+  expect(applyToolExposure([mcpTool, { ...mcpTool, name: "mcp_fixture_search", qoneToolName: "mcp:fixture:search" }]).namespaces).toBe(mcp.namespaces);
   expect(usedToolNames([null, { content: "text" }, { content: [{ type: "toolCall", name: "server_exec" }, { type: "text", text: "read" }] }])).toEqual(new Set(["server_exec"]));
   expect([...usedToolNames([{ role: "toolResult", toolName: "tool_search", details: { loaded: ["qone_app_list", "server_exec"] } }, { content: [{ type: "toolCall", name: "server_exec" }, { type: "toolCall", name: "qone_rss_read" }] }])]).toEqual(["qone_app_list", "server_exec", "qone_rss_read"]);
 });
@@ -113,9 +114,9 @@ test("defers built-in browser tools while keeping direct web search/fetch MCP to
   expect((loadout.tools[2] as { exposure?: string }).exposure).toBe("deferred");
   expect((loadout.tools[3] as { exposure?: string }).exposure).toBe("deferred");
   expect((loadout.tools[4] as { exposure?: string }).exposure).toBeUndefined();
-  expect(loadout.catalog).toContain("- browser:");
-  expect(loadout.catalog).toContain("MCP server exa (claude-123), connected.");
-  expect(loadout.catalog).toContain("External browser fallback MCP server playwright (claude-pw)");
+  expect(loadout.namespaces).toContain("- browser:");
+  expect(loadout.namespaces).toContain("MCP server exa (claude-123), connected.");
+  expect(loadout.namespaces).toContain("External browser fallback MCP server playwright (claude-pw)");
 });
 
 test("Codemode discovers a deferred MCP tool and filters a batch in one model round trip", async () => {

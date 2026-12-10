@@ -50,7 +50,10 @@ const LEGACY_DEFAULT_HASHES: Record<string, readonly string[]> = {
   "06-verification.md": ["3fb488926e2e46611e9e6e6ad142e3dfaeffeecbfbdd265b304422389d662628"],
   "07-safety.md": ["2cd4b6819726c74c8bd8a5d8ed46ef6c6588793c4dd5242165843e6080352d0e"],
   "08-communication.md": ["ae07243a5c7e9665511560b9cf0af906cb8a54c6a04cde35d8e6b5aaaf485aa2"],
-  "09-codemode.md": ["77d7f64d895c0525da9bf27bf45a0350fd3ef604db8aa3cd255ca1c8db5c4b64"],
+  "09-codemode.md": [
+    "77d7f64d895c0525da9bf27bf45a0350fd3ef604db8aa3cd255ca1c8db5c4b64",
+    "49f5fb18d0b0ce3995d5c6534473c86772cb93877ba9b96c07936e05151cd532",
+  ],
   "10-command-execution.md": [
     "514e3f7283d3c1967d43869f77fef42c48baaaa998921f8a7178debd5f6ad92b",
     "69911092e4343bc3fca2de0c3af71753aace9c72fdcb1475efc3220a337b3371",

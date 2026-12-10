@@ -41,6 +41,7 @@ import {
   computeBridgeToolsSignature,
   fitBridgeToolNames,
   isQoneBridgeToolName,
+  unwrapAgyMcpCall,
   QoneAcpMcpBridge,
   type BridgeCallContext,
   type BridgeNativeToolResult,
@@ -591,18 +592,22 @@ export class AntigravityAcpRuntime {
     const toolCallId = typeof update.toolCallId === "string" && update.toolCallId ? update.toolCallId : crypto.randomUUID();
     const existing = turn.tools.get(toolCallId);
     const kind = typeof update.kind === "string" ? update.kind : existing?.kind;
-    const rawName = typeof update.name === "string" && update.name ? update.name : undefined;
-    const title = typeof update.title === "string" && update.title ? update.title : undefined;
+    // agy reports a bridged tool as its generic `call_mcp_tool`; show and record the tool it runs.
+    const agyCall = unwrapAgyMcpCall(update.name, update.rawInput ?? update.args);
+    const rawName = agyCall?.name ?? (typeof update.name === "string" && update.name ? update.name : undefined);
+    const title = !agyCall && typeof update.title === "string" && update.title ? update.title : undefined;
     const locations = Array.isArray(update.locations) ? update.locations as AcpLocation[] : undefined;
     const normalizedName = rawName
       ? normalizeAcpToolName(rawName, kind)
       : existing?.name ?? normalizeAcpToolName(undefined, kind);
 
-    const rawInput = update.rawInput !== undefined && update.rawInput !== null
-      ? update.rawInput
-      : update.args !== undefined && update.args !== null
-        ? update.args
-        : undefined;
+    const rawInput = agyCall
+      ? agyCall.input
+      : update.rawInput !== undefined && update.rawInput !== null
+        ? update.rawInput
+        : update.args !== undefined && update.args !== null
+          ? update.args
+          : undefined;
     // A deferred tool run through call_tool is shown and recorded as that tool, exactly like a direct call.
     const viaCallTool = normalizedName === BRIDGE_CALL_TOOL;
     const callInput = viaCallTool && rawInput && typeof rawInput === "object" ? rawInput as { name?: unknown; arguments?: unknown } : undefined;
@@ -728,6 +733,7 @@ export class AntigravityAcpRuntime {
     // QoneAgent 桥接工具（mcp_qone_*）在桥接层已完整执行 withPermission 审批策略，此处直接放行避免双重弹窗。
     // 完全放行模式，或 auto 模式下的纯只读非敏感操作直接放行。
     if (isQoneBridgeToolName(request.toolCall.name)
+      || unwrapAgyMcpCall(request.toolCall.name, request.toolCall.rawInput)
       || turn.permissionMode === "full"
       || (turn.permissionMode === "auto" && isAcpAutoSafeToolKind(request))) {
       const allowOption = pickAcpPermissionOption(request.options, true);

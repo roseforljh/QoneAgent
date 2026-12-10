@@ -141,13 +141,10 @@ export class PiAdapter {
   private forceRejects = new Map<string, (reason: Error) => void>();
   private seq = 0;
   private customTools: ToolDefinition[] = [];
-  /** On-demand tool catalog of each live session, and the copy its model has already seen. */
-  private toolCatalogs = new WeakMap<AgentSession, string>();
   private serverScopes = new WeakMap<AgentSession, string>();
   private sessionServerTargets = new Map<string, readonly ServerExecutionTarget[]>();
   /** 隔离会话的服务器状态稳定快照，与主会话分池，避免一次性或高频团队键挤出普通会话的 256 槽位。 */
   private isolatedServerTargets = new Map<string, readonly ServerExecutionTarget[]>();
-  private sentToolCatalogs = new WeakMap<AgentSession, string>();
   private staleSessions = new Set<string>();
   /** 复用已学习的网关 Schema 降级映射，避免模型配置刷新后再次触发 400 并改变工具前缀。 */
   private readonly streamConfiguredModel = createConfiguredModelStream();
@@ -890,7 +887,7 @@ export class PiAdapter {
     assertModelToolNames(wrapped.map((tool) => tool.name));
     // Integrations load on demand (tool_search / codemode); see tool-exposure.ts.
     // A session bound to one MCP server exists to call exactly those tools: keep them declared.
-    const loadout = mcpServerId ? { tools: wrapped, catalog: "" }
+    const loadout = mcpServerId ? { tools: wrapped }
       : applyToolExposure(wrapped, { name: "servers", description: this.hooks.serverSummary?.(scope) ?? "SSH servers" });
 
     const toolNameByModelName = new Map(wrapped.map((tool) => [
@@ -1046,9 +1043,7 @@ export class PiAdapter {
 
     touchSessionLru(this.sessions, sessionId, session);
     this.sessionSettingsManagers.set(sessionId, sessionSettings);
-    this.toolCatalogs.set(session, loadout.catalog);
     this.serverScopes.set(session, scopeKey);
-    if (loadout.catalog && restoredMessages.some(message => extractTextContent(message.rawMessage).includes(loadout.catalog))) this.sentToolCatalogs.set(session, loadout.catalog);
     for (const staleId of collectEvictableIdleSessions(this.sessions, sessionId, (id, item) => !item.isIdle || this.activeRunIds.has(id) || this.compactingSessions.has(id) || Boolean(this.pendingApprovalIds.get(id)?.size))) void this.disposeSession(staleId);
     return session;
   }
@@ -1344,9 +1339,6 @@ export class PiAdapter {
       const capabilities = selectedModel ? configuredCapabilities(this.configuredModelConfigs, `${selectedModel.provider}/${selectedModel.id}`) : undefined;
       const policy = this.subagentPolicy?.();
       const canDelegate = Boolean(this.delegateSubagent && (!opts.subagentRunId || (policy?.allowNested ?? true)) && (opts.subagentDepth ?? 0) < (policy?.maxDepth ?? 3));
-      const catalog = this.toolCatalogs.get(session) ?? "";
-      const toolCatalog = catalog && this.sentToolCatalogs.get(session) !== catalog ? catalog : "";
-      if (toolCatalog) this.sentToolCatalogs.set(session, catalog);
       const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated && !opts.freshContext;
       if (memoryAllowed && opts.memoryUserMessage !== undefined && this.hooks.memoryAddition) {
         const current = session;
@@ -1358,7 +1350,7 @@ export class PiAdapter {
       await promptPiRun({
         sessionId, runId, message, session, opts, capabilities, canDelegate,
         delegate: this.delegateSubagent, catalog: this.subagentController?.catalog?.(),
-        videoNotice: this.rememberVideoAttachments(runId, opts.attachments), toolCatalog,
+        videoNotice: this.rememberVideoAttachments(runId, opts.attachments),
         webContext: () => isolated ? "" : this.hooks.webAccessContext?.(opts.eventSessionId ?? sessionId, message) ?? "",
         memoryContext: () => memoryAllowed ? this.hooks.memoryContext?.(sessionId, opts.memoryUserMessage ?? "", opts.model) ?? "" : "",
         signal: mediaController.signal,

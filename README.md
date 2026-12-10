@@ -1,6 +1,6 @@
 # QoneAgent
 
-基于 [Pi 1.8.0](https://github.com/earendil-works/pi/releases/tag/v1.8.0)（`@earendil-works/pi-*`）、Bun、React/Vite 和 Electron 45 的 Windows Desktop Agent。
+基于 [Pi 1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0)（`@earendil-works/pi-*`）、Bun、React/Vite 和 Electron 45 的 Windows Desktop Agent。
 
 ## 开发与验证
 

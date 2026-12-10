@@ -250,8 +250,8 @@ test("all four provider formats keep a byte-stable cached prefix and cache ident
         expect({ api, prefix: after.items.slice(0, before.items.length) }).toEqual({ api, prefix: before.items });
         expect(after.items.length).toBeGreaterThan(before.items.length);
       }
-      // The on-demand catalog is sent once per conversation, not again after each rebuild.
-      expect({ api, catalogs: JSON.stringify(third.body).split("<on-demand-tools>").length - 1 }).toEqual({ api, catalogs: 1 });
+      // Pi's codemode section lists the on-demand namespaces once per conversation, not again after each rebuild.
+      expect({ api, catalogs: JSON.stringify(third.body).split("<codemode>").length - 1 }).toEqual({ api, catalogs: 1 });
       // Third-party Chat Completions endpoints only get the key when Pi knows they accept it.
       const sessionId = sessions[APIS.indexOf(api)]!.id;
       const keys = [first!, second!, third!].map((item) => item.body.prompt_cache_key);

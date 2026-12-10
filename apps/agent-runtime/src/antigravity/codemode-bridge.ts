@@ -17,13 +17,19 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
   const branchEntries: unknown[] = [...(options.initialEntries ?? [])];
   const toolByName = new Map(callable.map((tool) => [tool.name, tool]));
   let registered: ToolDefinition | undefined;
+  let listTools: ((event: { systemPromptOptions: { sections: Record<string, string> } }) => void) | undefined;
 
-  const extension = createCodemodeExtension({ models: false });
+  // An inline budget keeps declarations in the description: ACP turns have no Pi `codemode` prompt section.
+  const extension = createCodemodeExtension({ models: false, inlineBudget: 3000 });
   extension({
     registerTool: (def: ToolDefinition) => {
       if (def.name === "codemode") registered = def;
     },
-    getAllTools: () => callable,
+    on: (event: string, handler: typeof listTools) => {
+      if (event === "before_agent_start") listTools = handler;
+    },
+    getAllTools: () => [...callable.map((tool) => ({ ...tool, exposure: "codemode" })), { name: "codemode", exposure: "model-only" }],
+    getActiveTools: () => ["codemode"],
     getSettings: () => ({ codemode: { mode: "on" } }),
     appendEntry: (customType: string, data: unknown) => {
       const entry = { type: "custom" as const, customType, data };
@@ -34,15 +40,9 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
 
   if (!registered) return undefined;
   const baseTool = registered;
-  const loadoutDescriptions = baseTool.prepareLoadout?.({
-    registered: callable as never,
-    declared: callable as never,
-    callable: callable as never,
-    getExposure: () => "codemode",
-    getNamespace: (name) => (toolByName.get(name) as (ToolDefinition & { namespace?: unknown }) | undefined)?.namespace as never,
-    getPromptGuidelines: (name) => (toolByName.get(name) as (ToolDefinition & { promptGuidelines?: string[] }) | undefined)?.promptGuidelines ?? [],
-  });
-  const description = loadoutDescriptions?.descriptions?.codemode ?? baseTool.description;
+  const sections: Record<string, string> = {};
+  listTools?.({ systemPromptOptions: { sections } });
+  const description = [baseTool.description, sections.codemode].filter(Boolean).join("\n\n");
 
   const sessionContext = {
     tools: callable,

@@ -54,6 +54,17 @@ export function stripQoneBridgeToolPrefix(rawName: string): string {
 }
 
 /**
+ * agy runs MCP tools through its own `call_mcp_tool` ({ ServerName, ToolName, Arguments }). A call to the qone
+ * server is the bridged tool itself: return it as `mcp_qone_<tool>` with its own arguments.
+ */
+export function unwrapAgyMcpCall(rawName: unknown, input: unknown): { name: string; input: unknown } | undefined {
+  if (typeof rawName !== "string" || rawName.trim() !== "call_mcp_tool") return undefined;
+  const call = asRecord(input);
+  if (call?.ServerName !== QONE_BRIDGE_MCP_SERVER_NAME || typeof call.ToolName !== "string" || !call.ToolName) return undefined;
+  return { name: `mcp_${QONE_BRIDGE_MCP_SERVER_NAME}_${call.ToolName}`, input: call.Arguments ?? {} };
+}
+
+/**
  * Restart agy only when what it was told changes: the declared tools and whether on-demand tools exist.
  * Deferred tools are served live by tool_search, so MCP servers connecting or dropping never restart it.
  */

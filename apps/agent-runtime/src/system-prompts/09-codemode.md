@@ -3,7 +3,7 @@
 Use `codemode` to batch independent tool calls, chain dependent ones, or filter large outputs. Call single reads, edits, or commands directly to avoid extra JavaScript escaping.
 
 Rules:
-- Only call names present in codemode declarations, `ALL_TOOLS`, or `searchTools()`. Invalid identifier characters map to `_` (`my-tool` -> `tools.my_tool`); copy generated/MCP names verbatim. Do not call `tool_search` or `codemode` inside scripts; use `searchTools` and `describeTool`.
+- Only call tools from your declarations, the `codemode` section, or `api()` results; check an unfamiliar tool with `api()` before first use. Do not call `tool_search` or `codemode` inside scripts.
 - Shell tools (`powershell`, `server_exec`) resolve to objects even on non-zero exit; check `exit_code` and do not `JSON.parse` an object. Wrap independent calls in `Promise.allSettled` (or `try`/`catch`) since uncaught rejections abort remaining steps without rolling back prior calls; run dependent steps sequentially.
 - `grep` uses regex (escape metacharacters or pass `literal: true`); keep `read` offsets in bounds; copy `edit` `oldText` verbatim from a fresh read.
 

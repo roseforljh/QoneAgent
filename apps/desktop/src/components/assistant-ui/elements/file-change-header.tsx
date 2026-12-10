@@ -38,7 +38,8 @@ export function FileChangeHeader({ label, name, path, menuPath, fileRemoved, ope
     <WorkspacePathContextMenu path={menuPath ?? path} onOpen={onOpenFile} onReveal={fileRemoved ? false : undefined}>
       {onOpenFile ? <button type="button" data-slot="tool-target-link" title={path} aria-label={fileLabel} onClick={onOpenFile}
         className="min-w-0 truncate rounded-sm font-mono underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"><ShimmerLabel active={glowing} className="inline">{name}</ShimmerLabel></button>
-        : <ShimmerLabel active={glowing} tabIndex={0} className="min-w-0 truncate rounded-sm font-mono focus-visible:outline-2 focus-visible:outline-ring" title={path}>{name}</ShimmerLabel>}
+        : <CollapsibleTrigger data-slot="file-change-name" aria-controls={panelId} aria-expanded={open} aria-label={diffLabel} title={path}
+          className="min-w-0 truncate rounded-sm text-left font-mono hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"><ShimmerLabel active={glowing} className="inline">{name}</ShimmerLabel></CollapsibleTrigger>}
     </WorkspacePathContextMenu>
     {stat && <CollapsibleTrigger data-slot="file-change-counts" aria-controls={panelId} aria-expanded={open} aria-label={diffLabel}
       className="group/change-counts shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-ring"><ChangeCounts additions={stat.added} deletions={stat.removed} colorOnHover={!liveStat} animated={liveStat} /></CollapsibleTrigger>}

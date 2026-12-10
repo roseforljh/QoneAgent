@@ -750,7 +750,9 @@ describe("Antigravity ACP runtime end-to-end", () => {
     }
   });
 
-  test("AntigravityAcpRuntime bridges QoneAgent server_exec end-to-end without double ACP approval and preserves native details", async () => {
+  test.each([["mcp_qone_ tool name", { name: "mcp_qone_server_exec", rawInput: { server: "prod", command: "uname -a" } }],
+    ["agy call_mcp_tool", { name: "call_mcp_tool", rawInput: { ServerName: "qone", ToolName: "server_exec", Arguments: { server: "prod", command: "uname -a" } } }],
+  ])("AntigravityAcpRuntime bridges QoneAgent server_exec end-to-end without double ACP approval and preserves native details (%s)", async (_shape, call) => {
     const dir = await makeTempDir();
     const scriptPath = path.join(dir, "mock-bridge-acp.mjs");
     await writeFile(scriptPath, `
@@ -789,9 +791,8 @@ rl.on("line", async (line) => {
         update: {
           sessionUpdate: "tool_call",
           toolCallId: "call_srv_1",
-          name: "mcp_qone_server_exec",
+          ...${JSON.stringify(call)},
           kind: "execute",
-          rawInput: { server: "prod", command: "uname -a" },
           status: "in_progress",
         },
       },
@@ -804,7 +805,7 @@ rl.on("line", async (line) => {
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: { toolCallId: "call_srv_1", name: "mcp_qone_server_exec", kind: "execute" },
+          toolCall: { toolCallId: "call_srv_1", ...${JSON.stringify(call)}, kind: "execute" },
           options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
         },
       });
@@ -884,7 +885,7 @@ rl.on("line", async (line) => {
       // 桥接工具不触发 ACP 层重复审批事件。
       expect(events.some((e) => e.type === "approval.requested")).toBe(false);
       // 工具名剥离 mcp_qone_ 前缀，恢复原生 server_exec 展示与流式更新。
-      expect(events.some((e) => e.type === "tool.started" && (e.payload as { toolName: string }).toolName === "server_exec")).toBe(true);
+      expect(events.find((e) => e.type === "tool.started")?.payload).toMatchObject({ toolName: "server_exec", args: { server: "prod", command: "uname -a" } });
       expect(events.some((e) => e.type === "tool.updated" && (e.payload as { toolName: string }).toolName === "server_exec")).toBe(true);
       const completed = events.find((e) => e.type === "tool.completed");
       expect(completed?.payload).toMatchObject({

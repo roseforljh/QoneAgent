@@ -79,5 +79,5 @@ export async function searchDeferredTools(
 /** Namespace overview for the model, sent once per ACP session and again only when it changes. */
 export function formatDeferredToolCatalog(namespaces: string): string {
   if (!namespaces) return "";
-  return `<on-demand-tools>\nMore QoneAgent tools are available on demand. Find them by task with mcp_qone_tool_search, then run one with mcp_qone_call_tool (its exact name plus arguments). To combine several calls, use one mcp_qone_codemode script with searchTools(query, { namespace }) and tools[name](args). Available namespaces:\n${namespaces}\n</on-demand-tools>`;
+  return `<on-demand-tools>\nMore QoneAgent tools are available on demand. Find them by task with mcp_qone_tool_search, then run one with mcp_qone_call_tool (its exact name plus arguments). To combine several calls, use one mcp_qone_codemode script with api({ query, namespace }) and tools[name](args). Available namespaces:\n${namespaces}\n</on-demand-tools>`;
 }

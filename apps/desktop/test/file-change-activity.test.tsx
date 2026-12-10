@@ -43,7 +43,7 @@ test("successful deletion keeps path actions and diff disclosure without opening
   const deleted = renderToStaticMarkup(<FileChangeActivityRow activity={activity} onOpenFile={() => {}} />);
   expect(deleted).not.toContain('data-slot="tool-target-link"');
   expect(deleted).toContain("data-workspace-path-context-menu-trigger");
-  expect(deleted).toContain('tabindex="0"');
+  expect(deleted).toContain('data-slot="file-change-name"');
   expect(deleted).toContain('aria-label="Show diff for removed.ts"');
   const failed = renderToStaticMarkup(<FileChangeActivityRow activity={activity} status="failed" onOpenFile={() => {}} />);
   expect(failed).toContain('data-slot="tool-target-link"');

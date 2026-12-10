@@ -20,7 +20,7 @@ export async function promptPiRun(input: {
   opts: Parameters<PiAdapter["run"]>[2];
   capabilities?: ReturnType<typeof configuredCapabilities>;
   delegate?: Delegate; catalog?: Catalog; canDelegate: boolean;
-  videoNotice: string; toolCatalog: string;
+  videoNotice: string;
   webContext(): string; memoryContext(): string;
   signal: AbortSignal;
   phase(phase: "started" | "completed"): void;
@@ -71,7 +71,7 @@ export async function promptPiRun(input: {
       webContext, capabilities ? mediaCapabilitiesContext(capabilities) : "", routingNotice,
       delegation ? "" : input.videoNotice,
       promptWithAttachments(message, modelAttachments, Boolean(capabilities?.input.includes("video") || capabilities?.input.includes("audio")), capabilities?.input),
-      input.toolCatalog, memoryContext,
+      memoryContext,
     ].filter(Boolean).join("\n"), {
       images: isGoogle ? googleMediaContent(modelInputs, capabilities?.input)
         : [...imageContent(modelInputs, capabilities?.input), ...(isCompletions ? googleMediaContent(modelInputs?.filter(item => item.mimeType.startsWith("audio/")), capabilities?.input) : [])],
