@@ -13,20 +13,27 @@ export const useExecutionStatsStore = create<{
   periods: Partial<Record<ExecutionStatsRange, ExecutionStatsInfo>>;
   range: ExecutionStatsRange;
   pending: number;
+  /** Bumped when the runtime recorded usage or a failure; an open page re-reads on it. */
+  revision: number;
   error?: string;
-}>(() => ({ pending: 0, periods: {}, range: "today" }));
+}>(() => ({ pending: 0, revision: 0, periods: {}, range: "today" }));
 
-type Request = { resolve: (ok: boolean) => void; range?: ExecutionStatsRange };
+export function markExecutionStatsChanged(): void {
+  useExecutionStatsStore.setState((current) => ({ revision: current.revision + 1 }));
+}
+
+type Request = { resolve: (ok: boolean) => void; range?: ExecutionStatsRange; quiet?: boolean };
 const requests = new Map<string, Request>();
 /** Latest period request per range; an older answer for the same range is discarded. */
 const latestGet = new Map<ExecutionStatsRange, string>();
 
-export function sendStatsCommand(command: StatsCommandInput, send: (command: RuntimeCommand) => Promise<boolean>): Promise<boolean> {
+/** `quiet`: a background re-read that neither disables the switches nor shows its errors. */
+export function sendStatsCommand(command: StatsCommandInput, send: (command: RuntimeCommand) => Promise<boolean>, quiet = false): Promise<boolean> {
   const requestId = crypto.randomUUID();
   const range = command.type === "stats.get" ? command.range : undefined;
   if (range) latestGet.set(range, requestId);
-  useExecutionStatsStore.setState((current) => ({ pending: current.pending + 1, error: undefined, ...(range ? { range } : {}) }));
-  const result = new Promise<boolean>((resolve) => requests.set(requestId, { resolve, range }));
+  if (!quiet) useExecutionStatsStore.setState((current) => ({ pending: current.pending + 1, error: undefined, ...(range ? { range } : {}) }));
+  const result = new Promise<boolean>((resolve) => requests.set(requestId, { resolve, range, quiet }));
   send({ ...command, requestId } as RuntimeCommand).then(
     (sent) => { if (!sent) finish(requestId, translateCurrent("execution.disconnected")); },
     (error) => finish(requestId, localizeError(error)),
@@ -77,7 +84,7 @@ function finish(requestId: string | undefined, error?: string): boolean {
   const request = requestId ? requests.get(requestId) : undefined;
   if (!request) return false;
   requests.delete(requestId!);
-  useExecutionStatsStore.setState((current) => ({ pending: Math.max(0, current.pending - 1), ...(error ? { error } : {}) }));
+  if (!request.quiet) useExecutionStatsStore.setState((current) => ({ pending: Math.max(0, current.pending - 1), ...(error ? { error } : {}) }));
   request.resolve(!error);
   return true;
 }

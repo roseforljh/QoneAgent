@@ -3,6 +3,8 @@ import type { MemoryComplete } from "./memory-consolidator.js";
 import { chars, validateMemory } from "./memory-store.js";
 
 const INTERVAL_MS = 4 * 60 * 60_000;
+/** New failures are analyzed shortly after a burst, so the next run already gets the advice. */
+const SOON_MS = 5 * 60_000;
 const MAX_CUSTOM_ADVICE_LENGTH = 240;
 
 // 内置精确匹配规则用于针对特定参数形态按需触发；其余重复错误也允许模型生成精简通用教训。
@@ -15,6 +17,8 @@ const corrections = {
     matches: ({ cwd }) => typeof cwd === "string" && cwd.length > 0 },
   "codemode-path": { tool: "codemode", reason: "script-syntax", text: "For Windows paths in JavaScript strings, use forward slashes or escape each backslash.",
     matches: ({ code }) => typeof code === "string" && /\b[A-Z]:\\/i.test(code) },
+  "edit-reread": { tool: "edit", reason: "edit-mismatch", text: "Before editing a file again, read its current content and copy the target text from that fresh read; earlier edits may have changed it.",
+    matches: () => true },
 } satisfies Record<string, { tool: string; reason: string; text: string; matches(args: Record<string, unknown>): boolean }>;
 
 const isCorrection = (value: unknown): value is keyof typeof corrections => typeof value === "string" && Object.hasOwn(corrections, value);
@@ -25,6 +29,7 @@ function stripFence(text: string): string {
 
 export class MemoryIncidents {
   private timer?: ReturnType<typeof setInterval>;
+  private soonTimer?: ReturnType<typeof setTimeout>;
   private active?: AbortController;
 
   constructor(private input: {
@@ -43,8 +48,17 @@ export class MemoryIncidents {
 
   invalidate() { this.active?.abort(); }
 
+  /** Debounced analysis after a recorded failure. */
+  soon() {
+    if (!this.timer) return;
+    clearTimeout(this.soonTimer);
+    this.soonTimer = setTimeout(() => void this.check(), SOON_MS);
+    this.soonTimer.unref?.();
+  }
+
   close() {
     clearInterval(this.timer);
+    clearTimeout(this.soonTimer);
     this.timer = undefined;
     this.invalidate();
   }
@@ -101,6 +115,16 @@ export class MemoryIncidents {
     } catch (error) {
       if (allowed()) onError(error);
     } finally { this.active = undefined; }
+  }
+
+  /** All learned advice of one model as a turn block, for harnesses whose own tools Qone cannot annotate. */
+  lessons(provider: string, model: string): string | undefined {
+    if (this.input.permission() === undefined) return;
+    const lines = this.input.stats.lessons(provider, model).flatMap(({ tool, advice }) => {
+      const text = isCorrection(advice) ? corrections[advice].text : advice.trim();
+      return text ? [`- ${tool}: ${text}`] : [];
+    });
+    return lines.length ? `Recurring tool errors of this model in earlier runs; avoid them:\n${[...new Set(lines)].join("\n")}` : undefined;
   }
 
   advice(provider: string, model: string, tool: string, args: unknown): string | undefined {

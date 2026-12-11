@@ -428,7 +428,9 @@ export function ComposerEditorBridge({
       if (interactive && composer.contains(interactive)) return;
       // Cancel the default focus, but let popovers observe the outside press.
       event.preventDefault();
-      // 点击输入框文本区左侧内边距时应定位到开头，点击下方或外围空白区则保持上次光标。
+      // 点在文本区周围（行的左右、略高或略低）按 textarea 惯例落到最近一行的对应位置；点在下方操作栏空白则保持上次光标。
+      const inputBottom = (root.closest(".aui-composer-input") ?? root).getBoundingClientRect().bottom;
+      if (event.clientY <= inputBottom && placeCaretNear(root, event.clientX, event.clientY)) return;
       const rootRect = root.getBoundingClientRect();
       if (target.classList.contains("aui-composer-input") && rootRect.width > 0 &&
           event.clientX <= rootRect.left && event.clientY >= rootRect.top && event.clientY <= rootRect.bottom) {
@@ -436,6 +438,23 @@ export function ComposerEditorBridge({
         return;
       }
       focusWithSelection(savedSelection.current);
+    };
+    /** Caret at the text position nearest to a point outside the editor box; false without layout. */
+    const placeCaretNear = (element: HTMLElement, x: number, y: number) => {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 0 || box.height <= 0 || typeof ownerDoc.caretRangeFromPoint !== "function") return false;
+      const range = ownerDoc.caretRangeFromPoint(Math.min(Math.max(x, box.left + 1), box.right - 1), Math.min(Math.max(y, box.top + 1), box.bottom - 1));
+      const node = range?.startContainer;
+      const host = node && (node instanceof Element ? node : node.parentElement);
+      if (!range || !host || !element.contains(host) || host.closest('[contenteditable="false"]')) return false;
+      focusingFromBridge.current = true;
+      try {
+        element.focus({ preventScroll: true });
+      } finally {
+        focusingFromBridge.current = false;
+      }
+      ownerDoc.getSelection()?.collapse(range.startContainer, range.startOffset);
+      return true;
     };
     composer.addEventListener("mousedown", onMouseDown);
     root.addEventListener("pointerdown", onRootPointerDown, true);

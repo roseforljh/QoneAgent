@@ -21,7 +21,7 @@ import { ACTIVITY_TITLE_TOOL, toolFileChanges, type McpServerInfo, type Subagent
 import { selectActiveToolIndex } from "./tool-timeline-state";
 import { isSubagentTool, shouldRenderSubagentTool, subagentForTool } from "./subagent-navigation";
 import { SubagentToolCall } from "./subagent-tool-call";
-import { toolFileActivities } from "./file-change-activity-data";
+import { failureResult, toolFileActivities } from "./file-change-activity-data";
 import { FileChangeActivityRow } from "./file-change-activity";
 import { integrationIcon, toolIntegration, type ToolIntegration } from "./tool-integration";
 import { isIntegrationTool } from "./tool-activity-category";
@@ -188,7 +188,12 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   const result = call?.result !== undefined ? call.result : part.result !== undefined ? part.result : call?.summary;
   const args = useDeferredValue(call?.args ?? part.args);
   const fileActivities = useMemo(() => toolFileActivities(part.toolName, result, args, status), [part.toolName, result, args, status]);
-  const normalizedResult = useMemo(() => result !== undefined ? detectToolPresentation(part.toolName, result, failed ? undefined : args) : undefined, [part.toolName, result, args, failed]);
+  // A failed batch edit may still have written some files: disk evidence shows those as applied,
+  // and the call row below reports the error for the files that were not written.
+  const partiallyApplied = failed && fileActivities.length > 0 && toolFileChanges(result).length > 0;
+  const normalizedResult = useMemo(() => result !== undefined
+    ? detectToolPresentation(part.toolName, partiallyApplied ? failureResult(result) : result, failed ? undefined : args)
+    : undefined, [part.toolName, result, args, failed, partiallyApplied]);
   const livePresentation = useMemo(() => detectToolPreview(part.toolName, args), [part.toolName, args]);
   const presentation = normalizedResult ?? (status !== "success" && status !== "failed" ? livePresentation : undefined);
   const editing = livePresentation?.kind === "diff" || livePresentation?.kind === "file" || step.icon === PenLineIcon;
@@ -216,24 +221,23 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   const visibleResultText = failed && !visiblePresentation && presentation?.kind === "diff"
     ? t("chat.toolFailed") : resultText;
 
-  if (fileActivities.length) return <div className="flex min-w-0 flex-1 flex-col gap-2">
-    {fileActivities.map((activity, index) => <FileChangeActivityRow key={`${activity.path}-${index}`} activity={activity}
-      status={status} operation={part.toolName} activeLabel={activeLabel} fallbackText={resultText} showIcon={showIcon}
-      shimmer={shimmer && index === fileActivities.length - 1} />)}
-  </div>;
+  const fileRows = fileActivities.map((activity, index) => <FileChangeActivityRow key={`${activity.path}-${index}`} activity={activity}
+    status={partiallyApplied ? "success" : status} operation={part.toolName} activeLabel={activeLabel} fallbackText={resultText} showIcon={showIcon}
+    shimmer={shimmer && index === fileActivities.length - 1} />);
+  if (fileActivities.length && !partiallyApplied) return <div className="flex min-w-0 flex-1 flex-col gap-2">{fileRows}</div>;
 
   const running = status === "running" || status === "generating";
   const baseLabel = status === "cancelled" ? t("servers.view.cancelled") : status === "queued" || status === "waiting" ? activeLabel : failed ? t("chat.toolActionFailed", { operation: step.integration?.name ?? step.verb })
     : step.integration ? (step.integration.id === "web" ? t("chat.toolReadWeb") : t("chat.toolGroupSource", { sources: step.integration.name })) : operationLabels.completed;
   const label = !running && shimmer && !step.chip && awaitingLabel ? awaitingLabel : baseLabel;
 
-  return (
+  const toolCall = (
     <ToolCall
       icon={showIcon ? step.icon : undefined}
       label={label}
       activeLabel={activeLabel}
-      query={step.chip}
-      fullTarget={step.fullTarget}
+      query={partiallyApplied ? "" : step.chip}
+      fullTarget={partiallyApplied ? undefined : step.fullTarget}
       stat={stat && (stat.added > 0 || stat.removed > 0) ? stat : undefined}
       request={formatToolPayload(call?.argsText || part.argsText || part.args)}
       resultHasOwnFrame={visiblePresentation !== undefined && visiblePresentation.kind !== "text"}
@@ -255,6 +259,7 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
       className="min-w-0 max-w-none flex-1"
     />
   );
+  return partiallyApplied ? <div className="flex min-w-0 flex-1 flex-col gap-2">{fileRows}{toolCall}</div> : toolCall;
 };
 
 export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activityRanges?: readonly AssistantPartRange[]; title?: string; awaitingNext?: boolean; awaitingLabel?: string }> = ({ startIndex, endIndex, activityRanges, title, awaitingNext = false, awaitingLabel }) => {

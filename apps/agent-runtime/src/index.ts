@@ -150,6 +150,7 @@ const executionStats: ExecutionStats = new ExecutionStats({
   // The recorder resolves each run through the repository, so session and model are never guessed.
   recorder: executionRecorder,
   onChange: () => executionAnalysis.invalidate(),
+  onRecorded: (kind) => { send({ type: "stats.changed" }); if (kind === "incident") executionAnalysis.soon(); },
   onError: (error) => log.warn("execution statistics failed", { err: String(error) }),
 });
 const runtimeMemory: ReturnType<typeof createRuntimeMemory> = createRuntimeMemory({
@@ -437,6 +438,7 @@ const adapter = new PiAdapter((event) => eventBus.emit({
   // Every provider request lands here once, whether it came from a chat or a summary call.
   usageObserved: (sessionId, usage, source) => executionStats.observe(sessionId, usage, source),
   executionAdvice: (provider, model, tool, args) => executionAnalysis.advice(provider, model, tool, args),
+  executionLessons: (provider, model) => executionAnalysis.lessons(provider, model),
   executionModel: (runId, model) => {
     runRepo.setModel(runId, model);
     const run = runRepo.get(runId);

@@ -19,6 +19,14 @@ export function fileChangeKind(change: ToolFileChange): FileChangeKind {
   } catch { return "edited"; }
 }
 
+/** A failed call's own error text, without the file evidence of files it did write. */
+export function failureResult(result: unknown): unknown {
+  let parsed = result;
+  if (typeof parsed === "string") try { parsed = JSON.parse(parsed); } catch { return result; }
+  const content = parsed && typeof parsed === "object" ? (parsed as { content?: unknown }).content : undefined;
+  return content === undefined ? result : { content };
+}
+
 /** Per-operation entries, independent of completed-run summary ownership. */
 export function toolFileActivities(toolName: string, result: unknown, args: unknown, status: string): FileChangeActivity[] {
   const evidence = toolFileChanges(result);

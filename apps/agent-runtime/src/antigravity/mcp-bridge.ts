@@ -23,6 +23,8 @@ export interface BridgeCallContext {
   signal?: AbortSignal;
   onUpdate?: (partial: unknown) => void;
   onCompleted?: (result: BridgeNativeToolResult) => void;
+  /** Text appended to a failed result before agy sees it. */
+  feedback?: (args: unknown, result: BridgeNativeToolResult) => string | undefined;
 }
 
 interface RegisteredBridgeSession {
@@ -443,11 +445,12 @@ export class QoneAcpMcpBridge {
         );
         const normalized = normalizeNativeResult(rawResult);
         callCtx?.onCompleted?.(normalized);
+        const note = normalized.isError ? callCtx?.feedback?.(args, normalized) : undefined;
         writeJson(res, 200, {
           jsonrpc: "2.0",
           id,
           result: {
-            content: normalized.content,
+            content: note ? [...normalized.content, { type: "text", text: note }] : normalized.content,
             ...(normalized.isError ? { isError: true } : {}),
           },
         });
@@ -458,11 +461,12 @@ export class QoneAcpMcpBridge {
           isError: true,
         };
         callCtx?.onCompleted?.(failed);
+        const note = callCtx?.feedback?.(args, failed);
         writeJson(res, 200, {
           jsonrpc: "2.0",
           id,
           result: {
-            content: failed.content,
+            content: note ? [...failed.content, { type: "text", text: note }] : failed.content,
             isError: true,
           },
         });

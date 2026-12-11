@@ -98,6 +98,8 @@ interface PiAdapterHooks {
   /** Raw provider usage for the execution statistics page; exactly once per completed model request. */
   usageObserved?: (sessionId: string | undefined, usage: ProviderUsageReport, source: "chat" | "memory" | "other") => void;
   executionAdvice?: (provider: string, model: string, tool: string, input: unknown) => string | undefined;
+  /** Learned advice for one model, sent with each agy turn: agy's own tools never pass through Qone. */
+  executionLessons?: (provider: string, model: string) => string | undefined;
   executionModel?: (runId: string, model: string) => void;
   /** The chat a side conversation was opened from, so its usage is not lost or misattributed. */
   sideConversationOwner?: (sideSessionId: string) => string | undefined;
@@ -338,6 +340,7 @@ export class PiAdapter {
       onTool: this.hooks.onTool,
       executionModel: this.hooks.executionModel,
       usageObserved: this.hooks.usageObserved,
+      executionAdvice: this.hooks.executionAdvice,
     };
   }
 
@@ -1284,7 +1287,8 @@ export class PiAdapter {
         // agy 看不到 Qone 的系统提示词，必须单独下发执行环境，否则模型拿着服务器 IP 自己在本机 ssh/paramiko 直连。
         const serverTargets = serverToolNames.length ? this.hooks.serverTargets?.(opts.serverIds ?? []) ?? [] : [];
         const environment = formatAntigravityExecutionEnvironment({ cwd: workspacePath, serverTools: serverToolNames, servers: serverTargets });
-        const extraContext = [environment, memoryContext].filter(Boolean).join("\n\n") || undefined;
+        const lessons = isolated ? undefined : this.hooks.executionLessons?.(ANTIGRAVITY_PROVIDER_ID, configuredAntigravityModel.model);
+        const extraContext = [environment, memoryContext, lessons].filter(Boolean).join("\n\n") || undefined;
         await this.antigravityRuntime.run(sessionId, message, {
           model: configuredAntigravityModel.id,
           modelConfigId: configuredAntigravityModel.id,

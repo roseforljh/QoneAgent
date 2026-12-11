@@ -22,7 +22,7 @@ export function ExecutionSection() {
   const connected = useStore((state) => state.connected);
   const sessionModelId = useStore((state) => state.selectedModelId);
   const modelConfigs = useStore((state) => state.modelConfigs);
-  const { state: snapshot, periods, pending, error } = useExecutionStatsStore();
+  const { state: snapshot, periods, pending, error, revision } = useExecutionStatsStore();
   const [range, setRange] = useState<ExecutionStatsRange>("today");
   const [selectedModel, setSelectedModel] = useState<string>();
   const [reload, setReload] = useState(0);
@@ -64,6 +64,12 @@ export function ExecutionSection() {
   useEffect(() => {
     if (connected) void run({ type: "stats.get", range });
   }, [connected, range, reload]);
+  // Each recorded request or failure re-reads the visible range; a burst costs one read.
+  useEffect(() => {
+    if (!connected || !revision) return;
+    const timer = setTimeout(() => void sendStatsCommand({ type: "stats.get", range }, send, true), 300);
+    return () => clearTimeout(timer);
+  }, [revision]);
 
   const token = useMemo(() => new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }), [locale]);
   const count = useMemo(() => new Intl.NumberFormat(locale), [locale]);

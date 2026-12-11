@@ -355,6 +355,7 @@ export type RuntimeEvent =
   | { type: "global-prompt"; requestId: string; content: string; path: string; directory?: string }
   | { type: "memory.state"; requestId?: string; state: MemoryStateInfo }
   | { type: "stats.state"; requestId?: string; state: ExecutionStatsInfo }
+  | { type: "stats.changed" }
   | { type: "terminal.data"; terminalId: string; data: string }
   | { type: "terminal.exit"; terminalId: string }
   | { type: "error"; requestId?: string; message: string; localization?: LocalizedErrorInfo };

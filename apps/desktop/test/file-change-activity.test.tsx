@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FileChangeActivityRow } from "../src/components/assistant-ui/file-change-activity";
-import { toolFileActivities } from "../src/components/assistant-ui/file-change-activity-data";
+import { failureResult, toolFileActivities } from "../src/components/assistant-ui/file-change-activity-data";
 
 const result = { details: { fileChanges: [{ path: "src/App.tsx", oldContent: "old\n", newContent: "new\n" }] } };
 
@@ -36,6 +36,14 @@ test("failed mutation evidence keeps the failed row without showing an applied d
   expect(html).toContain('data-status="failed"');
   expect(html).toContain('data-slot="tool-target-link"');
   expect(html).not.toContain('data-slot="aui-diff-viewer"');
+});
+
+test("partially applied batch edit keeps written files' evidence apart from the call's error text", () => {
+  const content = [{ type: "text", text: "Partial edit applied (1/2 file(s) written; 1 file(s) failed)" }];
+  const partial = { content, isError: true, details: { fileChanges: [{ path: "src/a.ts", oldContent: "a\n", newContent: "b\n" }] } };
+  expect(toolFileActivities("mcp_agy-fast_fast_apply_edits", partial, {}, "failed")).toHaveLength(1);
+  expect(failureResult(partial)).toEqual({ content });
+  expect(failureResult(JSON.stringify(partial))).toEqual({ content });
 });
 
 test("successful deletion keeps path actions and diff disclosure without opening the removed file", () => {

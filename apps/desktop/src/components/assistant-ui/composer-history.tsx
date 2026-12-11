@@ -5,7 +5,6 @@ import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext
 import {
   $getRoot,
   $getSelection,
-  $isElementNode,
   $isRangeSelection,
   COMMAND_PRIORITY_CRITICAL,
   KEY_ARROW_DOWN_COMMAND,
@@ -16,73 +15,46 @@ import {
 } from "lexical";
 import { getCombinedComposerHistory } from "../../lib/composer-history";
 
-/**
- * 获取折叠选区在纯文本运行时的字符偏移量
- */
-function $getCollapsedOffset(): number | undefined {
-  const selection = $getSelection();
-  if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
-    return undefined;
-  }
-  const anchor = selection.anchor;
-  let offset = 0;
-  const paragraphs = $getRoot().getChildren();
-  for (let i = 0; i < paragraphs.length; i++) {
-    const paragraph = paragraphs[i];
-    if (!$isElementNode(paragraph)) continue;
-    if (anchor.type === "element" && anchor.key === paragraph.getKey()) {
-      const children = paragraph.getChildren();
-      const childIndex = Math.min(anchor.offset, children.length);
-      for (let c = 0; c < childIndex; c++) {
-        offset += children[c]!.getTextContent().length;
-      }
-      return offset;
-    }
-    for (const child of paragraph.getChildren()) {
-      if (anchor.key === child.getKey()) {
-        return offset + (anchor.type === "text" ? anchor.offset : 0);
-      }
-      offset += child.getTextContent().length;
-    }
-    if (i < paragraphs.length - 1) offset += 1;
-  }
-  return undefined;
+/** Screen box of a DOM caret position; a collapsed range in an empty line has none, so use its element. */
+function caretRect(node: Node, offset: number): DOMRect | undefined {
+  const range = node.ownerDocument!.createRange();
+  range.setStart(node, offset);
+  range.collapse(true);
+  const rect = range.getClientRects()[0];
+  if (rect && rect.height > 0) return rect;
+  const element = node instanceof Element ? (node.childNodes[offset] ?? node) : node.parentElement;
+  const box = element instanceof Element ? element.getBoundingClientRect() : undefined;
+  return box && box.height > 0 ? box : undefined;
 }
 
 /**
- * 判断当前光标和内容状态是否可以触发向上回溯
+ * Whether the caret is on the first or last visual line of the input, soft-wrapped lines included.
+ * Without layout (no measurable caret) it counts as on the edge, like a single-line input.
+ */
+export function caretOnEdgeLine(editor: Pick<LexicalEditor, "getRootElement">, edge: "first" | "last"): boolean {
+  const root = editor.getRootElement();
+  const selection = root?.ownerDocument.getSelection();
+  if (!root || !selection?.rangeCount || !selection.focusNode || !root.contains(selection.focusNode)) return true;
+  const caret = caretRect(selection.focusNode, selection.focusOffset);
+  const content = root.ownerDocument.createRange();
+  content.selectNodeContents(root);
+  const box = content.getBoundingClientRect();
+  if (!caret || box.height <= 0) return true;
+  const half = caret.height / 2;
+  return edge === "first" ? caret.top - box.top < half : box.bottom - caret.bottom < half;
+}
+
+/**
+ * 判断当前光标和内容状态是否可以触发向上回溯：空内容、全选，或光标在第一个视觉行。
  */
 function canTriggerHistoryUp(editor: LexicalEditor, currentText: string): boolean {
-  // 1. 空白或空内容，直接可以回溯
-  if (!currentText || currentText.trim().length === 0) {
-    return true;
-  }
-
-  // 2. 检查选区位置：如果在整个文档的最开始（offset === 0）或全选，可以回溯
-  let atStart = false;
+  if (!currentText.trim()) return true;
+  let fullySelected = false;
   editor.getEditorState().read(() => {
     const selection = $getSelection();
-    if ($isRangeSelection(selection)) {
-      if (selection.isCollapsed()) {
-        const offset = $getCollapsedOffset();
-        if (offset === 0) atStart = true;
-      } else {
-        const full = $getRoot().getTextContent();
-        if (selection.getTextContent() === full) {
-          atStart = true;
-        }
-      }
-    }
+    fullySelected = $isRangeSelection(selection) && !selection.isCollapsed() && selection.getTextContent() === $getRoot().getTextContent();
   });
-
-  if (atStart) return true;
-
-  // 3. 单行文本中（没有换行符），在任意位置单击上方向键均触发回溯，并将当前输入作为草稿保存
-  if (!currentText.includes("\n")) {
-    return true;
-  }
-
-  return false;
+  return fullySelected || caretOnEdgeLine(editor, "first");
 }
 
 /**
@@ -177,8 +149,9 @@ export function ComposerHistoryPlugin({ menuOpen }: { menuOpen: boolean }) {
         const history = getCombinedComposerHistory(sessionId, sessionUserMessages);
         if (history.length === 0) return false;
 
-        // 已经处于回溯模式中
+        // 已经处于回溯模式中：光标不在第一个视觉行时先在当前条目内上移
         if (historyIndexRef.current !== -1) {
+          if (!caretOnEdgeLine(editor, "first")) return false;
           event.preventDefault();
           if (historyIndexRef.current > 0) {
             historyIndexRef.current -= 1;
@@ -210,8 +183,8 @@ export function ComposerHistoryPlugin({ menuOpen }: { menuOpen: boolean }) {
         }
         if (menuOpen || editingQueueItem) return false;
 
-        // 如果未处于回溯模式，放行下方向键原生行为
-        if (historyIndexRef.current === -1) {
+        // 如果未处于回溯模式，或光标不在最后一个视觉行，放行下方向键原生行为
+        if (historyIndexRef.current === -1 || !caretOnEdgeLine(editor, "last")) {
           return false;
         }
 

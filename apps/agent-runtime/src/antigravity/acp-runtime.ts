@@ -11,6 +11,7 @@ import { createLogger } from "@qone/shared";
 import { ApprovalQueue } from "../permissions.js";
 import type { PersistedPiMessage } from "../pi-attachments.js";
 import type { ProviderUsageReport } from "../usage-capture.js";
+import { FailureFeedback } from "../execution-feedback.js";
 import { estimateHistoryTokens } from "./history.js";
 export { buildAntigravityHistoryContext } from "./history.js";
 import { buildPromptBlocks, buildTurnInput, type TurnDeliveryState, type TurnInputOptions } from "./turn-input.js";
@@ -72,6 +73,7 @@ export interface AntigravityRuntimeHooks {
   ) => void;
   executionModel?: (runId: string, model: string) => void;
   usageObserved?: (sessionId: string | undefined, usage: ProviderUsageReport, source: "chat" | "memory" | "other") => void;
+  executionAdvice?: (provider: string, model: string, tool: string, input: unknown) => string | undefined;
 }
 
 export interface AntigravityRunOptions {
@@ -141,6 +143,7 @@ interface ActiveTurnState {
   pendingToolCalls: Array<{ id: string; name: string; arguments: unknown }>;
   tools: Map<string, TrackedTool>;
   allAssistantText: string[];
+  feedback: FailureFeedback;
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; cacheReported: boolean };
 }
 
@@ -336,6 +339,7 @@ export class AntigravityAcpRuntime {
       pendingToolCalls: [],
       tools: new Map(),
       allAssistantText: [],
+      feedback: new FailureFeedback(),
     };
     slot.activeTurn = turn;
     this.activeTurnsByRun.set(opts.runId, { sessionId, slot, turn });
@@ -434,6 +438,8 @@ export class AntigravityAcpRuntime {
         onCompleted: (result) => {
           if (matched) matched.bridgeResult = result;
         },
+        feedback: (args, result) => turn.feedback.failed(displayName, args, result,
+          (tool, input) => this.hooks.executionAdvice?.(ANTIGRAVITY_PROVIDER_ID, turn.modelId, tool, input)),
       };
     };
   }

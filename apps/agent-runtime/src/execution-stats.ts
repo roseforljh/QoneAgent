@@ -40,6 +40,8 @@ export class ExecutionStats {
     /** Configured models are listed for filtering only, including ones without usage yet. */
     models(): ExecutionStatsInfo["models"];
     onChange(): void;
+    /** A usage row or a failure was just written; the statistics page refreshes on it. */
+    onRecorded?(kind: "usage" | "incident"): void;
     onError(error: unknown): void;
     recorder: Pick<ExecutionRecorder, "toolFailed" | "runFailed">;
     scheduleFlush?: (flush: () => void) => void;
@@ -48,14 +50,18 @@ export class ExecutionStats {
   // --- error attribution ---
 
   runFailed(runId: string, at: number, error?: string) {
-    try { this.input.recorder.runFailed(runId, at, error); }
-    catch (error) { this.input.onError(error); }
+    try {
+      this.input.recorder.runFailed(runId, at, error);
+      this.input.onRecorded?.("incident");
+    } catch (error) { this.input.onError(error); }
   }
 
   /** Only the tool label and a controlled reason are recorded; never command text or output. */
   toolFailed(runId: string, toolCallId: string, toolName: string, result: unknown, at: number) {
-    try { this.input.recorder.toolFailed(runId, toolCallId, toolName, result, at); }
-    catch (error) { this.input.onError(error); }
+    try {
+      this.input.recorder.toolFailed(runId, toolCallId, toolName, result, at);
+      this.input.onRecorded?.("incident");
+    } catch (error) { this.input.onError(error); }
   }
 
   // --- usage ---
@@ -95,6 +101,7 @@ export class ExecutionStats {
       }));
       if (typeof this.input.usage.addMany === "function") this.input.usage.addMany(rows);
       else for (const row of rows) this.input.usage.add(row);
+      this.input.onRecorded?.("usage");
     } catch (error) { this.input.onError(error); }
   }
 

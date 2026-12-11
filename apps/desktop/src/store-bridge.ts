@@ -12,7 +12,7 @@ import { getQoneMessageQueue, prunePausedQueues } from "./lib/qone-message-queue
 import { queueEditsOnDisconnect, sessionStore, switchSessionState } from "./lib/session-execution-state";
 import { dispatchFilePreview, dispatchFilePreviewError, disconnectFilePreviews } from "./lib/file-preview-state";
 import { dispatchMemoryError, dispatchMemoryState, resetMemoryRequests } from "./lib/memory-state";
-import { dispatchExecutionStatsError, dispatchExecutionStatsState, resetExecutionStatsRequests } from "./lib/execution-stats-state";
+import { dispatchExecutionStatsError, dispatchExecutionStatsState, markExecutionStatsChanged, resetExecutionStatsRequests } from "./lib/execution-stats-state";
 import { dispatchServerError, dispatchServerEvent } from "./lib/server-state";
 import { dispatchServerTerminal, dispatchServerTerminalError } from "./lib/server-terminal";
 import {
@@ -221,6 +221,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       case "stats.state":
         dispatchExecutionStatsState(msg);
         break;
+      case "stats.changed": markExecutionStatsChanged(); break;
       case "servers.state": {
         const liveIds = new Set(msg.servers.map(server => server.id));
         useStore.setState(state => reconcileServerOptions(state, liveIds));

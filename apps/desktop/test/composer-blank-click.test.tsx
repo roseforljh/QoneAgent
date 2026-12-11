@@ -233,6 +233,38 @@ test("focus and clicks after a leading quote chip keep the caret on the right si
   });
 });
 
+test("clicking beside a line, slightly above or below it, puts the caret at the nearest text position", async () => {
+  const host = await renderComposer();
+  await act(async () => { aui.composer().setText("hello world"); });
+  await act(async () => editor.update(() => { $getRoot().selectStart(); }, { discrete: true }));
+  const input = host.querySelector<HTMLElement>(".aui-lexical-input")!;
+  const text = input.querySelector("p")!.firstChild!.firstChild!;
+  input.getBoundingClientRect = () => ({ x: 0, y: 30, width: 300, height: 20, top: 30, right: 300, bottom: 50, left: 0, toJSON: () => ({}) });
+  const points: [number, number][] = [];
+  Object.assign(document, { caretRangeFromPoint: (x: number, y: number) => {
+    points.push([x, y]);
+    const range = document.createRange();
+    range.setStart(text, "hello world".length);
+    return range;
+  } });
+  try {
+    const press = new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 290, clientY: 22 });
+    await act(async () => {
+      host.querySelector("[data-blank]")!.dispatchEvent(press);
+      document.dispatchEvent(new dom.window.Event("selectionchange"));
+    });
+    expect(press.defaultPrevented).toBe(true);
+    // The point above the line is moved onto it before the lookup.
+    expect(points).toEqual([[290, 31]]);
+    editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      expect($isRangeSelection(selection) && selection.isCollapsed() && selection.anchor.offset).toBe("hello world".length);
+    });
+  } finally {
+    Reflect.deleteProperty(document, "caretRangeFromPoint");
+  }
+});
+
 function DropThread() {
   const runtime = useExternalStoreRuntime({ messages: [{ id: "user", role: "user", content: "Draft message" }] as const,
     convertMessage: (message) => message, isRunning: false, onNew: async () => {}, adapters: { attachments: new AnyFileAttachmentAdapter() } });

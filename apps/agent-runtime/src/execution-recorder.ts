@@ -4,8 +4,10 @@ import type { BackgroundShellJobInfo } from "@qone/protocol";
 
 const COMMAND_TOOLS = new Set(["powershell", "bash", "server_exec", "server_terminal", "codemode"]);
 const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls", "server_read_file", "server_write_file", "server_edit", "server_upload", "server_download"]);
-const toolLabel = (name: string) => COMMAND_TOOLS.has(name) || FILE_TOOLS.has(name) ? name : "other-tool";
-type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "regex" | "missing-path" | "missing-command" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
+/** Allowlisted tool label; batch-edit tools of other harnesses (agy's apply_edits) count as edit. */
+export const toolLabel = (name: string) => COMMAND_TOOLS.has(name) || FILE_TOOLS.has(name) ? name
+  : /(?:^|_)(?:apply_)?edits?$|edit_file|replace_file/i.test(name) ? "edit" : "other-tool";
+export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
 
 /** Controlled classification of a failed tool or run; the raw text never leaves this module. */
 export function reasonFor(text: string, exitCode: number | null, timedOut = false): Reason {
@@ -18,6 +20,8 @@ export function reasonFor(text: string, exitCode: number | null, timedOut = fals
   if (/\b(?:SyntaxError|ReferenceError):/i.test(value)) return "script-syntax";
   if (/\bENOENT\b|no such file|cannot find path|找不到路径|os error [23]\)/i.test(value)) return "missing-path";
   if (/command not found|CommandNotFoundException|not recognized as the name|不会被识别/i.test(value)) return "missing-command";
+  // Pi: "Could not find the exact text / edits[n]"; agy: "target content/text not found".
+  if (/could not find (?:the exact text|edits\[\d+\])|target (?:content|text) not found/i.test(value)) return "edit-mismatch";
   if (/tool .{1,120} not found|tools\..{1,120} does not exist|invalid (?:tool (?:name|arguments)|arguments)|validation failed/i.test(value)) return "invalid-tool-call";
   if (/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND)\b|failed to connect|unable to exec|SSH channel/i.test(value)) return "transport";
   return exitCode ? "nonzero-exit" : "unclassified";
@@ -39,9 +43,9 @@ export class ExecutionRecorder {
   ) {}
 
   toolFailed(runId: string, toolCallId: string, toolName: string, result: unknown, at: number): void {
-    const outcome = this.classifyTool(result);
-    if (!outcome) return;
-    this.insert(`tool:${hash(`${runId}:${toolCallId}`)}`, runId, toolLabel(toolName), outcome.outcome, outcome.reason, at);
+    const reason = failureReason(result);
+    if (!reason) return;
+    this.insert(`tool:${hash(`${runId}:${toolCallId}`)}`, runId, toolLabel(toolName), "failed", reason, at);
   }
 
   background(job: BackgroundShellJobInfo, toolName: string, runId?: string) {
@@ -74,25 +78,25 @@ export class ExecutionRecorder {
     // failure have distinct ids; only the child's own tool calls are recorded here.
     this.incidents.add({ id, sessionId: run.sessionId, runId, tool, provider, model, outcome, reason, at });
   }
+}
 
-  private classifyTool(result: unknown): { outcome: "failed" | "interrupted"; reason: Reason } | undefined {
-    const value = result as { content?: { type: string; text?: string }[]; structuredContent?: { exit_code?: number; timed_out?: boolean }; details?: { cancelled?: boolean } } | undefined;
-    if (value?.details?.cancelled) return undefined; // Cancelled by the user: not a failure.
-    const text = (value?.content ?? []).slice(0, 3).map(part => part.type === "text" ? part.text?.slice(-4_096) ?? "" : "").join("\n");
-    let exitCode = value?.structuredContent?.exit_code;
-    let timedOut = value?.structuredContent?.timed_out === true;
-    // Older tool results and abnormal SSH exits carry a text block instead of structured content.
-    const remote = value?.content?.[0]?.text;
-    if (remote?.startsWith("{")) try {
-      const parsed = JSON.parse(remote) as { exit_code?: number; timed_out?: boolean } | null;
-      exitCode ??= parsed?.exit_code;
-      timedOut ||= parsed?.timed_out === true;
-    } catch { /* Not a structured payload. */ }
-    const code = Number.isSafeInteger(exitCode) ? exitCode! : null;
-    const reason = reasonFor(text, code, timedOut);
-    if (reason === "cancelled") return undefined;
-    return { outcome: "failed", reason };
-  }
+/** Reason of a failed tool result; undefined when the user cancelled it. */
+export function failureReason(result: unknown): Reason | undefined {
+  const value = result as { content?: { type: string; text?: string }[]; structuredContent?: { exit_code?: number; timed_out?: boolean }; details?: { cancelled?: boolean } } | undefined;
+  if (value?.details?.cancelled) return undefined; // Cancelled by the user: not a failure.
+  const text = (value?.content ?? []).slice(0, 3).map(part => part.type === "text" ? part.text?.slice(-4_096) ?? "" : "").join("\n");
+  let exitCode = value?.structuredContent?.exit_code;
+  let timedOut = value?.structuredContent?.timed_out === true;
+  // Older tool results and abnormal SSH exits carry a text block instead of structured content.
+  const remote = value?.content?.[0]?.text;
+  if (remote?.startsWith("{")) try {
+    const parsed = JSON.parse(remote) as { exit_code?: number; timed_out?: boolean } | null;
+    exitCode ??= parsed?.exit_code;
+    timedOut ||= parsed?.timed_out === true;
+  } catch { /* Not a structured payload. */ }
+  const code = Number.isSafeInteger(exitCode) ? exitCode! : null;
+  const reason = reasonFor(text, code, timedOut);
+  return reason === "cancelled" ? undefined : reason;
 }
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
