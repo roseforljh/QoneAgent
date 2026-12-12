@@ -51,6 +51,8 @@ import { failStalledOutput } from "./stream-stall.js";
 import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
 import { chunkedCompactionExtension } from "./compaction-chunking.js";
+import { contextDedupeExtension } from "./context-dedupe.js";
+import { MEMORY_GUIDANCE } from "./memory/memory-service.js";
 import { memoryDeliveryExtension, type MemoryAddition, type MemoryDelivery } from "./memory/memory-context.js";
 import { collectEvictableIdleSessions, touchSessionLru } from "./session-lru.js";
 import type { BackgroundShellJobs } from "./background-shell.js";
@@ -958,6 +960,7 @@ export class PiAdapter {
         }),
         ...(this.hooks.executionAdvice ? [executionAdviceExtension(this.hooks.executionAdvice)] : []),
         chunkedCompactionExtension(() => session.agent.streamFunction),
+        contextDedupeExtension(() => session.messages, [MEMORY_GUIDANCE]),
         ...(this.hooks.memoryAddition ? [memoryDeliveryExtension(() => {
           const runId = this.activeRunIds.get(sessionId);
           if (!runId || !isCurrent()) return;

@@ -1,5 +1,5 @@
 import { runtimeError } from "./runtime-localization";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -16,6 +16,7 @@ import { qonePiStateDir, qoneSkillsDir, qoneBuiltinSkillsDir, qoneSkillCacheDir,
 import { globalInstructionsPath, readGlobalInstructions } from "./global-instructions.js";
 import { workspaceInstructions } from "./workspace-instructions.js";
 import { toolPromptContextExtension } from "./tool-prompt-context.js";
+import { mcpOutputLimitExtension } from "./mcp-output-limit.js";
 import { assertUserSkillName, isBuiltinSkillName } from "./builtin-skills/identity.js";
 import { SKILL_PUBLISHER_FILE } from "./skill-catalog.js";
 import { listBuiltinSkills } from "./builtin-skills/manager.js";
@@ -32,6 +33,27 @@ const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_SKILL_CONTENT_BYTES = 2 * 1024 * 1024;
 
 const materializedEccRoots = new Map<string, string[]>();
+const ECC_INDEX_NAME = "ecc-reference-index";
+const MAX_SKILL_DESCRIPTION = 1024;
+
+/**
+ * Subagents get one index skill instead of every ECC skill: listing all of them put
+ * their descriptions into each subagent request. The index names every topic, so the
+ * model still matches a task to it, then reads the specific SKILL.md path it lists.
+ */
+function eccIndexSkill(root: string, skills: { name: string; description: string; file: string }[]): string {
+  const prefix = "Reference skill index. Read it when a task involves any of: ";
+  const names = skills.map((skill) => skill.name).join(", ");
+  const description = prefix.length + names.length + 1 <= MAX_SKILL_DESCRIPTION
+    ? `${prefix}${names}.` : `${prefix}${names.slice(0, MAX_SKILL_DESCRIPTION - prefix.length - 1)}…`;
+  return [
+    "---", `name: ${ECC_INDEX_NAME}`, `description: ${JSON.stringify(description)}`, "---", "",
+    "# Reference skills", "",
+    "Read the SKILL.md of each skill that matches the task before applying it.", "",
+    ...skills.map((skill) => `- **${skill.name}**: ${skill.description}\n  ${path.join(root, skill.file)}`),
+    "",
+  ].join("\n");
+}
 
 async function ensureEccReferenceSkills(): Promise<string[]> {
   const root = path.join(qoneBuiltinSkillsDir(), "ecc-reference", eccResources.revision);
@@ -39,6 +61,7 @@ async function ensureEccReferenceSkills(): Promise<string[]> {
   if (cached && existsSync(root)) return cached.slice();
   const paths = new Set<string>();
   const ensuredDirs = new Set<string>();
+  const indexed: { name: string; description: string; file: string }[] = [];
   for (const [relative, content] of Object.entries(eccResources.files)) {
     const destination = path.resolve(root, relative.replaceAll("/", path.sep));
     if (destination !== root && !destination.startsWith(`${root}${path.sep}`)) throw new Error("Invalid ECC reference path");
@@ -48,8 +71,19 @@ async function ensureEccReferenceSkills(): Promise<string[]> {
       ensuredDirs.add(dir);
     }
     if (!existsSync(destination)) await writeFile(destination, content, "utf8");
-    if (relative.startsWith("skills/") && relative.endsWith("/SKILL.md")) paths.add(dir);
+    if (relative.startsWith("skills/") && relative.endsWith("/SKILL.md")) {
+      const frontmatter = parseFrontmatter(content).frontmatter as { name?: unknown; description?: unknown };
+      const name = typeof frontmatter.name === "string" ? frontmatter.name : path.basename(dir);
+      const description = typeof frontmatter.description === "string" ? frontmatter.description.replace(/\s+/g, " ").trim() : "";
+      indexed.push({ name, description, file: relative.replaceAll("/", path.sep) });
+    }
   }
+  const indexDir = path.join(root, ECC_INDEX_NAME);
+  await mkdir(indexDir, { recursive: true });
+  const index = eccIndexSkill(root, indexed);
+  const indexFile = path.join(indexDir, "SKILL.md");
+  if (!existsSync(indexFile) || readFileSync(indexFile, "utf8") !== index) await writeFile(indexFile, index, "utf8");
+  paths.add(indexDir);
   const list = [...paths];
   materializedEccRoots.set(root, list);
   return list.slice();
@@ -299,8 +333,28 @@ export function antigravitySystemPrompt(): string {
 
 /** Tells the agent it configures Qone by editing files, which the app applies the moment they are saved. */
 export function qoneConfigurationGuide(): string {
+  // The details are needed only for configuration tasks; keep them out of every request.
+  const file = path.join(qoneAgentDir(), "qone-configuration.md");
+  const details = qoneConfigurationDetails();
+  if (writtenConfigurationGuide !== `${file}\n${details}`) {
+    if (!existsSync(file) || readFileSync(file, "utf8") !== details) {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, details, "utf8");
+    }
+    writtenConfigurationGuide = `${file}\n${details}`;
+  }
   return [
     "## Configuring Qone",
+    `To install, change or remove an MCP service, a skill or a Qone setting, edit Qone's files directly with your file tools; every save applies immediately, so never ask the user to restart or to open Settings. Read ${file} first for the file locations, formats and rules.`,
+  ].join("\n");
+}
+
+let writtenConfigurationGuide: string | undefined;
+
+function qoneConfigurationDetails(): string {
+  return [
+    "# Configuring Qone",
+    "",
     "When the user asks you to install, change or remove an MCP service, a skill or a Qone setting, edit these files directly with your file tools. Qone applies every save immediately and updates its interface; never ask the user to restart or to open Settings.",
     `- ${qoneSettingsPath()}: JSON object. "mcpServers" maps an id to { "name", "command", "args", "env" } for local services or { "type": "http" | "sse", "url", "headers" } for remote ones (Claude Code's mcpServers shape); "disabled": true keeps a service configured but off. Saving a new or changed entry connects it; deleting an entry removes the service. Write API keys as plain values in "env"/"headers": Qone moves them into encrypted storage and leaves "$mcp.env:..." references, which you must keep unchanged. "models", "permissions" and "preferences" hold the other settings; keep keys you are not changing.`,
     '- "models" maps "provider/model" to { "provider", "model", "apiType", "baseUrl", ...model options }; model API keys must use the existing encrypted Models settings, never put them in this object. "permissions" maps a subject ("builtin" or "mcp:<id>") to permission decisions ("allow", "ask", "deny").',
@@ -312,7 +366,7 @@ export function qoneConfigurationGuide(): string {
 }
 
 function extensionFactories(enableCodemode: boolean) {
-  return [toolPromptContextExtension, ...(enableCodemode ? [createCodemodeExtension({ models: false }), createToolSearchExtension()] : [])];
+  return [toolPromptContextExtension, mcpOutputLimitExtension(), ...(enableCodemode ? [createCodemodeExtension({ models: false }), createToolSearchExtension()] : [])];
 }
 
 /**

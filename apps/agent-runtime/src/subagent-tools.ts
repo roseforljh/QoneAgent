@@ -38,8 +38,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const inspectTools: ToolDefinition[] = options.controller ? [{
     name: "finalize_response",
     label: "Finalize response",
-    description: "Authorize the final answer only after every required subagent has ended and its result or failure has been processed.",
-    promptSnippet: "Call finalize_response only after inspecting every required child and handling retryable failures. If it reports missing dependencies, continue the required child work first.",
+    description: "Authorize the final answer only after every required subagent has ended and its result or failure has been processed. If it reports missing dependencies, continue the required child work first.",
     parameters: Type.Object({ resolvedSubagentRunIds: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxItems: 256 }) }),
     executionMode: "sequential",
     execute: async (_toolCallId, params) => {
@@ -65,8 +64,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   }, {
     name: "run_subagent_workflow",
     label: "Run subagent workflow",
-    description: 'Run dependent or independent subagent steps. Choose capability="temporary" for ordinary steps, a media capability for media steps, or subagentId for a saved profile. Independent steps run in parallel; dependent steps wait for their prerequisites.',
-    promptSnippet: "Use run_subagent_workflow for multi-step delegation such as scout → implement → review.",
+    description: 'Run dependent or independent subagent steps, such as scout → implement → review. Choose capability="temporary" for ordinary steps, a media capability for media steps, or subagentId for a saved profile. Independent steps run in parallel; dependent steps wait for their prerequisites.',
     parameters: Type.Object({
       steps: Type.Array(Type.Object({
         id: Type.String({ minLength: 1, maxLength: 64 }),
@@ -124,7 +122,6 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
     name: "list_subagents",
     label: "List subagents",
     description: "List existing agent sessions and available delegation targets. The temporary target is the default for ordinary code review, file analysis, research, and other tasks without a special media ability. Capability targets are only for their named media ability.",
-    promptSnippet: 'For ordinary code, file, research, or read-only work, explicitly select the configured temporary general agent with capability="temporary" and leave subagentId omitted/null/empty. Media targets are only for their named media tasks. For follow-ups, reuse an existing runId.',
     parameters: Type.Object({}),
     execute: async () => {
       const result = { ...options.controller!.catalog(), existing: options.controller!.list(eventSessionId, subagentRunId) };
@@ -133,8 +130,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   }, {
     name: "dispatch_subagent",
     label: "Delegate to subagent",
-    description: `Create a NEW agent session only when the parent cannot efficiently complete the work directly. The required reason and expectedResult fields must explain why delegation is needed, what concrete compact result is required, and which parent step depends on it. For ordinary code review, file analysis, research, or read-only work, explicitly choose capability="temporary" to use the configured temporary general agent. Choose a media capability only for a task that explicitly needs that named media ability. To select a saved profile, supply subagentId and omit capability or set it to null. Do not combine targets. Omitted/null capability with no profile also uses the temporary agent for legacy calls. Ordinary tasks run in the background by default; background permits parallel work but every created child blocks finalization until its result or failure is processed. Media tasks with a temporary attachment remain foreground. For follow-up questions, reuse the existing runId. The user's original attachments are forwarded by reference; do not download them before delegation. Background children remain attached to this parent conversation: their completion or failure is delivered at the next assistant-turn boundary after the current generation and tool batch, and the persistent ledger is restored after compaction or on the next run. Do not assume a background child was forgotten; use list_subagents or inspect_subagent to process it. The configured maximum of ${options.maxConcurrent ?? "the current"} is a simultaneous running limit.`,
-    promptSnippet: 'Before dispatching, explain why the child is needed, what concrete result it must return, and which parent step depends on it. Do not dispatch simple work the parent can complete directly. Use capability="temporary" for ordinary code or research work and leave subagentId omitted/null/empty. Background execution allows independent work in parallel but still blocks finalization until every child result is processed. Reuse existing runIds with control_subagent follow_up for recoverable failures and follow-up work.',
+    description: `Create a NEW agent session only when the parent cannot efficiently complete the work directly. The required reason and expectedResult fields must explain why delegation is needed, what concrete compact result is required, and which parent step depends on it. For ordinary code review, file analysis, research, or read-only work, explicitly choose capability="temporary" to use the configured temporary general agent. Choose a media capability only for a task that explicitly needs that named media ability. To select a saved profile, supply subagentId and omit capability or set it to null. Do not combine targets. Omitted/null capability with no profile also uses the temporary agent for legacy calls. Ordinary tasks run in the background by default; background permits parallel work but every created child blocks finalization until its result or failure is processed. Media tasks with a temporary attachment remain foreground. For follow-up questions and recoverable failures, reuse the existing runId with control_subagent follow_up. The user's original attachments are forwarded by reference; do not download them before delegation. Background children remain attached to this parent conversation: their completion or failure is delivered at the next assistant-turn boundary after the current generation and tool batch, and the persistent ledger is restored after compaction or on the next run. Do not assume a background child was forgotten; use list_subagents or inspect_subagent to process it. The configured maximum of ${options.maxConcurrent ?? "the current"} is a simultaneous running limit.`,
     parameters: Type.Object({
       title: Type.String({ minLength: 1, maxLength: 120 }),
       task: Type.String({ minLength: 1, maxLength: 32_000 }),
@@ -173,8 +169,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const messageTool: ToolDefinition[] = options.controller && subagentRunId ? [{
     name: "message_parent",
     label: "Message parent",
-    description: "Send a short status, question or blocker to the parent agent that delegated this task. Delivery is asynchronous: keep working on the independent parts of the task and do not block waiting for a reply. Do not use it for the final result.",
-    promptSnippet: "Use message_parent for a blocking question or an important intermediate finding, then continue independent work. The final answer still belongs in your last assistant message.",
+    description: "Send a short status, question or blocker to the parent agent that delegated this task. Delivery is asynchronous: keep working on the independent parts of the task and do not block waiting for a reply. Do not use it for the final result, which belongs in your last assistant message.",
     parameters: Type.Object({ message: Type.String({ minLength: 1, maxLength: 8_000 }) }),
     executionMode: "sequential",
     execute: async (_toolCallId, params) => {

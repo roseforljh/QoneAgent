@@ -75,7 +75,8 @@ test("the selected memory provider is used after a turn and after restart withou
     const proc = Bun.spawn([electron, bundle], {
       cwd: directory, stdin: "pipe", stdout: "pipe", stderr: "pipe",
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_PATH: undefined, NODE_OPTIONS: undefined,
-        HOME: directory, USERPROFILE: directory, APPDATA: directory, QONE_DATA_DIR: directory, QONE_DB: database,
+        // LOCALAPPDATA too: otherwise the runtime finds the installed agy, which writes under HOME and outlives the killed sidecar.
+        HOME: directory, USERPROFILE: directory, APPDATA: directory, LOCALAPPDATA: directory, QONE_DATA_DIR: directory, QONE_DB: database,
         QONE_MCP_SERVERS: "", QONE_LOG_DIR: path.join(directory, "logs") },
     });
     const events: RuntimeEvent[] = [];

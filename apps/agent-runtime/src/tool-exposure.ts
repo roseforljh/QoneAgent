@@ -8,6 +8,7 @@ const APP_MEDIA: Namespace = { name: "app_media", description: "Download, inspec
 const MEMORY_EXPLORE: Namespace = { name: "memory_explore", description: "Browse living topic pages (list_pages, read_page) and run time-bounded or token-budgeted memory search (since, until, max_tokens)" };
 const BROWSER: Namespace = { name: "browser", description: "Qone built-in browser and OpenCLI site adapters — use only when web search, direct URL fetch, or service MCPs cannot cover login, anti-bot, or interactive rendering" };
 // 已连接的通用网页搜索/抓取 MCP 核心工具直接声明，避免模型因搜不到工具而默认打开浏览器。
+// 数组顺序即优先级：搜索、抓取各只直接声明一个，其余同类工具延迟加载，避免每次请求重复携带多套大 schema。
 const DIRECT_WEB_MCP_TOOLS = new Set([
   "web_search_exa",
   "web_fetch_exa",
@@ -20,14 +21,41 @@ const DIRECT_WEB_MCP_TOOLS = new Set([
   "fetch",
 ]);
 
-function isDirectWebMcpTool(rawToolName: string, tool: ToolDefinition, externalBrowser?: boolean): boolean {
-  if (externalBrowser) return false;
-  if (DIRECT_WEB_MCP_TOOLS.has(rawToolName)) return true;
+type WebKind = "search" | "fetch";
+
+/** Search or single-page fetch MCP tool; crawlers and other bulk tools stay deferred. */
+function directWebKind(rawToolName: string, tool: ToolDefinition, externalBrowser?: boolean): WebKind | undefined {
+  if (externalBrowser) return undefined;
+  const kind = (): WebKind => /search|perplexity_ask/i.test(rawToolName) ? "search" : "fetch";
+  if (DIRECT_WEB_MCP_TOOLS.has(rawToolName)) return kind();
   // 按工具命名语义与参数字段自动识别任意网页搜索/抓取 MCP，不再局限于固定工具名表
-  const isWebAction = /(?:^|[_-])(?:web[_-]?search|search[_-]?web|web[_-]?fetch|fetch[_-]?url|read[_-]?url|scrape|crawl)(?:$|[_-])/i.test(rawToolName);
-  if (!isWebAction) return false;
+  const isWebAction = /(?:^|[_-])(?:web[_-]?search|search[_-]?web|web[_-]?fetch|fetch[_-]?url|read[_-]?url|scrape)(?:$|[_-])/i.test(rawToolName);
+  if (!isWebAction) return undefined;
   const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
-  return Boolean(props && ("url" in props || "urls" in props || "query" in props || "q" in props));
+  return props && ("url" in props || "urls" in props || "query" in props || "q" in props) ? kind() : undefined;
+}
+
+function mcpParts(tool: ToolDefinition) {
+  const meta = tool as ToolDefinition & { qoneToolName?: string; qoneExternalBrowserMcp?: boolean };
+  if (!meta.qoneToolName?.startsWith("mcp:")) return undefined;
+  const parts = meta.qoneToolName.split(":");
+  return { server: parts[1]!, rawToolName: parts.slice(2).join(":"), externalBrowser: meta.qoneExternalBrowserMcp };
+}
+
+/** One declared web search tool and one declared fetch tool, chosen by DIRECT_WEB_MCP_TOOLS order, then tool order. */
+export function directWebToolNames(tools: readonly ToolDefinition[]): Set<string> {
+  const priority = [...DIRECT_WEB_MCP_TOOLS];
+  const rank = (raw: string) => { const index = priority.indexOf(raw); return index < 0 ? priority.length : index; };
+  const chosen = new Map<WebKind, { name: string; rank: number }>();
+  for (const tool of tools) {
+    const mcp = mcpParts(tool);
+    const kind = mcp && directWebKind(mcp.rawToolName, tool, mcp.externalBrowser);
+    if (!mcp || !kind) continue;
+    const current = chosen.get(kind);
+    const candidate = { name: tool.name, rank: rank(mcp.rawToolName) };
+    if (!current || candidate.rank < current.rank) chosen.set(kind, candidate);
+  }
+  return new Set([...chosen.values()].map((entry) => entry.name));
 }
 
 function isBuiltInBrowserToolName(name: string): boolean {
@@ -41,14 +69,12 @@ function isBuiltInBrowserToolName(name: string): boolean {
  * media, public web APIs) are `deferred`: found with `tool_search` or called
  * from codemode scripts, so their schemas cost nothing until they are needed.
  */
-export function namespaceFor(tool: ToolDefinition, servers?: Namespace): Namespace | undefined {
-  const meta = tool as ToolDefinition & { qoneToolName?: string; qoneMcpServerName?: string; qoneExternalBrowserMcp?: boolean };
-  const qoneName = meta.qoneToolName;
-  if (qoneName?.startsWith("mcp:")) {
-    const parts = qoneName.split(":");
-    const server = parts[1]!;
-    const rawToolName = parts.slice(2).join(":");
-    if (isDirectWebMcpTool(rawToolName, tool, meta.qoneExternalBrowserMcp)) return undefined;
+export function namespaceFor(tool: ToolDefinition, servers?: Namespace, directWeb?: ReadonlySet<string>): Namespace | undefined {
+  const meta = tool as ToolDefinition & { qoneMcpServerName?: string; qoneExternalBrowserMcp?: boolean };
+  const mcp = mcpParts(tool);
+  if (mcp) {
+    const { server } = mcp;
+    if (directWeb ? directWeb.has(tool.name) : directWebKind(mcp.rawToolName, tool, mcp.externalBrowser)) return undefined;
     const displayName = meta.qoneMcpServerName?.trim();
     const label = displayName && displayName !== server ? `${displayName} (${server})` : server;
     const prefix = meta.qoneExternalBrowserMcp
@@ -77,14 +103,15 @@ const firstSentence = (text: string) => text.trim().split(/(?<=[.!?。])\s|\n/)[
 function mcpDescription(namespace: Namespace, tools: ToolDefinition[]): Namespace {
   const sentences = [...new Set(tools.map((tool) => firstSentence(tool.description ?? "")).filter(Boolean))];
   const summary = sentences.join(" ");
-  const capped = summary.length > 600 ? `${summary.slice(0, 600)}…` : summary;
+  const capped = summary.length > 300 ? `${summary.slice(0, 300)}…` : summary;
   return { ...namespace, description: `${namespace.description}, connected. ${capped}`.trim() };
 }
 
 export function applyToolExposure(tools: ToolDefinition[], servers?: Namespace): ToolLoadout {
+  const directWeb = directWebToolNames(tools);
   const members = new Map<string, { namespace: Namespace; tools: ToolDefinition[] }>();
   for (const tool of tools) {
-    const namespace = namespaceFor(tool, servers);
+    const namespace = namespaceFor(tool, servers, directWeb);
     if (!namespace) continue;
     const entry = members.get(namespace.name) ?? { namespace, tools: [] };
     entry.tools.push(tool);
@@ -94,7 +121,7 @@ export function applyToolExposure(tools: ToolDefinition[], servers?: Namespace):
     [name, name.startsWith("mcp_") ? mcpDescription(namespace, group) : namespace]));
   const groups = new Map([...resolved].map(([name, namespace]) => [name, namespace.description]));
   const result = tools.map((tool) => {
-    const namespace = resolved.get(namespaceFor(tool, servers)?.name ?? "");
+    const namespace = resolved.get(namespaceFor(tool, servers, directWeb)?.name ?? "");
     if (!namespace) return tool;
     // 延迟加载工具在 tool_search 后才进入活跃列表；移除其 promptSnippet/promptGuidelines，避免次轮重建时改动 systemPrompt 击穿前缀缓存。
     const { promptSnippet: _snippet, promptGuidelines: _guidelines, ...rest } = tool as ToolDefinition & { promptSnippet?: unknown; promptGuidelines?: unknown };

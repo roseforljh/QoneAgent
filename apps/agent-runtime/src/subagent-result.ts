@@ -96,14 +96,19 @@ export function subagentResultForModel(info: SubagentRunInfo) {
     children: info.children,
     images: imageRefs,
   };
-  return { content: [{ type: "text" as const, text: JSON.stringify(summary) }, ...images], details: summary };
+  return { content: [{ type: "text" as const, text: JSON.stringify(modelSummary(summary)) }, ...images], details: summary };
+}
+
+/** While a child runs, its result already is the streaming text; send that text once. */
+function modelSummary<T extends { result: string; streaming?: string }>(summary: T): T {
+  return summary.streaming?.trim() && summary.streaming.trim() === summary.result ? { ...summary, streaming: undefined } : summary;
 }
 
 export function subagentWorkflowResultForModel(results: SubagentRunInfo[]) {
   const summaries = results.map(result => subagentResultForModel(result));
   return {
     content: [
-      { type: "text" as const, text: JSON.stringify(summaries.map((result) => result.details)) },
+      { type: "text" as const, text: JSON.stringify(summaries.map((result) => modelSummary(result.details))) },
       ...summaries.flatMap((result) => result.content.filter((part): part is ImageContent => part.type === "image")),
     ],
     details: summaries.map((result) => result.details),

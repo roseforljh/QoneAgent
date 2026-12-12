@@ -194,14 +194,18 @@ export class WebAccessMemory {
     }
     const snapshot = this.load(sessionId);
     const taskHosts = hostsFromTask(task);
-    const records = Object.entries(snapshot.hosts).sort(([left], [right]) => {
-      const leftMatch = taskHosts.has(left) ? 0 : 1;
-      const rightMatch = taskHosts.has(right) ? 0 : 1;
-      return leftMatch - rightMatch;
-    });
+    // A host where direct fetch has only ever worked carries no routing knowledge beyond
+    // the default route, so it is repeated only when the current task names it.
+    const informative = ([, record]: [string, HostRecord]) => record.outcomes.some((item) => !item.ok)
+      || (record.preferred !== undefined && record.preferred !== "direct_web");
+    const entries = Object.entries(snapshot.hosts);
+    const matched = entries.filter(([key]) => taskHosts.has(key));
+    const others = entries.filter((entry) => !taskHosts.has(entry[0]) && informative(entry));
+    // Insertion order is recency order: keep the task hosts and the most recent others.
+    const records = [...matched, ...others.slice(Math.max(0, others.length - Math.max(0, MAX_HOSTS - matched.length)))].slice(0, MAX_HOSTS);
     if (!records.length) return "";
     const escape = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
-    const hosts = records.slice(-MAX_HOSTS).map(([key, record]) => {
+    const hosts = records.map(([key, record]) => {
       const label = key.startsWith("site:") ? key.slice(5) : key;
       const preferred = record.preferred ? ` preferred-route="${escape(record.preferred)}"` : "";
       const outcomes = record.outcomes.slice(-4).map((item) => {

@@ -575,7 +575,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     case "model.resolve-metadata": {
       const models = await Promise.all(cmd.models.map(async ({ id, metadata }) => {
         const resolved = await services.settingsMetadataResolver.resolve({ provider: cmd.provider, model: id, config: { apiType: cmd.apiType, baseUrl: cmd.baseUrl, autoMetadata: true, modelMetadata: metadata } });
-        const map = resolved.thinkingLevelMap;
+        // Unknown reasoning support must offer the API format's levels; the resolver only forces "off" because no thinking is configured here.
+        const map = resolved.metadata.reasoning === undefined ? undefined : resolved.thinkingLevelMap;
         const google = cmd.apiType === "google" || cmd.apiType === "google-vertex";
         const thinkingLevels = thinkingLevelsForApi(cmd.apiType).filter((level) =>
           google && level === "xhigh" ? Boolean(map?.xhigh) : map?.[level === "none" ? "off" : level] !== null);

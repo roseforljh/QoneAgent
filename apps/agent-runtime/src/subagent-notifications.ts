@@ -84,6 +84,8 @@ export class SubagentNotificationCoordinator {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly inFlight = new Set<string>();
   private readonly ledgerRequested = new Set<string>();
+  /** The ledger-only prompt last handed to each session's model context. */
+  private readonly deliveredLedgers = new Map<string, string>();
   /** 实时写入 steering 队列但尚未确认被模型循环消费的通知 ID。 */
   private readonly liveQueued = new Map<string, Set<string>>();
 
@@ -120,9 +122,14 @@ export class SubagentNotificationCoordinator {
 
   pendingPrompt(sessionId: string): Delivery {
     const pending = this.repo.listPending(sessionId);
-    const ledger = this.ledgerPrompt(sessionId, false);
-    if (!pending.length) return { prompt: this.ledgerPrompt(sessionId), ids: [] };
-    return { prompt: buildSubagentNotificationPrompt(pending, ledger), ids: pending.map((notice) => notice.id) };
+    if (!pending.length) {
+      const ledger = this.ledgerPrompt(sessionId);
+      // An unchanged ledger is still in the model context; compaction requests it again.
+      if (!ledger || (ledger === this.deliveredLedgers.get(sessionId) && !this.ledgerRequested.has(sessionId))) return { ids: [] };
+      this.deliveredLedgers.set(sessionId, ledger);
+      return { prompt: ledger, ids: [] };
+    }
+    return { prompt: buildSubagentNotificationPrompt(pending, this.ledgerPrompt(sessionId, false)), ids: pending.map((notice) => notice.id) };
   }
 
   markDelivered(ids: string[]): void {
@@ -213,17 +220,18 @@ export class SubagentNotificationCoordinator {
   async flush(sessionId: string): Promise<boolean> {
     if (this.inFlight.has(sessionId)) return false;
     const delivery = this.pendingPrompt(sessionId);
-    const ledgerOnly = !delivery.prompt && this.ledgerRequested.has(sessionId);
-    const prompt = delivery.prompt ?? (ledgerOnly ? this.ledgerPrompt(sessionId) : undefined);
-    if (!prompt || !this.adapter.isRunning(sessionId)) { this.dispose(sessionId); return false; }
+    const prompt = delivery.prompt;
+    // A ledger that never reached the queue must be offered again on the next turn.
+    const undelivered = () => { if (prompt && !delivery.ids.length) this.deliveredLedgers.delete(sessionId); return false; };
+    if (!prompt || !this.adapter.isRunning(sessionId)) { this.dispose(sessionId); return undelivered(); }
     const activeRunId = this.adapter.activeRunId(sessionId);
-    if (!activeRunId) return false;
+    if (!activeRunId) return undelivered();
 
     this.inFlight.add(sessionId);
     try {
       // This path must remain synchronous through the actual Pi queue write.
       const accepted = this.adapter.queueSubagentUpdateNow(sessionId, prompt, activeRunId);
-      if (!accepted) return false;
+      if (!accepted) return undelivered();
       if (delivery.ids.length) {
         const tracked = this.liveQueued.get(sessionId) ?? new Set<string>();
         for (const id of delivery.ids) tracked.add(id);

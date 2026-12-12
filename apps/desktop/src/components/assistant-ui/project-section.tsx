@@ -9,7 +9,7 @@ import folderIcon from "../../assets/codex-icons/folder-light-16.svg";
 import folderOpenIcon from "../../assets/codex-icons/folder-open-light-16.svg";
 import plusIcon from "../../assets/codex-icons/plus-md-light-16.svg";
 import { memo, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
-import { createSidebarSessionsSelector, isSidebarSessionRunning } from "../../lib/sidebar-sessions";
+import { createSidebarSessionsSelector, isSidebarSessionRunning, recentSidebarSessions } from "../../lib/sidebar-sessions";
 import { SidebarContextMenu, SidebarEntityMenu, SidebarMenu } from "./sidebar-menu";
 import { useLocale } from "../../localization";
 import { groupProjectSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences } from "../../lib/sidebar-preferences";
@@ -22,7 +22,7 @@ import { cancelSessionPrefetch, prefetchSessionSnapshot } from "../../lib/sessio
 
 const rowButtonClass = "text-foreground/95 group-hover:text-foreground flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-start outline-none transition-colors";
 
-const SessionRow: FC<{ session: SessionInfo; dragGroup: string; fade?: "on" | "off"; accessory?: ReactNode }> = memo(({ session, dragGroup, fade, accessory }) => {
+const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "off"; accessory?: ReactNode }> = memo(({ session, dragGroup, fade, accessory }) => {
   const { t } = useLocale();
   // 仅订阅自身选中态布尔值，避免切换会话时触发全部侧栏会话行 O(N) 重渲染。
   const active = useStore((s) => s.currentSessionId === session.id);
@@ -61,7 +61,7 @@ const SessionRow: FC<{ session: SessionInfo; dragGroup: string; fade?: "on" | "o
       disabled={renaming}
     >
     <motion.div layout="position" data-active={active || undefined} data-fade={fade}
-      data-sidebar-drag-id={renaming ? undefined : session.id} data-sidebar-drag-kind="session" data-sidebar-drag-group={dragGroup}
+      data-sidebar-drag-id={renaming || !dragGroup ? undefined : session.id} data-sidebar-drag-kind="session" data-sidebar-drag-group={dragGroup}
       className={cn("q-sidebar-session-row group relative flex h-[30px] items-center rounded-[10px]", renaming && "bg-muted")}>
       {renaming ? (
         <input ref={inputRef} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={submitRename}
@@ -231,8 +231,12 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = me
   );
 });
 
+const RECENT_SESSION_LIMIT = 10;
+const DEFAULT_EXPANDED_SECTIONS = ["pinned", "recent", "projects", "chats"];
+
 interface ProjectGroupProps {
-  dragGroup: string;
+  /** Omitted for activity-ordered lists that cannot be rearranged. */
+  dragGroup?: string;
   label: string;
   workspaces: WorkspaceInfo[];
   sessionsByWorkspace: ReadonlyMap<string, SessionInfo[]>;
@@ -250,7 +254,7 @@ const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId
     <div>
       <div className="q-sidebar-section-row group/section relative flex h-7 items-center">
         <button type="button" className="q-sidebar-section-label text-muted-foreground hover:text-foreground flex min-w-0 flex-1 items-center gap-1 px-1.5 text-sm font-semibold transition-colors"
-          onClick={() => setSectionExpanded(sectionId, !open, ["pinned", "projects", "chats"])} aria-expanded={open}>
+          onClick={() => setSectionExpanded(sectionId, !open, DEFAULT_EXPANDED_SECTIONS)} aria-expanded={open}>
           <span>{label}</span>
           <ChevronDownIcon className={cn("size-3.5 shrink-0 transition-[transform,rotate,opacity] group-hover/section:opacity-100", open ? "opacity-0" : "-rotate-90 opacity-100")} />
         </button>
@@ -293,11 +297,16 @@ export const ProjectSection: FC = () => {
       sessionGroups: groupProjectSidebarSessions(sessions, workspaces.map((workspace) => workspace.id), sidebarPreferences),
     };
   }, [workspaces, sessions, pinnedWorkspaceIds, sidebarPreferences]);
+  const recent = useMemo(() => recentSidebarSessions(sessions, RECENT_SESSION_LIMIT), [sessions]);
   return (
     <div className="flex flex-col gap-4">
       {(pinned.length > 0 || sessionGroups.pinned.length > 0) && (
         <ProjectGroup sectionId="pinned" dragGroup="session:pinned" label={t("sidebar.pinnedProjects")} workspaces={pinned}
           sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={sessionGroups.pinned} emptyText={t("sidebar.noPinnedProjects")} />
+      )}
+      {recent.length > 0 && (
+        <ProjectGroup sectionId="recent" label={t("sidebar.recentSection")} workspaces={[]}
+          sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={recent} emptyText="" />
       )}
       <ProjectGroup sectionId="projects" dragGroup="session:projects" label={t("sidebar.projects")} workspaces={regular}
         sessionsByWorkspace={sessionGroups.byWorkspace} emptyText={t("sidebar.noProjects")}

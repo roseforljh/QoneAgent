@@ -21,11 +21,13 @@ beforeAll(() => {
     CustomEvent: dom.window.CustomEvent,
     KeyboardEvent: dom.window.KeyboardEvent,
     MutationObserver: dom.window.MutationObserver,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     requestAnimationFrame: (callback: FrameRequestCallback) => dom.window.setTimeout(() => callback(0), 0),
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   saved = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.defineProperty(dom.window.document, "fonts", { value: { ready: Promise.resolve() } });
   for (const [key, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }

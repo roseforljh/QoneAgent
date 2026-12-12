@@ -133,6 +133,7 @@
   transition: border-color .15s ease, background-color .15s ease;
 }
 .settings-sync-row[aria-checked="true"] .settings-sync-check { border-color: var(--foreground); background: var(--foreground); color: var(--background); }
+.settings-sync-row.is-removal[aria-checked="true"] .settings-sync-check { border-color: var(--destructive); background: var(--destructive); color: #fff; }
 .settings-sync-row code { max-width: 48%; }
 .settings-sync-dialog .settings-subdialog-footer { gap: 10px; margin-top: 0; padding-top: 18px; }
 

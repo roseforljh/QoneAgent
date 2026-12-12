@@ -174,7 +174,9 @@ test("the standalone Electron sidecar survives goal and journal write failures a
               await waitFor(() => journal.list().some(row => row.eventId === completed.eventId), "retry to save the original completion event");
               expect(settings.get("event.sequence")).toBeUndefined();
               live.$client.exec("DROP TRIGGER fail_event_sequence");
-              await waitFor(() => (settings.get<number>("event.sequence") ?? 0) > completed.sequence, "retry to save the sequence watermark");
+              // SettingsRepo caches reads per connection; the sidecar writes from another process.
+              const sequence = () => Number((live.$client.prepare("SELECT value FROM settings WHERE key = 'event.sequence'").get() as { value?: string } | undefined)?.value ?? 0);
+              await waitFor(() => sequence() > completed.sequence, "retry to save the sequence watermark");
               expect(journal.list().filter(row => row.eventId === completed.eventId)).toHaveLength(1);
             } finally { closeDb(live); }
             send({ type: "ping", requestId: "journal-recovered" });

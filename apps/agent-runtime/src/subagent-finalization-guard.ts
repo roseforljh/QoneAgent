@@ -50,6 +50,13 @@ export function installSubagentFinalizationGuard(
       remindersByRun.delete(runId);
       return previous;
     }
+    // Every child has ended and the model has already read each result: authorize here
+    // instead of discarding the written answer only to have it call finalize_response.
+    if (!dependencies.blocking.length && !dependencies.unacknowledged.length
+      && controller.finalize(runId, controller.list(ctx.eventSessionId).map((child) => child.runId)).ok) {
+      remindersByRun.delete(runId);
+      return previous;
+    }
     const active = () => dependencies!.blocking.filter((child) => ["created", "running", "waiting_approval", "paused"].includes(child.status));
     const running = active();
     if (running.length) {

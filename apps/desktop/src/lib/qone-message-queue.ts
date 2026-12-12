@@ -358,11 +358,14 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
       const wasRunning = callbacks.isRunning();
       if (wasRunning) controller.notifyBusy();
       try {
+        // After a stop, the new input is sent first; older queued items follow it.
+        const sendFirst = holdReasons.has("stopped");
         resumeAfterStop();
         const before = controller.adapter.items;
         controller.adapter.enqueue(message);
         const localId = findNewId(before, controller.adapter.items);
         if (localId) {
+          if (sendFirst) controller.adapter.move(localId, { lane: "queue", insertAfter: null });
           messages.set(localId, message);
           const persistentId = crypto.randomUUID();
           persistentIds.set(localId, persistentId);

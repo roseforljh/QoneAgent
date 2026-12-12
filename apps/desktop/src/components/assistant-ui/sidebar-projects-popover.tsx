@@ -39,6 +39,8 @@ function ProjectSessions({ workspace, onClose }: { workspace: WorkspaceInfo; onC
   const currentSessionId = useStore((state) => state.currentSessionId);
   const runningIds = useStore((state) => state.runningSessionIds);
   const subagentRunningIds = useStore((state) => state.subagentRunningSessionIds);
+  const compactionStatuses = useStore((state) => state.compactionStatuses);
+  const autoCompactionStatuses = useStore((state) => state.autoCompactionStatuses);
   const selectSession = useStore((state) => state.selectSession);
   const newSession = useStore((state) => state.newSessionInWorkspace);
   const preferences = useSidebarPreferences();
@@ -57,7 +59,7 @@ function ProjectSessions({ workspace, onClose }: { workspace: WorkspaceInfo; onC
     </div>
     <div className="q-project-popover-list">
       {loaded ? <ProjectSessionList sessions={projectSessions} currentSessionId={currentSessionId}
-        runningIds={[...runningIds, ...subagentRunningIds]} onSelect={(id) => { selectSession(id); onClose(); }} />
+        runningIds={[...runningIds, ...subagentRunningIds, ...Object.keys(compactionStatuses), ...Object.keys(autoCompactionStatuses)]} onSelect={(id) => { selectSession(id); onClose(); }} />
         : <SidebarLoadingSkeleton layout="list" />}
     </div>
   </>;

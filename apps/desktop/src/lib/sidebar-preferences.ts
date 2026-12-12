@@ -151,12 +151,15 @@ export const createSidebarPreferencesStore = (storage = createJSONStorage<Sideba
 }), {
   name: SIDEBAR_STORAGE_KEY,
   storage,
-  version: 1,
+  version: 2,
   // Old manual preferences permanently froze chats and appended new ones at the bottom.
   // Retain the saved order/pins, but restore activity sorting for those legacy records.
-  migrate: (saved) => {
+  // Version 2 adds the Recent section, which starts expanded for saved section states.
+  migrate: (saved, version) => {
     const preferences = parseSidebarPreferences(saved);
-    return { ...preferences, sort: preferences.sort === "manual" ? "recent" : preferences.sort };
+    const expandedSectionIds = version < 2 && preferences.sectionExpandedStateInitialized
+      ? [...new Set(["recent", ...preferences.expandedSectionIds])] : preferences.expandedSectionIds;
+    return { ...preferences, expandedSectionIds, sort: version < 1 && preferences.sort === "manual" ? "recent" : preferences.sort };
   },
   partialize: ({ collapsed, layout, sort, manualOrder, manualActivity, priorityIds, workspaceOrder, expandedWorkspaceIds, expandedSectionIds, workspaceExpandedStateInitialized, sectionExpandedStateInitialized }) => ({ collapsed, layout, sort, manualOrder, manualActivity, priorityIds, workspaceOrder, expandedWorkspaceIds, expandedSectionIds, workspaceExpandedStateInitialized, sectionExpandedStateInitialized }),
   merge: (saved, current) => ({ ...current, ...parseSidebarPreferences(saved) }),

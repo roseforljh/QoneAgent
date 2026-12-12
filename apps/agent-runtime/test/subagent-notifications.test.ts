@@ -74,6 +74,15 @@ test("compaction ledger delivery also enters Pi's queue synchronously", () => {
   expect(f.sent[0]).toContain("当前会话的子代理账本");
 });
 
+test("an unchanged ledger is sent once per context, and again after compaction asks for it", () => {
+  const f = fixture(true);
+  expect(f.coordinator.pendingPrompt("session").prompt).toContain("当前会话的子代理账本");
+  expect(f.coordinator.pendingPrompt("session").prompt).toBeUndefined();
+  f.coordinator.scheduleLedger("session");
+  expect(f.sent).toHaveLength(1);
+  expect(f.coordinator.pendingPrompt("session").prompt).toBeUndefined();
+});
+
 test("an idle parent keeps the notification pending for the next model run", async () => {
   const f = fixture(false);
   f.coordinator.enqueue({ sessionId: "session", subagentRunId: "child", version: 1, kind: "completed", title: "检查配置" });

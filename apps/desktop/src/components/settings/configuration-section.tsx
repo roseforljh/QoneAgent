@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "../../lib/desktop-bridge";
 import { hasDesktopBridge, useStore } from "../../store";
 import { QoneSelect } from "../ui/Select";
-import { Check, Globe2, LoaderCircle, Plus, Save, Trash2, X } from "lucide-react";
+import { Check, Globe2, LoaderCircle, Minus, Plus, Save, Trash2, X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { confirmDestructiveAction, getConfirmationRequest } from "../../lib/confirm-action";
 import { useLocale, type LocalizedMessage } from "../../localization";
@@ -76,8 +76,8 @@ function ModelSyncDialog({ open, fetched, existing, onClose, onAdd, onRemove }: 
         <div className="settings-tabs"><button type="button" className={cn(tab === "new" && "is-active")} onClick={() => setTab("new")}>{t("provider.newModels")} <em>{newModels.length}</em></button><button type="button" className={cn(tab === "missing" && "is-active")} onClick={() => setTab("missing")}>{t("provider.missingModels")} <em>{missingModels.length}</em></button><button type="button" className="settings-sync-select-all" disabled={!listed.length} onClick={toggleAll}>{t(allSelected ? "common.deselectAll" : "common.selectAll")}</button></div>
         <div className="settings-sync-list">
           {listed.map((model) => (
-            <button type="button" role="checkbox" aria-checked={isSelected(model.id)} className="settings-sync-row is-selectable" key={model.id} onClick={() => toggle(model.id)}>
-              <span className="settings-sync-check" aria-hidden="true">{isSelected(model.id) && <Check size={12} strokeWidth={3} />}</span>
+            <button type="button" role="checkbox" aria-checked={isSelected(model.id)} className={cn("settings-sync-row is-selectable", tab === "missing" && "is-removal")} key={model.id} onClick={() => toggle(model.id)}>
+              <span className="settings-sync-check" aria-hidden="true">{isSelected(model.id) && (tab === "missing" ? <Minus size={12} strokeWidth={3} /> : <Check size={12} strokeWidth={3} />)}</span>
               <span>{model.label}</span>{model.label !== model.id && <code>{model.id}</code>}
             </button>
           ))}

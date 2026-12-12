@@ -152,6 +152,33 @@ test("a steer cut off by a stop is answered after the run ends", async () => {
   expect(sent).toEqual(["answer this"]);
 });
 
+test("a message sent after a stop goes out before the paused queue", async () => {
+  let running = true;
+  const sent: string[] = [];
+  const queue = createQoneMessageQueue({
+    sessionId: "stop-send-first",
+    isRunning: () => running,
+    send: (item) => { sent.push(item.content[0]?.type === "text" ? item.content[0].text : ""); running = true; },
+    steer: async () => true,
+    sync: () => {},
+  });
+  queue.adapter.enqueue(message("queued"));
+  queue.pauseAfterStop();
+  running = false;
+  queue.controller.notifyIdle();
+  await flush();
+  expect(sent).toEqual([]);
+
+  queue.adapter.enqueue(message("new"));
+  await flush();
+  expect(sent).toEqual(["new"]);
+  expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["queued"]);
+  running = false;
+  queue.controller.notifyIdle();
+  await flush();
+  expect(sent).toEqual(["new", "queued"]);
+});
+
 test("accepted steering remains pending until Pi delivers the user turn", async () => {
   let persistentId = "";
   const queue = createQoneMessageQueue({

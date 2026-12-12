@@ -55,14 +55,20 @@ export function parseConversationSummary(output: string): { title: string; summa
  * 2. 结合会话摘要、用户笔记与已有观察/页面，一次调用产出总览、自动偏好、增量观察与主题页面。
  */
 export class MemoryConsolidator {
+  /** When the last overview rebuild was sent to the model in this process. */
+  private lastConsolidation?: number;
+  private deferredUntil?: number;
+
   constructor(
     private store: MemoryStore,
     private source: MemorySource,
     private now: () => number = Date.now,
     private chunkMaxChars?: number,
+    /** Minimum gap between overview rebuilds; conversation summaries still update every turn. */
+    private consolidateIntervalMs = 0,
   ) {}
 
-  async runOnce(complete: MemoryComplete, version: number, signal?: AbortSignal): Promise<{ changed: boolean; more: boolean }> {
+  async runOnce(complete: MemoryComplete, version: number, signal?: AbortSignal): Promise<{ changed: boolean; more: boolean; retryAt?: number }> {
     if (signal?.aborted || !this.store.authorized(version)) return { changed: false, more: false };
     const call = async (system: string, user: string, maxTokens: number) => {
       signal?.throwIfAborted();
@@ -74,7 +80,7 @@ export class MemoryConsolidator {
     const progress = await this.summarizeSettled(call, version);
     if (progress.more || signal?.aborted || !this.store.authorized(version)) return progress;
     const merged = await this.consolidate(call, version);
-    return { changed: progress.changed || merged, more: false };
+    return { changed: progress.changed || merged, more: false, retryAt: this.deferredUntil };
   }
 
   private async summarizeSettled(call: (s: string, u: string, n: number) => Promise<string>, version: number) {
@@ -127,6 +133,7 @@ export class MemoryConsolidator {
   }
 
   private async consolidate(call: (s: string, u: string, n: number) => Promise<string>, version: number): Promise<boolean> {
+    this.deferredUntil = undefined;
     const summaries = this.store.summaries();
     const notes = this.store.notes().filter((note) => !note.preference);
     const overview = this.store.overview();
@@ -156,6 +163,13 @@ export class MemoryConsolidator {
       eligible.map(({ id, workspaceId }) => [id, workspaceId]),
     ])).digest("hex");
     if (overview?.fingerprint === fingerprint) return prunedObs.changed || prunedPages.changed;
+    // The rebuild reads every recent summary; batch the changes of a busy period into one call.
+    const time = this.now();
+    if (this.lastConsolidation !== undefined && time - this.lastConsolidation < this.consolidateIntervalMs) {
+      this.deferredUntil = this.lastConsolidation + this.consolidateIntervalMs;
+      return prunedObs.changed || prunedPages.changed;
+    }
+    this.lastConsolidation = time;
 
     const evidence = new Map<string, PreferenceEvidence>();
     for (const { id, workspaceId } of eligible) {

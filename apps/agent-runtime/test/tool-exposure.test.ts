@@ -113,10 +113,31 @@ test("defers built-in browser tools while keeping direct web search/fetch MCP to
   expect((loadout.tools[1] as { exposure?: string }).exposure).toBeUndefined();
   expect((loadout.tools[2] as { exposure?: string }).exposure).toBe("deferred");
   expect((loadout.tools[3] as { exposure?: string }).exposure).toBe("deferred");
-  expect((loadout.tools[4] as { exposure?: string }).exposure).toBeUndefined();
+  // Exa already supplies the declared search tool; a second search provider loads on demand.
+  expect((loadout.tools[4] as { exposure?: string }).exposure).toBe("deferred");
   expect(loadout.namespaces).toContain("- browser:");
   expect(loadout.namespaces).toContain("MCP server exa (claude-123), connected.");
   expect(loadout.namespaces).toContain("External browser fallback MCP server playwright (claude-pw)");
+  expect((applyToolExposure([customWebSearch]).tools[0] as { exposure?: string }).exposure).toBeUndefined();
+});
+
+test("declares one web search and one fetch tool across providers; crawlers stay deferred", () => {
+  const dummy: ToolDefinition["execute"] = async () => ({ content: [], details: {} });
+  const mcp = (server: string, raw: string, props: Record<string, ReturnType<typeof Type.String>>) => ({
+    name: `mcp_${server}_${raw}`, qoneToolName: `mcp:${server}:${raw}`, label: raw, description: raw,
+    parameters: Type.Object(props), execute: dummy,
+  }) as ToolDefinition;
+  const tools = [
+    mcp("fc", "firecrawl_scrape", { url: Type.String() }),
+    mcp("fc", "firecrawl_search", { query: Type.String() }),
+    mcp("fc", "firecrawl_crawl", { url: Type.String() }),
+    mcp("exa", "web_search_exa", { query: Type.String() }),
+    mcp("exa", "web_fetch_exa", { urls: Type.String() }),
+  ];
+  const exposure = applyToolExposure(tools).tools.map((tool) => (tool as { exposure?: string }).exposure ?? "direct");
+  expect(exposure).toEqual(["deferred", "deferred", "deferred", "direct", "direct"]);
+  expect(applyToolExposure(tools.slice(0, 3)).tools.map((tool) => (tool as { exposure?: string }).exposure ?? "direct"))
+    .toEqual(["direct", "direct", "deferred"]);
 });
 
 test("Codemode discovers a deferred MCP tool and filters a batch in one model round trip", async () => {

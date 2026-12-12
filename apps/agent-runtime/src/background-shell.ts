@@ -100,7 +100,7 @@ export class BackgroundShellJobs {
         background: Type.Optional(Type.Boolean({ description: "Run without waiting. Returns a jobId at once. Do not sleep or poll for it; continue independent work or end your turn and the result will wake this conversation automatically when it finishes." })),
       }) as never,
       promptGuidelines: [...guidelines,
-        "For a command that may run longer than about a minute (builds, installs, long tests, downloads, servers), set background: true. Never run Start-Sleep, sleep, timeout, or polling loops waiting for a background command; doing so blocks automatic delivery. Continue unrelated work, or end your turn immediately so the finished result can wake this conversation automatically.",
+        "For a command that may run longer than about a minute (builds, installs, long tests, downloads, servers), set background: true; sleeping or polling for it blocks automatic delivery.",
       ],
       execute: async (toolCallId, params, signal, onUpdate, ctx) => {
         const { background, ...input } = params as ShellInput & { background?: boolean };

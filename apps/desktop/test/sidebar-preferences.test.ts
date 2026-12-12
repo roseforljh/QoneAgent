@@ -91,6 +91,22 @@ test("workspace ordering tolerates deleted projects, new projects and malformed 
   expect(workspaces.map((item) => item.id)).toEqual(["a", "b", "new"]);
 });
 
+test("saved v1 section state gains an expanded Recent section and keeps a manual sort", async () => {
+  const saved = new Map<string, string>([[SIDEBAR_STORAGE_KEY, JSON.stringify({
+    state: { ...parseSidebarPreferences(null), sort: "manual", expandedSectionIds: ["pinned"], sectionExpandedStateInitialized: true },
+    version: 1,
+  })]]);
+  const storage = createJSONStorage<SidebarPreferences>(() => ({
+    getItem: (key) => saved.get(key) ?? null,
+    setItem: (key, value) => { saved.set(key, value); },
+    removeItem: (key) => { saved.delete(key); },
+  }));
+  const restored = createSidebarPreferencesStore(storage);
+  await restored.persist.rehydrate();
+  expect(restored.getState().expandedSectionIds).toEqual(["recent", "pinned"]);
+  expect(restored.getState().sort).toBe("manual");
+});
+
 test("project and section expansion survive reload independently", async () => {
   const saved = new Map<string, string>();
   const storage = createJSONStorage<SidebarPreferences>(() => ({

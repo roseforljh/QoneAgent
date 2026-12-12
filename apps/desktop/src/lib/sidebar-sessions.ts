@@ -2,8 +2,14 @@ import type { SessionInfo } from "@qone/protocol";
 import type { AgentState } from "../store";
 import { sessionActivityAt } from "./session-recency";
 
-export function isSidebarSessionRunning(state: Pick<AgentState, "runningSessionIds" | "subagentRunningSessionIds">, sessionId: string) {
-  return state.runningSessionIds.includes(sessionId) || state.subagentRunningSessionIds.includes(sessionId);
+export function isSidebarSessionRunning(state: Pick<AgentState, "runningSessionIds" | "subagentRunningSessionIds" | "compactionStatuses" | "autoCompactionStatuses">, sessionId: string) {
+  return state.runningSessionIds.includes(sessionId) || state.subagentRunningSessionIds.includes(sessionId)
+    || Boolean(state.compactionStatuses[sessionId] || state.autoCompactionStatuses[sessionId]);
+}
+
+/** The latest chats by user activity across every project, newest first. */
+export function recentSidebarSessions<T extends Pick<SessionInfo, "updatedAt" | "lastUserMessageAt" | "createdAt">>(sessions: readonly T[], limit: number): T[] {
+  return [...sessions].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a) || b.createdAt - a.createdAt).slice(0, limit);
 }
 
 export function createSidebarSessionsSelector() {

@@ -36,7 +36,7 @@ send({ type: "workspace.list", requestId: "4" });
 send({ type: "workspace.upsert", requestId: "5", name: "smoke", path: sandbox });
 send({ type: "skills.list", requestId: "6", cwd: sandbox });
 send({ type: "model.upsert", requestId: "7", config: { provider: "demo", model: "demo", config: { apiKey: "plaintext" } } });
-send({ type: "model.resolve-metadata", requestId: "8", provider: "demo", apiType: "codex", baseUrl: "https://example.test", models: [{ id: "smoke-model", metadata: { contextWindow: 64_000, maxTokens: 4_096, reasoning: true, reasoningOptions: [{ type: "effort", values: ["low", "high"] }] } }] });
+send({ type: "model.resolve-metadata", requestId: "8", provider: "demo", apiType: "codex", baseUrl: "https://example.test", models: [{ id: "smoke-model", metadata: { contextWindow: 64_000, maxTokens: 4_096, reasoning: true, reasoningOptions: [{ type: "effort", values: ["low", "high"] }] } }, { id: "smoke-unknown-model" }] });
 send({ type: "future.command", requestId: "9" });
 await proc.stdin.flush();
 
@@ -87,7 +87,7 @@ while (Date.now() < deadline && (pongs < 1 || reachChannels < 1 || sessions < 2 
     if (msg.type === "error" && ["missing-workspace", "unknown-workspace"].includes(msg.requestId)) rejectedSessions.add(msg.requestId);
     if (msg.type === "workspace.list" || msg.type === "skills.list") catalogs++;
     if (msg.type === "error" && msg.requestId === "7") secretRejections++;
-    if (msg.type === "model.metadata-resolved" && msg.requestId === "8" && msg.models?.[0]?.metadata?.contextWindow === 64_000 && msg.models?.[0]?.thinkingLevels?.join(",") === "none,minimal,low,medium,high,xhigh,max" && msg.models?.[0]?.sources?.contextWindow === "provider") metadataResolved++;
+    if (msg.type === "model.metadata-resolved" && msg.requestId === "8" && msg.models?.[0]?.metadata?.contextWindow === 64_000 && msg.models?.[0]?.thinkingLevels?.join(",") === "low,high" && msg.models?.[0]?.sources?.contextWindow === "provider" && msg.models?.[1]?.thinkingLevels?.join(",") === "none,minimal,low,medium,high,xhigh,max") metadataResolved++;
     if (msg.type === "error" && msg.requestId === "9" && msg.message?.includes("unsupported command")) unsupportedRejected++;
   }
 }

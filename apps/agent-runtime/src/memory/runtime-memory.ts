@@ -23,6 +23,9 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
   };
   const memory = new MemoryService({
     store: new MemoryStore(settingsRepo), modelId, complete, onChange, onError,
+    // Conversation summaries update after every turn; the full overview rebuild, which
+    // reads every recent summary, runs at most once per interval.
+    consolidateIntervalMs: 10 * 60_000,
     source: {
       candidates: () => {
         const active = runRepo.activeSessionIds();

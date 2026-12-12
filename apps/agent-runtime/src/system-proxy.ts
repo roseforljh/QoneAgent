@@ -39,7 +39,7 @@ export function installSystemProxy(resolveProxy: ResolveProxy) {
   const router = direct.compose(() => (options, handler) => {
     if (typeof handler.onRequestStart !== "function") return legacy.dispatch(options, handler);
     if (!options.origin) return direct.dispatch(options, handler);
-    const url = new URL(options.origin);
+    const url = new URL(String(options.origin));
     const pending = new AbortController();
     let upstream: Dispatcher.DispatchController | undefined;
     const controller: Dispatcher.DispatchController = {
@@ -104,7 +104,7 @@ export function installDesktopSystemProxy() {
     pending.set(id, finish);
     if (signal?.aborted || !process.send || !process.connected) return cancel();
     signal?.addEventListener("abort", cancel, { once: true });
-    process.send({ type: "network.proxy.resolve", id, origin }, error => { if (error) cancel(); });
+    process.send({ type: "network.proxy.resolve", id, origin }, (error: Error | null) => { if (error) cancel(); });
   }));
   Object.assign(process.env, toolProxyEnvironment(process.env));
   delete process.env[toolProxyEnvironmentKey];

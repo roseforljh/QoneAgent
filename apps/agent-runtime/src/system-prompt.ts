@@ -53,6 +53,7 @@ const LEGACY_DEFAULT_HASHES: Record<string, readonly string[]> = {
   "09-codemode.md": [
     "77d7f64d895c0525da9bf27bf45a0350fd3ef604db8aa3cd255ca1c8db5c4b64",
     "49f5fb18d0b0ce3995d5c6534473c86772cb93877ba9b96c07936e05151cd532",
+    "97de0dfebaaa17528194c10c4a14d57dcc59200d9c018966aae82737a7389951",
   ],
   "10-command-execution.md": [
     "514e3f7283d3c1967d43869f77fef42c48baaaa998921f8a7178debd5f6ad92b",

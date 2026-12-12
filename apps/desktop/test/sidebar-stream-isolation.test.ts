@@ -1,8 +1,22 @@
 import { expect, test } from "bun:test";
 import type { SessionInfo, SubagentRunInfo } from "@qone/protocol";
-import { createSidebarSessionsSelector } from "../src/lib/sidebar-sessions";
+import { createSidebarSessionsSelector, isSidebarSessionRunning, recentSidebarSessions } from "../src/lib/sidebar-sessions";
 import { createSubagentImagesSelector } from "../src/lib/subagent-images";
 import { createSubagentMediaSelector, subagentImageGenerations } from "../src/lib/subagent-image-generations";
+
+test("recent section lists the ten latest chats across projects, newest first", () => {
+  const sessions: SessionInfo[] = Array.from({ length: 12 }, (_, i) => ({ id: `s${i}`, title: `s${i}`, workspaceId: i % 2 ? "a" : undefined, createdAt: 1, updatedAt: 100 + i }));
+  sessions[0] = { ...sessions[0]!, lastUserMessageAt: 999 };
+  expect(recentSidebarSessions(sessions, 10).map((item) => item.id)).toEqual(["s0", "s11", "s10", "s9", "s8", "s7", "s6", "s5", "s4", "s3"]);
+});
+
+test("sidebar spins while a chat compacts its context after the run ended", () => {
+  const idle = { runningSessionIds: [], subagentRunningSessionIds: [], compactionStatuses: {}, autoCompactionStatuses: {} };
+  expect(isSidebarSessionRunning(idle, "a")).toBe(false);
+  expect(isSidebarSessionRunning({ ...idle, compactionStatuses: { a: { requestId: "r", throughMessageId: "m", startedAt: 1 } } }, "a")).toBe(true);
+  expect(isSidebarSessionRunning({ ...idle, autoCompactionStatuses: { a: { id: "c", runId: "run", throughMessageId: "m", startedAt: 1 } } }, "a")).toBe(true);
+  expect(isSidebarSessionRunning({ ...idle, autoCompactionStatuses: { a: { id: "c", runId: "run", throughMessageId: "m", startedAt: 1 } } }, "b")).toBe(false);
+});
 
 test("assistant activity leaves sidebar summaries stable, while user activity and title/project changes update only their row", () => {
   const sessions: SessionInfo[] = ["a", "b"].map((id) => ({ id, title: id, workspaceId: "project", createdAt: 1, updatedAt: 2, lastUserMessageAt: 2 }));

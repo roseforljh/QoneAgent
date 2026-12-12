@@ -24,7 +24,7 @@ test("Codemode recommends direct calls and preserves Windows paths using raw tem
         const system = context.messages.filter((message) => message.role === "system");
         expect(system.flatMap((message) => message.toolsAdded ?? []).map(({ name }) => name)).toContain("powershell");
         const guidance = JSON.stringify(system);
-        expect(guidance).toContain("call that tool directly");
+        expect(guidance).toContain("commands directly");
         expect(guidance).toContain("String.raw");
         expect(guidance).toContain("Promise.allSettled");
         return fauxAssistantMessage(fauxToolCall("codemode", { code: script() }));
