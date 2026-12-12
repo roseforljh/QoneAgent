@@ -29,6 +29,7 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
       if (event === "before_agent_start") listTools = handler;
     },
     getAllTools: () => [...callable.map((tool) => ({ ...tool, exposure: "codemode" })), { name: "codemode", exposure: "model-only" }],
+    getPendingNamespaces: () => [],
     getActiveTools: () => ["codemode"],
     getSettings: () => ({ codemode: { mode: "on" } }),
     appendEntry: (customType: string, data: unknown) => {

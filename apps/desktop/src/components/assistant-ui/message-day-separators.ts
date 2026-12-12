@@ -8,11 +8,13 @@ function localDay(date: Date) {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 
-/** Dates follow the last visible row of each past day; a paired turn starts on its user's date. */
+/** Dates follow the last visible row of each past day; a paired turn starts on its user's date.
+ * A running last turn gets its trailing date only after it finishes. */
 export function messageDaySeparators(
   messages: readonly DatedPairableMessage[],
   pairedUserIdByAssistant: ReadonlyMap<string, string>,
   today = new Date(),
+  running = false,
 ) {
   const byId = new Map(messages.map((message) => [message.id, message]));
   const pairedUserIds = new Set(pairedUserIdByAssistant.values());
@@ -30,7 +32,7 @@ export function messageDaySeparators(
     }
     previous = { id: message.id, date, day };
   }
-  if (previous && previous.day !== todayDay) separators.set(previous.id, previous.date);
+  if (previous && !running && previous.day !== todayDay) separators.set(previous.id, previous.date);
 
   return separators;
 }

@@ -16,6 +16,7 @@ import { normalizeSubagentConfig } from "./subagents.js";
 import { type SessionCompactionCheckpoint } from "./session-compaction.js";
 import { globalInstructionsDirectory, globalInstructionsPath, readGlobalInstructions, writeGlobalInstructions } from "./global-instructions.js";
 import type { runtimeCommandServices } from "./index.js";
+import { settleFailedGoalRun } from "./goal-policy.js";
 
 /** A conversation turn is starting, running or compacting; a new turn must wait. */
 export function sessionHasActiveRun(services: ReturnType<typeof runtimeCommandServices>, sessionId: string): boolean {
@@ -853,14 +854,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.emit(cancelled ? "agent.cancelled" : "agent.failed", cancelled
             ? (assistantMessage ? { message: { id: assistantMessage.id, role: assistantMessage.role, content: assistantMessage.content, parts: parts, runId: assistantMessage.runId, createdAt: assistantMessage.createdAt } } : {})
             : runtimeErrorInfo(err), cmd.sessionId, run.id);
-          if (goal && !cancelled) {
-            const current = services.goalRepo.get(goal.id);
-            if (current?.status === "active" && current.epoch === goal.epoch) {
-              const updated = services.goalRepo.update(goal.id, { status: "blocked", stopReason: String(err) });
-              services.goalRepo.event(goal.id, cmd.sessionId, "error", { error: String(err) }, run.id);
-              services.publishGoal(updated);
-            }
-          }
+          if (goal && !cancelled) settleFailedGoalRun(services, goal, run.id, String(err));
           services.subagentNotificationCoordinator?.releaseUnconfirmedLive?.(cmd.sessionId);
           services.backgroundShell?.onRunEnded?.(cmd.sessionId, cancelled ? "cancelled" : "failed");
         }).catch((error) => {

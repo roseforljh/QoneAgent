@@ -645,6 +645,7 @@ export class GoalRepo {
   event(goalId: string, sessionId: string, type: string, payload: unknown, runId?: string) {
     this.db.insert(goalEvents).values({ id: crypto.randomUUID(), goalId, sessionId, runId: runId ?? null, type, payload: JSON.stringify(payload ?? {}), createdAt: Date.now() }).run();
   }
+  eventRunIds(goalId: string, type: string) { return new Set(this.db.select({ runId: goalEvents.runId }).from(goalEvents).where(and(eq(goalEvents.goalId, goalId), eq(goalEvents.type, type))).all().map((row) => row.runId)); }
 }
 
 export interface GoalRunOptions {

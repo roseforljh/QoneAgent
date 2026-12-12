@@ -29,8 +29,7 @@ import { mkdirSync } from "node:fs";
 import { GeneratedArtifacts } from "./generated-artifacts.js";
 import { FileDelivery } from "./file-delivery.js";
 import { ProjectResources } from "./project-resources.js";
-
-
+import { GOAL_BLOCKED_TURNS, goalContinuationPrompt, recordGoalBlocker } from "./goal-policy.js";
 
 import { ModelMetadataResolver } from "./model-resolver.js";
 import { BrowserSyncService, createEmbeddedOpenCliRunner } from "./browser-sync.js";
@@ -639,7 +638,8 @@ const currentGoalForTool = (sessionId: string, goalId: string, epoch: number, ru
     return updated;
   },
    blocked: (sessionId, goalId, epoch, runId, reason, evidence) => {
-     currentGoalForTool(sessionId, goalId, epoch, runId);
+    const turns = recordGoalBlocker(goalRepo, runRepo, currentGoalForTool(sessionId, goalId, epoch, runId), runId, { reason, evidence });
+    if (turns < GOAL_BLOCKED_TURNS) return { status: "active", blocked: false, consecutiveBlockedTurns: turns, requiredTurns: GOAL_BLOCKED_TURNS, instruction: "The blocker is recorded and the goal stays active. Set the blocked step aside and keep making progress on every other part of the goal in this turn. Report the blocker again only if it still stops all useful progress in the next goal turn." };
     const updated = goalRepo.update(goalId, { status: "blocked", waitingReason: null, waitingUntil: null, stopReason: `${reason}\n${evidence}` });
      goalRepo.event(goalId, sessionId, "blocked", { reason, evidence }, runId);
     publishGoal(updated);
@@ -941,7 +941,7 @@ function scheduleGoalContinuation(sessionId: string, goalId: string, epoch: numb
     // 走内部调用以拦截并发竞态产生的 active run 冲突，避免向前端弹出无主错误横幅；真实错误仍抛出上报。
     const error = await runInternal({
       type: "agent.run", requestId: crypto.randomUUID(), sessionId,
-      message: `Continue working toward the goal. Inspect the current state, make the next useful changes, and call goal_complete only when the goal is fully verified. If a real blocker prevents progress, call goal_blocked with evidence.\n\nGoal: ${goal.objective}`,
+      message: goalContinuationPrompt(goal.objective),
       goal: true, goalContinuation: true, ...options,
     });
     if (!error) return;

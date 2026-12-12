@@ -392,7 +392,7 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
       stats={[]}
       renderStep={(_, index) => <ToolCallEntry part={executedToolParts[index]} step={steps[index]} prepared={preparedIds.has(executedToolParts[index]?.toolCallId ?? "")} messageRunning={messageRunning} />}
       children={details}
-      className="q-tool-timeline max-w-2xl"
+      className="q-tool-timeline"
       fullActiveLabel={liveFullActiveLabel}
       activeLabel={liveActiveLabel}
       reasoningPreview={showingReasoningPreview ? reasoningPreview : undefined}

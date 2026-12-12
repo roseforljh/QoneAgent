@@ -1,6 +1,38 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { StdioClientTransport, type StdioServerParameters } from "@modelcontextprotocol/client/stdio";
+
+/** 宿主未完成 close() 即退出时，需要同步按树清理的 Windows MCP 子进程 PID。 */
+const liveWindowsPids = new Set<number>();
+let windowsExitHookInstalled = false;
+
+function taskkillPath(): string {
+  return path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+}
+
+function installWindowsExitHook(): void {
+  if (windowsExitHookInstalled) return;
+  windowsExitHookInstalled = true;
+  process.once("exit", () => {
+    if (liveWindowsPids.size === 0) return;
+    const pidArgs = [...liveWindowsPids].flatMap((pid) => ["/PID", String(pid)]);
+    liveWindowsPids.clear();
+    // 宿主异常退出时 libuv Job 仅保证结束直接子进程，包装层下的孙进程会逃逸，退出前同步按树清理。
+    try {
+      spawnSync(taskkillPath(), ["/F", "/T", ...pidArgs], { stdio: "ignore", timeout: 2_000, windowsHide: true });
+    } catch {}
+  });
+}
+
+function destroyResidualPipes(child: ChildProcess | undefined, stderrStream: unknown): void {
+  for (const stream of [child?.stdin, child?.stdout, child?.stderr, stderrStream]) {
+    if (stream && typeof (stream as { destroy?: unknown }).destroy === "function") {
+      try {
+        (stream as { destroy: () => void }).destroy();
+      } catch {}
+    }
+  }
+}
 
 /**
  * The SDK's `close()` signals only the direct child. On Windows a stdio MCP
@@ -24,22 +56,45 @@ export class TreeKillingStdioTransport extends StdioClientTransport {
     });
   }
 
-  close(): Promise<void> {
+  private childProcess(): ChildProcess | undefined {
+    return (this as unknown as { _process?: ChildProcess })._process;
+  }
+
+  override async start(): Promise<void> {
+    await super.start();
+    const child = this.childProcess();
+    const pid = child?.pid ?? this.pid;
+    if (process.platform === "win32" && pid && (!child || (child.exitCode === null && child.signalCode === null))) {
+      installWindowsExitHook();
+      liveWindowsPids.add(pid);
+      // 必须在子进程 exit 时立即移除：Windows 会复用已退出 PID，且 taskkill /T 无法追溯已退出进程的子树。
+      child?.once("exit", () => liveWindowsPids.delete(pid));
+    }
+  }
+
+  override close(): Promise<void> {
     return this.closing ??= this.closeTree();
   }
 
   private async closeTree(): Promise<void> {
-    const pid = this.pid;
-    if (pid && process.platform === "win32") {
-      await killWindowsTree(pid);
+    const child = this.childProcess();
+    const pid = child?.pid ?? this.pid;
+    try {
+      if (pid && process.platform === "win32") {
+        await killWindowsTree(pid);
+      }
+      await super.close();
+    } finally {
+      if (pid) liveWindowsPids.delete(pid);
+      // 逃逸的孙进程可能继续持有继承的 stdio 管道，关闭结束后主动销毁流引用避免句柄滞留。
+      destroyResidualPipes(child, this.stderr);
     }
-    await super.close();
   }
 }
 
 function killWindowsTree(pid: number): Promise<void> {
   return new Promise((resolve) => {
-    const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+    const taskkill = taskkillPath();
     let killer;
     try {
       killer = spawn(taskkill, ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });

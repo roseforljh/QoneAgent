@@ -9,6 +9,7 @@ import { generatedSessionTitle, provisionalSessionTitle } from "./session-title.
 import { artifactInfo } from "./file-delivery.js";
 import { sessionBusyError, sessionHasActiveRun, truncateSessionFromMessage } from "./runtime-commands.js";
 import type { runtimeCommandServices } from "./index.js";
+import { goalContinuationPrompt } from "./goal-policy.js";
 
 export async function handleSessionCommand(cmd: RuntimeCommand, services: ReturnType<typeof runtimeCommandServices>): Promise<boolean> {
   switch (cmd.type) {
@@ -352,7 +353,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         return true;
       }
       const options = services.goalRepo.getOptions(goal.id);
-      await services.handle({ type: "agent.run", requestId: cmd.requestId, sessionId: cmd.sessionId, message: `Continue working toward the goal. Re-check the current state, make the next useful changes, and call goal_complete when the goal is fully verified.\n\nGoal: ${updated.objective}`, goal: true, goalContinuation: true, ...options });
+      await services.handle({ type: "agent.run", requestId: cmd.requestId, sessionId: cmd.sessionId, message: goalContinuationPrompt(updated.objective), goal: true, goalContinuation: true, ...options });
       return true;
     }
 

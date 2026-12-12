@@ -7,6 +7,7 @@ import { createAttachmentAudioTool, createAttachmentFrameTool, createVideoDownlo
 import { createDouyinTools } from "./douyin-tools.js";
 import { createAppMediaTools } from "./app-media-tools.js";
 import { createActivityTitleTool } from "./activity-title-tool.js";
+import { GOAL_BLOCKED_TURNS } from "./goal-policy.js";
 import { runtimeError } from "./runtime-localization.js";
 import { downloadDouyinVideo } from "./video-download.js";
 import type { DouyinBridge } from "./douyin-bridge.js";
@@ -89,7 +90,7 @@ function createGoalTools(host: GoalToolHost | undefined, eventSessionId: string,
     parameters: Type.Object({ summary: Type.String({ minLength: 1 }) }),
     execute: async (_toolCallId, params) => ({ content: [{ type: "text", text: JSON.stringify(bridge.complete(eventSessionId, goalId, goalEpoch, goalRunId, (params as { summary: string }).summary)) }], details: {} }),
   }, {
-    name: "goal_blocked", label: "Block goal", description: "Report a real external or technical blocker with evidence.",
+    name: "goal_blocked", label: "Block goal", description: `Report that the goal cannot progress at all without user input or an external change, with evidence. Not for work that is hard, slow, unfinished, or has other parts left to do. It takes effect only after the same blocker is reported in ${GOAL_BLOCKED_TURNS} consecutive goal turns; until then the goal stays active and you keep working.`,
     parameters: Type.Object({ reason: Type.String({ minLength: 1 }), evidence: Type.String({ minLength: 1 }) }),
     execute: async (_toolCallId, params) => { const input = params as { reason: string; evidence: string }; return { content: [{ type: "text", text: JSON.stringify(bridge.blocked(eventSessionId, goalId, goalEpoch, goalRunId, input.reason, input.evidence)) }], details: {} }; },
   }, {

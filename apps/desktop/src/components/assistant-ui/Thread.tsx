@@ -150,7 +150,8 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
     return undefined;
   }, [threadMessages, errorMessageId]);
   const dayMessages = threadMessages as unknown as Parameters<typeof messageDaySeparators>[0];
-  const daySeparators = useMemo(() => messageDaySeparators(dayMessages, pairedUserIdByAssistant, today), [dayMessages, pairedUserIdByAssistant, today]);
+  const threadRunning = useAuiState((state) => state.thread.isRunning);
+  const daySeparators = useMemo(() => messageDaySeparators(dayMessages, pairedUserIdByAssistant, today, threadRunning), [dayMessages, pairedUserIdByAssistant, today, threadRunning]);
   const dayFormatter = useMemo(() => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }), [locale]);
   const messageRenderState = useMemo(() => ({
     sessionBoundary: session?.sideChat?.boundaryMessageId,
