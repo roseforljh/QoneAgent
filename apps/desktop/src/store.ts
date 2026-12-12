@@ -10,10 +10,9 @@ import { isolateBackgroundSubscriptions } from "./lib/store-subscriptions";
 import { invoke } from "./lib/desktop-bridge";
 import { getQoneMessageQueue } from "./lib/qone-message-queue";
 import { plainInlineQuotes } from "./lib/inline-quote";
-import { applyAssistantToolEvent, applyReasoningDelta, parseMcpCommand, DEFAULT_SUBAGENT_RUNTIME, REMOVED_BUILTIN_SUBAGENT_IDS, SKILL_CATALOG_TIMEOUT, type AssistantMessagePart, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type BrowserSyncStatus, type ReachChannelInfo, type SessionInfo, type SessionSearchResult, type MessageAttachmentInfo, type MessageQuoteInfo, type QueueItemInfo, type WorkspaceInfo, type WorkspaceFileInfo, type WorkspaceGitEntry, type ModelConfigInfo, type SkillInfo, type PluginInfo, type McpServerInfo, type RunInfo, type ArtifactInfo, type PermissionRuleInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentConfigInfo, type SubagentRunInfo, type SubagentNotificationInfo, type GoalInfo, type BackgroundShellJobInfo } from "@qone/protocol";
-import { DEFAULT_RUN_PERMISSION_MODE, loadNewSessionRunOptions, loadRunOptions, loadWorkspaceServerIds, saveNewSessionRunOptions, saveRunOptions, withWorkspaceServers, withRunOptionDefaults, type SessionRunOptions } from "./lib/run-options";
+import { applyAssistantToolEvent, applyReasoningDelta, parseMcpCommand, DEFAULT_SUBAGENT_RUNTIME, REMOVED_BUILTIN_SUBAGENT_IDS, SKILL_CATALOG_TIMEOUT, type AssistantMessagePart, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type BrowserSyncStatus, type ReachChannelInfo, type SessionInfo, type SessionSearchResult, type MessageAttachmentInfo, type MessageQuoteInfo, type QueueItemInfo, type WorkspaceInfo, type WorkspaceFileInfo, type WorkspaceGitEntry, type ModelConfigInfo, type SkillInfo, type PluginInfo, type McpServerInfo, type RunInfo, type ArtifactInfo, type PermissionRuleInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentConfigInfo, type SubagentRunInfo, type SubagentNotificationInfo, type GoalInfo, type BackgroundShellJobInfo } from "@qone/protocol";
+import { currentRunOptions, loadNewSessionRunOptions, loadRunOptions, loadWorkspaceServerIds, saveNewSessionRunOptions, saveRunOptions, withWorkspaceServers, withRunOptionDefaults, type SessionRunOptions } from "./lib/run-options";
 import { updateConversationServers, updateWorkspaceServers } from "./store/server-options";
-import { defaultThinkingForModel, normalizeThinkingLevel } from "./lib/model-settings";
 import { getLanguageSetting, resolveLocale, translate, translateCurrent as t } from "./localization";
 import { trackWorkspaceRequest, untrackWorkspaceRequest, useWorkspaceViewStore } from "./lib/workspace-view-state";
 import { getPendingTruncate } from "./lib/user-message-edit";
@@ -724,14 +723,8 @@ export const useStore = create<AgentState>((set, get, api) => {
       runs: replaceIndex >= 0 ? s.runs.filter((run) => keptRunIds.has(run.id)) : s.runs,
       titleGeneratingSessionIds: shouldGenerateTitle && !s.titleGeneratingSessionIds.includes(sid) ? [...s.titleGeneratingSessionIds, sid] : s.titleGeneratingSessionIds,
     }));
-    const options = get().runOptionsBySession[sid];
-    const model = options?.modelId ?? get().selectedModelId;
-    const modelConfig = get().modelConfigs.find((item) => item.id === model)?.config;
-    const apiType = modelConfig?.apiType as ProviderApiType | undefined;
-    const requestedThinking = model ? options?.thinkingByModel?.[model] : undefined;
-    const thinking = model ? normalizeThinkingLevel(requestedThinking ?? defaultThinkingForModel(modelConfig, apiType), apiType, modelConfig?.supportedThinkingLevels) : undefined;
-    const permissionMode = options?.permissionMode ?? DEFAULT_RUN_PERMISSION_MODE;
-    serverIds ??= [...(options?.serverIds ?? [])];
+    const { model, thinking, permissionMode, serverIds: selectedServerIds } = currentRunOptions(get(), sid);
+    serverIds ??= selectedServerIds;
     const requestId = rid();
     pendingAgentRuns.set(requestId, { requestId, sessionId: sid, userMessageId: messageId, queueItemId });
     const dispatchRun = () => {
@@ -787,7 +780,7 @@ export const useStore = create<AgentState>((set, get, api) => {
   },
 
   pauseGoal: (sessionId = get().currentSessionId) => { if (sessionId) void get().send({ type: "goal.pause", requestId: rid(), sessionId }); },
-  resumeGoal: (sessionId = get().currentSessionId) => { if (sessionId) void get().send({ type: "goal.resume", requestId: rid(), sessionId }); },
+  resumeGoal: (sessionId = get().currentSessionId) => { if (sessionId) void get().send({ type: "goal.resume", requestId: rid(), sessionId, ...currentRunOptions(sessionStore(useStore, sessionId).getState(), sessionId) }); },
   clearGoal: (sessionId = get().currentSessionId) => { if (sessionId) void get().send({ type: "goal.clear", requestId: rid(), sessionId }); },
 
   steerAgent: async ({ sessionId, runId, queueItemId, message, attachments, quote }) => {

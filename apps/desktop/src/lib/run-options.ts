@@ -1,4 +1,5 @@
-import type { RunPermissionMode, RunThinkingLevel } from "@qone/protocol";
+import type { ModelConfigInfo, ProviderApiType, RunPermissionMode, RunThinkingLevel } from "@qone/protocol";
+import { defaultThinkingForModel, normalizeThinkingLevel } from "./model-settings";
 
 export type SessionRunOptions = {
   serverIds?: string[];
@@ -8,6 +9,17 @@ export type SessionRunOptions = {
 };
 
 export const DEFAULT_RUN_PERMISSION_MODE: RunPermissionMode = "ask";
+
+/** The conversation's current model, thinking, permission and server selection. */
+export function currentRunOptions(state: { runOptionsBySession: Record<string, SessionRunOptions>; selectedModelId?: string; modelConfigs: ModelConfigInfo[] }, sessionId: string) {
+  const options = state.runOptionsBySession[sessionId];
+  const model = options?.modelId ?? state.selectedModelId;
+  const modelConfig = state.modelConfigs.find((item) => item.id === model)?.config;
+  const apiType = modelConfig?.apiType as ProviderApiType | undefined;
+  const requestedThinking = model ? options?.thinkingByModel?.[model] : undefined;
+  const thinking = model ? normalizeThinkingLevel(requestedThinking ?? defaultThinkingForModel(modelConfig, apiType), apiType, modelConfig?.supportedThinkingLevels) : undefined;
+  return { model, thinking, permissionMode: options?.permissionMode ?? DEFAULT_RUN_PERMISSION_MODE, serverIds: [...(options?.serverIds ?? [])] };
+}
 
 const STORAGE_KEY = "qone-session-run-options";
 const NEW_SESSION_STORAGE_KEY = "qone-new-session-run-options";

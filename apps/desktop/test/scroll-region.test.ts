@@ -279,6 +279,19 @@ test("hidden or finished regions do not follow content growth", () => {
   expect(f.inner.calls).toHaveLength(0);
 });
 
+test("content committed with the end of a stream settles at the bottom, unless the user scrolled away", () => {
+  const f = fixture({ top: 500, follow: true });
+  f.inner.scrollHeight = 830;
+  f.dispose();
+  expect(f.inner.scrollTop).toBe(530);
+
+  const away = fixture({ top: 500, follow: true });
+  away.inner.nativeScroll(300);
+  away.inner.scrollHeight = 830;
+  away.dispose();
+  expect(away.inner.scrollTop).toBe(300);
+});
+
 test("disposing removes listeners, disconnects observation and cancels queued work", () => {
   const f = fixture({ top: 500 });
   f.inner.nativeScroll(100);

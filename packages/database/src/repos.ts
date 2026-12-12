@@ -636,6 +636,10 @@ export class GoalRepo {
     const row = this.db.select({ runOptions: goals.runOptions }).from(goals).where(eq(goals.id, id)).get();
     return GoalRepo.parseOptions(row?.runOptions);
   }
+  /** Later continuations run with the options of the user's latest turn, e.g. after a model switch. */
+  setOptions(id: string, options: GoalRunOptions) {
+    this.db.update(goals).set({ runOptions: JSON.stringify(options) }).where(eq(goals.id, id)).run();
+  }
   delete(id: string) { this.db.delete(goals).where(eq(goals.id, id)).run(); }
   deleteForSession(sessionId: string) { this.db.delete(goals).where(eq(goals.sessionId, sessionId)).run(); }
   event(goalId: string, sessionId: string, type: string, payload: unknown, runId?: string) {

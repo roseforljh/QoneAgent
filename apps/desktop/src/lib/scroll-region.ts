@@ -165,6 +165,12 @@ export function bindScrollRegion(
   observer.observe(element);
   observer.observe(content);
   return () => {
+    // The stream's final content commits together with its end, after which no
+    // observer is left to follow it. Settle at the bottom so the last rows are
+    // not left under the bottom fade.
+    if (options.autoFollow && following && element.clientHeight > 0 && !atBottom(element)) {
+      element.scrollTo({ top: maxScrollTop(element), behavior: "instant" });
+    }
     element.removeEventListener("scroll", onScroll);
     element.removeEventListener("wheel", onWheel);
     element.removeEventListener("keydown", onKeyDown);

@@ -84,7 +84,7 @@ describe("goal persistence", () => {
       const messageRepo = new MessageRepo(db);
       const workspace = workspaceRepo.upsert("Test", process.cwd());
       const session = sessionRepo.create("Blocked goal test", workspace.id);
-      const goal = goalRepo.create(session.id, "Deploy and verify web app");
+      const goal = goalRepo.create(session.id, "Deploy and verify web app", { model: "old/exhausted", serverIds: [] });
       goalRepo.update(goal.id, { status: "blocked", stopReason: "Need server choice" });
 
       const published: GoalInfo[] = [];
@@ -151,8 +151,11 @@ describe("goal persistence", () => {
         await userRunDone;
       };
       await handleRuntimeCommand({
-        type: "agent.run", requestId: "user-unblock", sessionId: session.id, message: "部署到 412 服务器再测",
+        type: "agent.run", requestId: "user-unblock", sessionId: session.id, message: "部署到 412 服务器再测", model: "new/model", thinking: "high",
       }, services);
+
+      // 用户切换模型后发的消息决定后续自动续跑使用的模型。
+      expect(goalRepo.getOptions(goal.id)).toMatchObject({ model: "new/model", thinking: "high" });
 
       const resumed = goalRepo.get(goal.id)!;
       expect(resumed).toMatchObject({ status: "active", epoch: 2, stopReason: undefined });
@@ -293,7 +296,8 @@ describe("goal persistence", () => {
       (services.adapter as unknown as { run: () => Promise<void> }).run = async () => { await turn2Done; };
       await handleRuntimeCommand({ type: "agent.run", requestId: "run-2", sessionId: session.id, message: "第二轮", goal: true }, services);
       await handleSessionCommand({ type: "goal.pause", requestId: "pause-2", sessionId: session.id }, services as unknown as Parameters<typeof handleSessionCommand>[1]);
-      await handleSessionCommand({ type: "goal.resume", requestId: "resume-2", sessionId: session.id }, services as unknown as Parameters<typeof handleSessionCommand>[1]);
+      await handleSessionCommand({ type: "goal.resume", requestId: "resume-2", sessionId: session.id, model: "switched/model" }, services as unknown as Parameters<typeof handleSessionCommand>[1]);
+      expect(goalRepo.getOptions(goal.id).model).toBe("switched/model");
       expect(stoppedRuns).toEqual([]);
       const resumedEpoch = goalRepo.get(goal.id)!.epoch;
 

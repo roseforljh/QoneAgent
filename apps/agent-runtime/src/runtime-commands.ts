@@ -725,9 +725,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           goal = services.goalRepo.update(existingGoal.id, { waitingReason: null, waitingUntil: null, stopReason: null, bumpEpoch: true });
           services.goalRepo.event(existingGoal.id, cmd.sessionId, "resumed", { source: cmd.notice ? "notice" : "user_input" });
           services.publishGoal(goal);
-        } else if (existingGoal?.status === "active" && !existingGoal.waitingReason && cmd.origin !== "recovery") {
-          goal = existingGoal;
-        }
+        } else if (existingGoal?.status === "active" && !existingGoal.waitingReason && cmd.origin !== "recovery") goal = existingGoal;
+        if (goal && userInput) services.goalRepo.setOptions(goal.id, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds ?? [] });
       }
       const run = services.runRepo.create(cmd.sessionId, {
         origin: cmd.goal ? (cmd.goalContinuation ? "goal_continuation" : "goal_kickoff") : cmd.origin ?? "manual",

@@ -129,7 +129,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "goal.get"; requestId: string; sessionId: string }
   | { type: "goal.start"; requestId: string; sessionId: string; objective: string; queueItemId?: string; attachments?: MessageAttachmentInfo[]; quote?: MessageQuoteInfo; messageId?: string; replaceFromMessageId?: string; model?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; serverIds?: string[] }
   | { type: "goal.pause"; requestId: string; sessionId: string; reason?: string }
-  | { type: "goal.resume"; requestId: string; sessionId: string }
+  | { type: "goal.resume"; requestId: string; sessionId: string; model?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; serverIds?: string[] }
   | { type: "goal.clear"; requestId: string; sessionId: string }
   | { type: "artifact.list"; requestId: string; sessionId: string }
   | { type: "artifact.delete"; requestId: string; sessionId: string; artifactId: string }
@@ -998,7 +998,7 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
   "goal.get": z.object({ type: z.literal("goal.get"), ...request, sessionId: id }),
   "goal.start": z.object({ type: z.literal("goal.start"), ...request, sessionId: id, objective: z.string().trim().min(1), queueItemId: id.optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), messageId: id.optional(), replaceFromMessageId: id.optional(), model: z.string().optional(), permissionMode: z.enum(["ask", "auto", "full"]).optional(), thinking: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional() }).refine((goal) => nonMediaAttachmentBytes(goal.attachments) <= 140_000_000, "Goal attachments exceed the maximum size"),
   "goal.pause": z.object({ type: z.literal("goal.pause"), ...request, sessionId: id, reason: z.string().optional() }),
-  "goal.resume": z.object({ type: z.literal("goal.resume"), ...request, sessionId: id }),
+  "goal.resume": z.object({ type: z.literal("goal.resume"), ...request, sessionId: id, serverIds: z.array(id).optional(), model: z.string().optional(), permissionMode: z.enum(["ask", "auto", "full"]).optional(), thinking: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional() }),
   "goal.clear": z.object({ type: z.literal("goal.clear"), ...request, sessionId: id }),
   "artifact.list": z.object({ type: z.literal("artifact.list"), ...request, sessionId: id }),
   "artifact.delete": z.object({ type: z.literal("artifact.delete"), ...request, sessionId: id, artifactId: id }),

@@ -345,6 +345,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       if (resumeTimer) { clearTimeout(resumeTimer); services.goalContinuationTimers.delete(cmd.sessionId); }
       const updated = services.goalRepo.update(goal.id, { status: "active", waitingReason: null, waitingUntil: null, stopReason: null, bumpEpoch: true });
       services.goalRepo.event(goal.id, cmd.sessionId, "resumed", {});
+      if (cmd.model) services.goalRepo.setOptions(goal.id, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds ?? [] });
       services.publishGoal(updated);
       if (sessionHasActiveRun(services, cmd.sessionId)) {
         services.send({ type: "pong", requestId: cmd.requestId });
