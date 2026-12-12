@@ -204,7 +204,7 @@ Goal · 执行中
 - 同一个 `session_id` 同时只能有一个未完成 Goal；
 - `complete` Goal 可以被新 Goal 替换；
 - `id` 和 `epoch` 同时参与自动回合写入校验；
-- 清除 Goal 不能删除聊天消息和普通运行记录，只删除 Goal 记录及其 Goal 事件。
+- 清除 Goal 不能删除聊天消息和普通运行记录，只删除 Goal 记录及其 Goal 事件；正在执行的回合不会被停止，会作为普通回合跑完，之后不再自动续跑。
 
 ### 6.2 `goal_events`
 

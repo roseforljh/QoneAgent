@@ -308,4 +308,32 @@ describe("goal persistence", () => {
       db.$client.close();
     }
   });
+
+  test("goal.clear removes the goal without stopping the current goal turn", async () => {
+    const db = openDb(":memory:");
+    try {
+      const sessionRepo = new SessionRepo(db);
+      const goalRepo = new GoalRepo(db);
+      const runRepo = new RunRepo(db);
+      const session = sessionRepo.create("Clear goal", "workspace");
+      const goal = goalRepo.create(session.id, "Keep going");
+      const run = runRepo.create(session.id, { origin: "goal_kickoff", goalId: goal.id, goalEpoch: goal.epoch });
+      const stopped: string[] = [];
+      const sent: RuntimeEvent[] = [];
+      const services = {
+        goalRepo, runRepo, cancelledRuns: new Set<string>(), goalContinuationTimers: new Map(),
+        adapter: { stop: (id: string) => { stopped.push(id); }, waitForRun: async () => {} },
+        send: (event: RuntimeEvent) => { sent.push(event); },
+      } as unknown as Parameters<typeof handleSessionCommand>[1];
+
+      await handleSessionCommand({ type: "goal.clear", requestId: "clear-1", sessionId: session.id }, services);
+
+      expect(stopped).toEqual([]);
+      expect(runRepo.get(run.id)?.status).toBe("running");
+      expect(goalRepo.getBySession(session.id)).toBeUndefined();
+      expect(sent).toContainEqual({ type: "goal.cleared", sessionId: session.id, goalId: goal.id });
+    } finally {
+      db.$client.close();
+    }
+  });
 });

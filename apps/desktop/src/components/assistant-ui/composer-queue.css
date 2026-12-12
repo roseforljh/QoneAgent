@@ -73,15 +73,16 @@
   flex: none;
 }
 
-/* Goal 状态托盘：沿用队列贴合抽屉结构，按状态赋予克制的强调色与阶梯叠层层次。 */
+/* Goal 状态托盘：沿用队列贴合抽屉结构，按状态赋予克制的强调色与阶梯叠层层次。
+   队列在目标上方时内缩更多并压在目标之下，形成阶梯。 */
 .q-composer-goal-rail {
   --q-goal-accent: #facc15;
-  z-index: 2;
   border-color: color-mix(in oklab, var(--q-goal-accent) 26%, var(--color-border));
 }
 
-.q-composer-goal-rail:has(+ .q-composer-rail) {
+.q-composer-rail:has(+ .q-composer-goal-rail) {
   --q-composer-rail-inline-inset: calc(var(--spacing) * 5.25);
+  z-index: 2;
 }
 
 .q-composer-goal-rail[data-goal-status="waiting"] {

@@ -360,8 +360,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "goal.clear": {
       const goal = services.goalRepo.getBySession(cmd.sessionId);
       if (goal) {
-        const active = services.runRepo.listBySession(cmd.sessionId).find((run) => run.goalId === goal.id && ["created", "running", "waiting_approval", "paused"].includes(run.status));
-        if (active) { services.adapter.stop(active.id); services.cancelledRuns.add(active.id); await services.adapter.waitForRun(active.id); }
+        // Clearing only ends goal scheduling; the current turn finishes as a normal turn without continuation.
         const timer = services.goalContinuationTimers.get(cmd.sessionId);
         if (timer) { clearTimeout(timer); services.goalContinuationTimers.delete(cmd.sessionId); }
         services.goalRepo.deleteForSession(cmd.sessionId);

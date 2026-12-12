@@ -384,8 +384,8 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
 
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
-      <ComposerGoalBar />
       <ComposerQueue allowSideChat={!session?.sideChat} />
+      <ComposerGoalBar />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <div
           ref={shellRef}
