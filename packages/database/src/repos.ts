@@ -1076,24 +1076,24 @@ export class ExecutionUsageRepo {
   version(): number { return this.db.$client.usageGeneration; }
 
   /** requestKey is unique per recorded request; identical usage in the same millisecond stays distinct. */
-  add(row: { requestKey: string; sessionId?: string; at: number; source: string; provider: string; model: string; cache: string; input: number; output: number; cacheRead: number; cacheWrite: number }) {
+  add(row: ExecutionUsageRow) {
     this.db.$client.prepare(`INSERT OR IGNORE INTO execution_usage
-      (request_key, session_id, at, source, provider, model, cache, input, output, cache_read, cache_write)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(row.requestKey, row.sessionId ?? null, row.at, row.source, row.provider, row.model, row.cache, row.input, row.output, row.cacheRead, row.cacheWrite);
+      (request_key, session_id, at, source, provider, model, cache, input, output, cache_read, cache_write, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row.requestKey, row.sessionId ?? null, row.at, row.source, row.provider, row.model, row.cache, row.input, row.output, row.cacheRead, row.cacheWrite, row.durationMs ?? 0);
   }
 
   /** 单事务批量写入请求用量，减少高频写入时的 WAL 提交次数。 */
-  addMany(rows: readonly { requestKey: string; sessionId?: string; at: number; source: string; provider: string; model: string; cache: string; input: number; output: number; cacheRead: number; cacheWrite: number }[]) {
+  addMany(rows: readonly ExecutionUsageRow[]) {
     if (rows.length === 0) return;
     if (rows.length === 1) { this.add(rows[0]!); return; }
     const insert = this.db.$client.prepare(`INSERT OR IGNORE INTO execution_usage
-      (request_key, session_id, at, source, provider, model, cache, input, output, cache_read, cache_write)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (request_key, session_id, at, source, provider, model, cache, input, output, cache_read, cache_write, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     this.db.$client.transaction(() => {
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i]!;
-        insert.run(row.requestKey, row.sessionId ?? null, row.at, row.source, row.provider, row.model, row.cache, row.input, row.output, row.cacheRead, row.cacheWrite);
+        insert.run(row.requestKey, row.sessionId ?? null, row.at, row.source, row.provider, row.model, row.cache, row.input, row.output, row.cacheRead, row.cacheWrite, row.durationMs ?? 0);
       }
     })();
   }
@@ -1103,10 +1103,10 @@ export class ExecutionUsageRepo {
 
   list(since: number, until: number) {
     return this.db.$client.prepare(`SELECT at, source, provider, model, cache, input, output,
-      cache_read AS cacheRead, cache_write AS cacheWrite FROM execution_usage
+      cache_read AS cacheRead, cache_write AS cacheWrite, duration_ms AS durationMs FROM execution_usage
       WHERE at >= ? AND at < ? ORDER BY at`).all(since, until) as unknown as {
         at: number; source: string; provider: string; model: string;
-        cache: string; input: number; output: number; cacheRead: number; cacheWrite: number;
+        cache: string; input: number; output: number; cacheRead: number; cacheWrite: number; durationMs: number;
       }[];
   }
 
@@ -1114,95 +1114,30 @@ export class ExecutionUsageRepo {
   summarize(since: number, until: number) {
     return this.db.$client.prepare(`SELECT source, provider, model, cache,
       COUNT(*) AS requests, SUM(input) AS input, SUM(output) AS output,
-      SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite
+      SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite,
+      SUM(CASE WHEN duration_ms > 0 THEN output ELSE 0 END) AS timedOutput,
+      SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS durationMs
       FROM execution_usage WHERE at >= ? AND at < ?
       GROUP BY source, provider, model, cache`).all(since, until) as unknown as {
         source: string; provider: string; model: string; cache: string;
         requests: number; input: number; output: number; cacheRead: number; cacheWrite: number;
+        timedOutput: number; durationMs: number;
       }[];
   }
-}
 
-/** Normalized execution failures per provider/model; no command text or output is stored. */
-export class ExecutionIncidentRepo {
-  constructor(private db: Db) {}
-
-  add(row: { id: string; sessionId: string; runId: string; tool: string | null; provider: string; model: string; outcome: "failed" | "interrupted"; reason: string; at: number }) {
-    this.db.$client.prepare(`INSERT OR IGNORE INTO execution_incidents
-      (id, session_id, run_id, tool, provider, model, outcome, reason, at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(row.id, row.sessionId, row.runId, row.tool, row.provider, row.model, row.outcome, row.reason, row.at);
-  }
-
-  backgroundOwner(id: string) {
-    return this.db.$client.prepare("SELECT provider, model FROM execution_incidents WHERE id = ?").get(id) as { provider: string; model: string } | undefined;
-  }
-
-  finishBackground(id: string, at: number, reason?: string) {
-    if (reason) this.db.$client.prepare("UPDATE execution_incidents SET outcome = 'failed', reason = ?, at = ? WHERE id = ?").run(reason, at, id);
-    else this.db.$client.prepare("DELETE FROM execution_incidents WHERE id = ?").run(id);
-  }
-
-  /** Only still-running calls are marked, and only while global recording is enabled. */
-  recover(at: number) {
-    const rows = this.db.$client.prepare(`SELECT t.id, t.run_id, t.tool_name, r.session_id,
-        r.model
-      FROM tool_calls t JOIN runs r ON r.id=t.run_id WHERE t.status = 'running'
-        AND t.run_id IN (SELECT id FROM runs WHERE status IN ('created', 'running', 'waiting_approval', 'paused'))`).all() as unknown as
-      { id: string; run_id: string; tool_name: string; session_id: string; model: string | null }[];
-    const insert = this.db.$client.prepare(`INSERT OR IGNORE INTO execution_incidents
-      (id, session_id, run_id, tool, provider, model, outcome, reason, at) VALUES (?, ?, ?, ?, ?, ?, 'interrupted', 'outcome-unknown', ?)`);
-    for (const row of rows) {
-      const slash = (row.model ?? "").indexOf("/");
-      if (slash <= 0 || !row.model) continue;
-      const provider = row.model.slice(0, slash), model = row.model.slice(slash + 1);
-      insert.run(`interrupted-tool:${row.id}`, row.session_id, row.run_id, null, provider, model, at);
-    }
-    const runs = this.db.$client.prepare(`SELECT id, session_id, model FROM runs WHERE status IN ('created', 'running', 'waiting_approval', 'paused')`).all() as unknown as
-      { id: string; session_id: string; model: string | null }[];
-    for (const run of runs) {
-      const slash = run.model?.indexOf("/") ?? -1;
-      if (slash <= 0 || !run.model) continue;
-      insert.run(`interrupted-run:${run.id}`, run.session_id, run.id, null, run.model.slice(0, slash), run.model.slice(slash + 1), at);
-    }
-  }
-
-  counts(since: number) {
-    return this.db.$client.prepare(`SELECT provider, model, count(*) AS count, max(at) AS lastAt FROM execution_incidents
-      WHERE at >= ? AND outcome = 'failed' GROUP BY provider, model ORDER BY count DESC, lastAt DESC`)
-      .all(since) as unknown as { provider: string; model: string; count: number; lastAt: number }[];
-  }
-
-  analysisModels(from: number, until: number) {
-    return this.db.$client.prepare(`SELECT DISTINCT provider, model FROM execution_incidents
-      WHERE at > ? AND at < ? AND outcome = 'failed' AND tool IS NOT NULL`)
-      .all(from, until) as unknown as { provider: string; model: string }[];
-  }
-
-  analysisGroups(provider: string, model: string, from: number, until: number) {
-    return this.db.$client.prepare(`SELECT tool, reason, count(*) AS count
-      FROM execution_incidents WHERE provider = ? AND model = ? AND at > ? AND at < ?
-      AND outcome = 'failed' AND tool IS NOT NULL
-      GROUP BY tool, reason ORDER BY count DESC, tool, reason`)
-      .all(provider, model, from, until) as unknown as { tool: string; reason: string; count: number }[];
+  /** Output tokens and generation time of a conversation's own chat requests that were timed. */
+  sessionSpeed(sessionId: string) {
+    const row = this.db.$client.prepare(`SELECT COALESCE(SUM(output), 0) AS outputTokens, COALESCE(SUM(duration_ms), 0) AS durationMs
+      FROM execution_usage WHERE session_id = ? AND source = 'chat' AND duration_ms > 0`).get(sessionId) as { outputTokens: number; durationMs: number } | undefined;
+    return { outputTokens: row?.outputTokens ?? 0, durationMs: row?.durationMs ?? 0 };
   }
 }
 
-/** Advice per provider/model/tool; replacing a row is how a repeated mistake stops growing. */
-export class ExecutionLessonRepo {
-  constructor(private db: Db) {}
+type ExecutionUsageRow = {
+  requestKey: string; sessionId?: string; at: number; source: string; provider: string; model: string; cache: string;
+  input: number; output: number; cacheRead: number; cacheWrite: number;
+  /** Generation time from the first streamed chunk; 0 or absent when not measured. */
+  durationMs?: number;
+};
 
-  put(row: { provider: string; model: string; tool: string; reason: string; advice: string; at: number }) {
-    this.db.$client.prepare(`INSERT INTO execution_lessons (id, provider, model, tool, reason, advice, at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, advice = excluded.advice, at = excluded.at`)
-      .run(`${row.provider}/${row.model}:${row.tool}:${row.reason}`, row.provider, row.model, row.tool, row.reason, row.advice, row.at);
-  }
-
-  /** Advice from an earlier grant is not reused after access is revoked and granted again. */
-  forModel(provider: string, model: string, since: number, limit = 6) {
-    return this.db.$client.prepare(`SELECT tool, reason, advice FROM execution_lessons
-      WHERE provider = ? AND model = ? AND at > ? ORDER BY at DESC LIMIT ?`)
-      .all(provider, model, since, limit) as unknown as { tool: string; reason: string; advice: string }[];
-  }
-}
+export { ExecutionIncidentRepo, ExecutionLessonRepo } from "./execution-memory-repos.js";

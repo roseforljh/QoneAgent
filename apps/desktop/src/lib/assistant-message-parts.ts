@@ -1,5 +1,5 @@
 import type { ThreadAssistantMessagePart, ThreadMessageLike } from "@assistant-ui/react";
-import type { AssistantMessagePart, AssistantTextPhase } from "@qone/protocol";
+import { hasRunningTool, type AssistantMessagePart, type AssistantTextPhase } from "@qone/protocol";
 import type { ToolCall } from "../store";
 
 type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
@@ -83,7 +83,7 @@ export function assistantMessageContent(
     // 若后续模型继续调用工具，agent-events 会将该段文本归并回 commentary。
     // 仍有工具未结束时（如 Antigravity 的 schedule 等待期间）输出的正文必然还有后续，按 commentary 留在执行过程内。
     if (streaming && message.content) {
-      const toolRunning = parts.some((part) => part.type === "tool-call" && part.result === undefined && !part.isError);
+      const toolRunning = hasRunningTool(parts);
       content.push({ type: "text", text: message.content, ...(toolRunning ? { parentId: textParentId("commentary", "live") } : {}) });
     }
     if (!streaming && content.length === 0 && message.content) content.push({ type: "text", text: message.content });

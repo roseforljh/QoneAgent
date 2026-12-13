@@ -40,6 +40,7 @@ test("model selection filters data without changing the two global execution con
     window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
     HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, CustomEvent: dom.window.CustomEvent,
     MutationObserver: dom.window.MutationObserver, getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
     IS_REACT_ACT_ENVIRONMENT: true,
   })) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -104,6 +105,7 @@ test("model selection filters data without changing the two global execution con
     expect(trigger("模型").textContent).toBe("shared · alpha");
     expect(totalOf("缓存命中率")).toBe("80%");
     expect(totalOf("已记录错误")).toBe("2");
+    expect(host.textContent).toContain("不调用总结模型");
     expect(sourceText()).toContain("后台记忆");
     expect(sourceText()).not.toContain("其他");
     const recordSwitch = () => toggle("错误记录");
@@ -158,13 +160,19 @@ test("model selection filters data without changing the two global execution con
     const requested = sent.at(-1) as Extract<RuntimeCommand, { type: "stats.get" }>;
     expect(requested.range).toBe("30d");
     cached.period.total = { ...zero("", ""), requests: 1, inputTokens: 100, outputTokens: 20, cacheReadTokens: 1_000, cacheWriteTokens: 40, cacheHitRate: 90 };
-    cached.period.rows = [{ ...zero("alpha", "shared"), requests: 1, inputTokens: 100, outputTokens: 20, cacheReadTokens: 1_000, cacheWriteTokens: 40, cacheHitRate: 90 }];
+    cached.period.rows = [{ ...zero("alpha", "shared"), requests: 1, inputTokens: 100, outputTokens: 20, cacheReadTokens: 1_000, cacheWriteTokens: 40, cacheHitRate: 90, tokensPerSecond: 52.3 }];
+    const speed = () => host.querySelector(".execution-speed strong")?.textContent;
     await act(async () => { dispatchExecutionStatsState({ type: "stats.state", requestId: requested.requestId, state: cached }); });
     const compact = (value: number) => new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(value);
     expect(totalOf("总 Token")).toBe(compact(1_160));
     expect(totalOf("缓存读取 Token")).toBe(compact(1_000));
     expect(totalOf("缓存写入 Token")).toBe("40");
     expect(totalOf("缓存命中率")).toBe("90%");
+    // Speed follows the selected model; a range without timed requests says so instead of 0.
+    expect(speed()).toBe("52.3 t/s");
+    await model("全部模型");
+    expect(speed()).toBe("暂无数据");
+    await model("shared · alpha");
 
     // Late answers must not mix another range's usage or incident counts into 7d.
     await range("今天");

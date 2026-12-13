@@ -11,7 +11,7 @@ import { createLogger } from "@qone/shared";
 import { ApprovalQueue } from "../permissions.js";
 import type { PersistedPiMessage } from "../pi-attachments.js";
 import type { ProviderUsageReport } from "../usage-capture.js";
-import { FailureFeedback } from "../execution-feedback.js";
+import { FailureFeedback, type ExecutionAdvice } from "../execution-feedback.js";
 import { estimateHistoryTokens } from "./history.js";
 export { buildAntigravityHistoryContext } from "./history.js";
 import { buildPromptBlocks, buildTurnInput, type TurnDeliveryState, type TurnInputOptions } from "./turn-input.js";
@@ -73,7 +73,7 @@ export interface AntigravityRuntimeHooks {
   ) => void;
   executionModel?: (runId: string, model: string) => void;
   usageObserved?: (sessionId: string | undefined, usage: ProviderUsageReport, source: "chat" | "memory" | "other") => void;
-  executionAdvice?: (provider: string, model: string, tool: string, input: unknown) => string | undefined;
+  executionAdvice?: ExecutionAdvice;
 }
 
 export interface AntigravityRunOptions {
@@ -92,6 +92,7 @@ export interface AntigravityRunOptions {
   toolCatalog?: string;
   memoryAddition?: TurnInputOptions["memoryAddition"];
   tools?: ToolDefinition[];
+  checkSubagents?: (signal: AbortSignal) => Promise<string | undefined>;
   freshContext?: boolean;
   isolated?: boolean;
   signal?: AbortSignal;
@@ -355,12 +356,19 @@ export class AntigravityAcpRuntime {
       if (input.userMessage) this.hooks.push("message.completed", { message: input.userMessage }, opts.eventSessionId, opts.runId);
       this.hooks.push("model.request.started", {}, opts.eventSessionId, opts.runId);
 
-      const promptBlocks = await buildPromptBlocks(effectiveMessage, opts.attachments, Boolean(slot.client.capabilities?.promptCapabilities?.image));
-      const result = await slot.client.prompt(slot.acpSessionId, promptBlocks);
-
-      if (result.usage) this.recordUsage(slot, turn, result.usage, false);
-      this.finishOpenTools(turn, turn.abortController.signal.aborted);
-      this.flushAssistantMessage(turn, result.stopReason === "cancelled" || turn.abortController.signal.aborted ? "aborted" : "stop");
+      let promptBlocks = await buildPromptBlocks(effectiveMessage, opts.attachments, Boolean(slot.client.capabilities?.promptCapabilities?.image));
+      while (!abortController.signal.aborted) {
+        const result = await slot.client.prompt(slot.acpSessionId, promptBlocks);
+        if (result.usage) this.recordUsage(slot, turn, result.usage, false);
+        this.finishOpenTools(turn, abortController.signal.aborted);
+        const cancelled = result.stopReason === "cancelled" || abortController.signal.aborted;
+        this.flushAssistantMessage(turn, cancelled ? "aborted" : "stop");
+        if (cancelled || (result.stopReason && result.stopReason !== "end_turn")) break;
+        const reminder = await opts.checkSubagents?.(abortController.signal);
+        if (!reminder) break;
+        promptBlocks = [{ type: "text", text: reminder }];
+        this.hooks.push("model.request.started", {}, opts.eventSessionId, opts.runId);
+      }
 
       const fullText = turn.allAssistantText.join("").trim();
       if (fullText && !turn.abortController.signal.aborted) {
@@ -439,7 +447,7 @@ export class AntigravityAcpRuntime {
           if (matched) matched.bridgeResult = result;
         },
         feedback: (args, result) => turn.feedback.failed(displayName, args, result,
-          (tool, input) => this.hooks.executionAdvice?.(ANTIGRAVITY_PROVIDER_ID, turn.modelId, tool, input)),
+          (tool, reason, input) => this.hooks.executionAdvice?.(ANTIGRAVITY_PROVIDER_ID, turn.modelId, tool, reason, input)),
       };
     };
   }

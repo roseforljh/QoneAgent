@@ -7,7 +7,7 @@ const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls", "serv
 /** Allowlisted tool label; batch-edit tools of other harnesses (agy's apply_edits) count as edit. */
 export const toolLabel = (name: string) => COMMAND_TOOLS.has(name) || FILE_TOOLS.has(name) ? name
   : /(?:^|_)(?:apply_)?edits?$|edit_file|replace_file/i.test(name) ? "edit" : "other-tool";
-export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
+export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "edit-ambiguous" | "edit-overlap" | "db-column" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
 
 /** Controlled classification of a failed tool or run; the raw text never leaves this module. */
 export function reasonFor(text: string, exitCode: number | null, timedOut = false): Reason {
@@ -16,10 +16,13 @@ export function reasonFor(text: string, exitCode: number | null, timedOut = fals
   if (exitCode === null && /(?:^|\n)(?:Command aborted|Operation aborted|Script aborted:[^\n]*|AbortError:[^\n]*|The operation was aborted\.?)\s*$/i.test(value)) return "cancelled";
   if (/permission denied|denied by permission policy|rejected by user|not approved/i.test(value)) return "permission";
   if (/regex parse error|invalid regular expression|unclosed (?:group|character class)/i.test(value)) return "regex";
+  if (/\bERROR:\s+column\b[^\r\n]*?\bdoes not exist\b/i.test(value)) return "db-column";
   if (/ParserError:|syntax error near unexpected|unexpected EOF while looking for/i.test(value)) return "shell-syntax";
   if (/\b(?:SyntaxError|ReferenceError):/i.test(value)) return "script-syntax";
-  if (/\bENOENT\b|no such file|cannot find path|找不到路径|os error [23]\)/i.test(value)) return "missing-path";
+  if (/\bENOENT\b|no such file|cannot find path|找不到路径|os error [23]\)|^path not found:|^file does not exist\b/im.test(value)) return "missing-path";
   if (/command not found|CommandNotFoundException|not recognized as the name|不会被识别/i.test(value)) return "missing-command";
+  if (/found \d+ occurrences of (?:edits\[\d+\]|the text)/i.test(value)) return "edit-ambiguous";
+  if (/edits\[\d+\] and edits\[\d+\] overlap/i.test(value)) return "edit-overlap";
   // Pi: "Could not find the exact text / edits[n]"; agy: "target content/text not found".
   if (/could not find (?:the exact text|edits\[\d+\])|target (?:content|text) not found/i.test(value)) return "edit-mismatch";
   if (/tool .{1,120} not found|tools\..{1,120} does not exist|invalid (?:tool (?:name|arguments)|arguments)|validation failed/i.test(value)) return "invalid-tool-call";
@@ -84,7 +87,10 @@ export class ExecutionRecorder {
 export function failureReason(result: unknown): Reason | undefined {
   const value = result as { content?: { type: string; text?: string }[]; structuredContent?: { exit_code?: number; timed_out?: boolean }; details?: { cancelled?: boolean } } | undefined;
   if (value?.details?.cancelled) return undefined; // Cancelled by the user: not a failure.
-  const text = (value?.content ?? []).slice(0, 3).map(part => part.type === "text" ? part.text?.slice(-4_096) ?? "" : "").join("\n");
+  const text = (value?.content ?? []).slice(0, 3).map(part => {
+    if (part.type !== "text" || !part.text || /^(?:Execution tip|Repeated failure):/.test(part.text)) return "";
+    return part.text.slice(-4_096);
+  }).join("\n");
   let exitCode = value?.structuredContent?.exit_code;
   let timedOut = value?.structuredContent?.timed_out === true;
   // Older tool results and abnormal SSH exits carry a text block instead of structured content.

@@ -12,7 +12,7 @@ export interface SubagentController {
   list(sessionId: string, ownerId?: string): { runId: string; title: string; task: string; status: string; profileId: string | null; model: string | null }[];
   query(runId: string): SubagentRunInfo | undefined;
   acknowledge(runId: string): void;
-  dependencyStatus(parentRunId: string): { blocking: SubagentRunInfo[]; unacknowledged: SubagentRunInfo[]; retryRequired: SubagentRunInfo[]; requiresFinalization: boolean; authorized: boolean };
+  dependencyStatus(parentRunId: string): { blocking: SubagentRunInfo[]; unacknowledged: SubagentRunInfo[]; retryRequired: SubagentRunInfo[]; requiresFinalization: boolean; hasCurrentChild: boolean; authorized: boolean };
   finalize(parentRunId: string, resolvedSubagentRunIds: string[]): { ok: boolean; missing: { runId: string; title: string; status: string; dependencyState: string; failureKind?: string }[] };
   waitForDependencyChange(parentRunId: string, signal?: AbortSignal): Promise<void>;
   catalog(): ReturnType<typeof subagentCatalog>;
@@ -174,6 +174,7 @@ export function registerSubagentDispatcher(options: {
       unacknowledged: infos.filter((info) => !info.completionAcknowledged && ["completed", "failed", "cancelled", "interrupted"].includes(info.status)),
       retryRequired: infos.filter((info) => info.dependencyState === "retry_required"),
       requiresFinalization: infos.length > 0,
+      hasCurrentChild: infos.some(info => info.parentRunId === parentRunId),
       authorized: infos.length === 0 || runRepo.isFinalizationAuthorized(parentRunId),
     };
   };
@@ -421,6 +422,7 @@ export function registerSubagentDispatcher(options: {
   };
 
   const dispatch = async (input: Dispatch) => {
+    if (!(adapter.delegationEnabled?.(input.parentRunId) ?? policy().delegationLevel !== "off")) throw new Error("Subagent delegation is disabled for this turn");
     if (!input.reason?.trim() || !input.expectedResult?.trim()) throw new Error("Subagent reason and expectedResult are required");
     const inherited = repo.get(input.parentRunId) ?? repo.getByExecutionSession(input.parentSessionId);
     const parentSessionId = inherited?.parentSessionId ?? input.parentSessionId;
@@ -490,11 +492,7 @@ export function registerSubagentDispatcher(options: {
     return input.background ? work() : withoutPermit(inherited?.runId, work);
   };
   adapter.setSubagentDispatcher(dispatch);
-  adapter.setSubagentPolicy?.(() => ({
-    allowNested: policy().allowNested,
-    maxDepth: policy().maxDepth,
-    maxConcurrent: policy().maxConcurrent,
-  }));
+  adapter.setSubagentPolicy?.(policy);
 
   /** A Pi-shaped user message for an agent-to-agent row, so restarts replay it. */
   const agentUserMessage = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: Date.now() });

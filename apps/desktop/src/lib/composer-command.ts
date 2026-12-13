@@ -1,8 +1,6 @@
 import { inlineQuoteLabel, splitInlineQuotes } from "./inline-quote";
 
-// The composer stores commands as directive nodes. Expand their serialized
-// form only when a message is submitted so Pi and the MCP router receive the
-// same leading commands they already understand.
+// Keep the existing wire format for leading commands. Inline chips stay in place.
 const COMMAND_DIRECTIVE = /^:qone-command\[((?:skill|mcp):[^\]\n]+)\](?=\s|$)/u;
 const LEADING_EXPANDED_COMMAND = /^\/((?:skill|mcp):[^\]\s]+)(?=\s|$)/u;
 const INLINE_DIRECTIVE = /:(qone-command|qone-tool)\[([^\]\r\n]+)\](?:\{name=([^}\r\n]+)\})?/gu;

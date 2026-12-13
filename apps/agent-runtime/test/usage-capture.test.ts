@@ -18,7 +18,7 @@ describe("usage capture", () => {
     const stream = { result: async () => ({ usage: { input: 100, output: 20, cacheRead: 900, cacheWrite: 0 } }) };
     observeStreamResult(stream, options);
     await Bun.sleep(0);
-    expect(reports).toEqual([{ provider: "openai", model: "gpt-test", cache: "reported", input: 100, output: 20, cacheRead: 900, cacheWrite: 0 }]);
+    expect(reports).toEqual([{ provider: "openai", model: "gpt-test", cache: "reported", input: 100, output: 20, cacheRead: 900, cacheWrite: 0, durationMs: expect.any(Number) }]);
     // A second call on the same request (end + result) never double counts.
     options.reportUsage?.({ input: 100, output: 20 });
     expect(reports).toHaveLength(1);
@@ -68,6 +68,25 @@ describe("usage capture", () => {
     observeStreamResult({ result: async () => response }, plain);
     await Bun.sleep(0);
     expect(reports.map((report) => report.cache)).toEqual(["reported", "unknown"]);
+  });
+
+  test("generation time runs from the first streamed chunk to the result and needs output", async () => {
+    const reports: any[] = [];
+    const timed = observeRequestUsage("openai-completions", model, undefined, (u) => reports.push(u));
+    await Bun.sleep(30); // Waiting for the first token is not generation time.
+    await timed.onProviderStreamEvent?.({ choices: [{ delta: { content: "hi" } }] }, {});
+    await Bun.sleep(40);
+    observeStreamResult({ result: async () => ({ usage: { input: 10, output: 8 } }) }, timed);
+    const silent = observeRequestUsage("openai-completions", model, undefined, (u) => reports.push(u));
+    observeStreamResult({ result: async () => ({ usage: { input: 10, output: 8 } }) }, silent);
+    const empty = observeRequestUsage("openai-completions", model, undefined, (u) => reports.push(u));
+    await empty.onProviderStreamEvent?.({}, {});
+    observeStreamResult({ result: async () => ({ usage: { input: 10, output: 0 } }) }, empty);
+    await Bun.sleep(0);
+    expect(reports[0].durationMs).toBeGreaterThanOrEqual(35);
+    expect(reports[0].durationMs).toBeLessThan(70);
+    expect(reports[1].durationMs).toBeUndefined();
+    expect(reports[2].durationMs).toBeUndefined();
   });
 
   test("no usage on the response means no record", async () => {

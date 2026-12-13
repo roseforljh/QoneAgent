@@ -15,8 +15,10 @@ export const useExecutionStatsStore = create<{
   pending: number;
   /** Bumped when the runtime recorded usage or a failure; an open page re-reads on it. */
   revision: number;
+  /** Timed output of each conversation's own chat requests, keyed by session id. */
+  sessionSpeeds: Record<string, { outputTokens: number; durationMs: number }>;
   error?: string;
-}>(() => ({ pending: 0, revision: 0, periods: {}, range: "today" }));
+}>(() => ({ pending: 0, revision: 0, periods: {}, range: "today", sessionSpeeds: {} }));
 
 export function markExecutionStatsChanged(): void {
   useExecutionStatsStore.setState((current) => ({ revision: current.revision + 1 }));
@@ -68,6 +70,12 @@ const withStalePeriod = (previous: ExecutionStatsInfo, next: ExecutionStatsInfo)
   recording: next.recording,
   memoryAccess: next.memoryAccess,
 });
+
+export function dispatchExecutionStatsSession(message: Extract<RuntimeEvent, { type: "stats.session" }>): void {
+  finish(message.requestId);
+  const { sessionId, outputTokens, durationMs } = message;
+  useExecutionStatsStore.setState((current) => ({ sessionSpeeds: { ...current.sessionSpeeds, [sessionId]: { outputTokens, durationMs } } }));
+}
 
 export function dispatchExecutionStatsError(requestId: string | undefined, message: string): boolean {
   return finish(requestId, message);

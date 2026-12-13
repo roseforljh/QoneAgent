@@ -69,6 +69,21 @@ test("a sent message shows the chip inside its sentence instead of the raw tag",
   expect(markup).not.toContain("qone-quote:");
 });
 
+test("sending a skill, MCP or goal preserves its exact position without a second leading chip", () => {
+  for (const chip of [":qone-command[skill:example]", ":qone-command[mcp:server]", ":qone-tool[目标]{name=qone-goal}"]) {
+    const text = `清理垃圾！然后 ${chip} 继续`;
+    const prompt = extractComposerPrompt({ role: "user", parentId: null, sourceId: null, runConfig: {}, content: [{ type: "text", text }], attachments: [] });
+    expect(prompt.text).toBe(text);
+    expect(prompt.goal).toBe(chip.includes("qone-goal"));
+    const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[
+      { id: "inline", role: "user", content: [{ type: "text", text: prompt.text }], createdAt: new Date(), attachments: [], metadata: { custom: { qoneGoalKickoff: prompt.goal } } },
+    ]}><ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage }} /></ThreadPrimitive.Viewport></ReadonlyThreadProvider>);
+    expect(markup.match(/data-tool-id=/gu)).toHaveLength(1);
+    expect(markup).toMatch(/然后[\s\S]*data-tool-id=[\s\S]*继续/u);
+    expect(markup).not.toContain(":qone-");
+  }
+});
+
 test("a sent user bubble renders leading skill, mcp, and goal chips instead of raw slash or directive markers", () => {
   const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[
     { id: "skill-msg", role: "user", content: [{ type: "text", text: "/skill:gitpush 并部署上线" }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },

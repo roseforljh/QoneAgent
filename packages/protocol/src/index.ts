@@ -25,6 +25,7 @@ import { DIRECTORY_MIME_TYPE, messageAttachmentSchema as messageAttachment, nonM
 import { teamCommandSchemas, type TeamCommand, type TeamEvent } from "./team";
 import { antigravityCommandSchemas, type AntigravityCommand, type AntigravityEvent } from "./antigravity";
 export { DIRECTORY_MIME_TYPE };
+export { composerRuntimePrompt, parseMcpCommand } from "./composer-directives";
 export * from "./servers";
 export * from "./automation";
 export * from "./team";
@@ -44,7 +45,7 @@ export type { RuntimeLocale, RuntimeMessageKey, LocalizedErrorInfo } from "./loc
 export { filePreviewKind } from "./file-preview";
 export type { FilePreviewInfo, FilePreviewKind } from "./file-preview";
 
-export { assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta } from "./assistant-parts";
+export { assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, hasRunningTool, textBeforeAssistantBlock } from "./assistant-parts";
 export { sameUserInput, repeatedUserMessageId } from "./user-message-equality.js";
 export { toolFileChanges, persistedToolResult } from "./file-changes";
 export { TOOL_PREVIEW_TEXT_LIMIT, limitPreviewText, limitPreviewStrings } from "./tool-preview-limit";
@@ -61,7 +62,7 @@ export {
 } from "./image-model";
 export type { ImageApiFormat, ImageModelDetection, ImageModelDetectionInput, ImageModelDetectionSource } from "./image-model";
 export { supportsMemorySummary } from "./memory-model";
-export { EXECUTION_STATS_RANGES, accumulate, emptyStats, executionModelKey, finishStats, newStats, normalizeUsage, rangeStart } from "./execution-stats";
+export { EXECUTION_STATS_RANGES, accumulate, emptyStats, executionModelKey, finishStats, newStats, normalizeUsage, outputSpeed, rangeStart } from "./execution-stats";
 import type { ExecutionStatsInfo, ExecutionStatsRange } from "./execution-stats";
 export type {
   CacheObservation, ExecutionIncidentStats, ExecutionSource, ExecutionStatsInfo,
@@ -156,6 +157,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "stats.get"; requestId: string; range: ExecutionStatsRange }
   | { type: "stats.record.set"; requestId: string; record: boolean }
   | { type: "stats.memoryAccess.set"; requestId: string; enabled: boolean }
+  | { type: "stats.session.get"; requestId: string; sessionId: string }
   | { type: "skills.list"; requestId: string; cwd?: string }
   | { type: "skills.cloud.list"; requestId: string; collection: "popular" | "trending" | "official"; page: number; query?: string }
   | { type: "skills.cloud.install"; requestId: string; source: string; skillId: string }
@@ -356,6 +358,8 @@ export type RuntimeEvent =
   | { type: "memory.state"; requestId?: string; state: MemoryStateInfo }
   | { type: "stats.state"; requestId?: string; state: ExecutionStatsInfo }
   | { type: "stats.changed" }
+  /** Time-weighted output speed of one conversation's own chat requests. */
+  | { type: "stats.session"; requestId?: string; sessionId: string; outputTokens: number; durationMs: number }
   | { type: "terminal.data"; terminalId: string; data: string }
   | { type: "terminal.exit"; terminalId: string }
   | { type: "error"; requestId?: string; message: string; localization?: LocalizedErrorInfo };
@@ -711,18 +715,6 @@ export function mcpAvailable(server: Pick<McpServerInfo, "available" | "connecte
   return Boolean(server && !server.disabled && (server.available ?? server.connected));
 }
 
-export function parseMcpCommand(message: string): { serverId: string; text: string } | undefined {
-  const text = message.trimStart();
-  const match = /^\/mcp:([^\s]+)(?:\s+|$)/u.exec(text);
-  if (!match) return undefined;
-  try {
-    const serverId = decodeURIComponent(match[1]!);
-    return serverId ? { serverId, text: text.slice(match[0].length).trimStart() } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export interface CloudSkillInfo {
   source: string;
   skillId: string;
@@ -803,7 +795,11 @@ export interface SubagentConfigInfo {
   updatedAt: number;
 }
 
+export const DELEGATION_LEVELS = ["off", "conservative", "balanced", "proactive", "required"] as const;
+export type DelegationLevel = typeof DELEGATION_LEVELS[number];
+
 export interface SubagentRuntimeConfig {
+  delegationLevel: DelegationLevel;
   /** Model used by AI-created temporary subagents when no saved profile is selected. Empty means follow the parent model. */
   temporaryModelId: string;
   maxConcurrent: number;
@@ -818,6 +814,7 @@ export interface SubagentRuntimeConfig {
 }
 
 export const DEFAULT_SUBAGENT_RUNTIME: SubagentRuntimeConfig = {
+  delegationLevel: "balanced",
   temporaryModelId: "",
   maxConcurrent: 4,
   timeoutMs: 30 * 60_000,
@@ -963,6 +960,7 @@ const subagentConfig = z.object({
   profiles: z.array(subagentProfile).max(100),
   routing: z.record(z.string(), z.string().max(512)).optional().default({}),
   runtime: z.object({
+    delegationLevel: z.enum(DELEGATION_LEVELS).optional(),
     temporaryModelId: z.string().max(512).optional(),
     maxConcurrent: z.number().int().min(1).max(32).optional(),
     timeoutMs: z.number().int().min(10_000).max(86_400_000).optional(),
@@ -1060,6 +1058,7 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
   "stats.get": z.object({ type: z.literal("stats.get"), ...request, range: z.enum(["today", "7d", "30d"]) }),
   "stats.record.set": z.object({ type: z.literal("stats.record.set"), ...request, record: z.boolean() }).strict(),
   "stats.memoryAccess.set": z.object({ type: z.literal("stats.memoryAccess.set"), ...request, enabled: z.boolean() }),
+  "stats.session.get": z.object({ type: z.literal("stats.session.get"), ...request, sessionId: id }),
   "agent.steer": z.object({ type: z.literal("agent.steer"), ...request, sessionId: id, runId: id, queueItemId: id, message: z.string(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length), "Message or valid attachments required"),
   "queue.upsert": z.object({ type: z.literal("queue.upsert"), ...request, sessionId: id, item: z.object({ id, sessionId: id, text: z.string(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), lane: z.enum(["queue", "steer"]), status: z.enum(["queued", "steering", "scheduled"]), position: z.number().int().nonnegative(), createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative() }) }),
   "queue.edit": z.object({ type: z.literal("queue.edit"), ...request, sessionId: id, item: z.object({ id, sessionId: id, text: z.string(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), lane: z.enum(["queue", "steer"]), status: z.enum(["queued", "steering", "scheduled"]), position: z.number().int().nonnegative(), createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative() }) }),

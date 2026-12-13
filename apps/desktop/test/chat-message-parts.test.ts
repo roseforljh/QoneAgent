@@ -1,6 +1,8 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { AgentEvent } from "@qone/protocol";
+import type { PartState } from "@assistant-ui/react";
 import { assistantMessageContent } from "../src/lib/assistant-message-parts";
+import { assistantPartRanges, assistantRangeSections } from "../src/components/assistant-ui/assistant-part-ranges";
 import { commands, emit, event, requestModelMetadata, resetHarness, setSendFailure, storage, useStore } from "./helpers/chat-store-harness";
 
 beforeEach(() => { resetHarness(); });
@@ -70,6 +72,33 @@ test("live assistant parts and reloaded parts keep the same Pi order", async () 
   emit({ type: "session.messages", sessionId, messages: [user, JSON.parse(JSON.stringify(saved))] });
   const reopened = assistantMessageContent(useStore.getState().messages.at(-1)!, [], false);
   expect(reopened).toEqual(live);
+});
+
+test("consecutive text blocks stay visible in the answer before completion", async () => {
+  const previous = useStore.getState();
+  try {
+    useStore.setState({ currentSessionId: "session-1", activeRunId: "run-1", running: true, streaming: "", streamingParts: [], toolCalls: [] });
+    let sequence = 0;
+    const send = (type: string, payload: unknown) => emit({ type: "agent.event", event: { ...event(type, payload), sequence: ++sequence } });
+    const answer = () => {
+      const { streaming, streamingParts } = useStore.getState();
+      const parts = assistantMessageContent({ content: streaming, parts: streamingParts }, [], true) as PartState[];
+      return assistantRangeSections(assistantPartRanges(parts)).answer.flatMap(range => {
+        const part = range.type === "text" && parts[range.index];
+        return part && part.type === "text" ? [part.text] : [];
+      });
+    };
+    const content = ["第一行", "第二行", "最新一行"].map(text => ({ type: "text", text }));
+    send("message.started", { message: { role: "assistant" } });
+    for (const [contentIndex, item] of content.entries()) {
+      send("message.block.started", { blockType: "text", contentIndex });
+      send("message.delta", { delta: item.text, contentIndex });
+    }
+    await Bun.sleep(45);
+    expect(answer()).toEqual(["第一行", "第二行", "最新一行"]);
+    send("message.completed", { message: { role: "assistant", content, stopReason: "stop" } });
+    expect(answer()).toEqual(["第一行", "第二行", "最新一行"]);
+  } finally { useStore.setState(previous, true); }
 });
 
 test("one Pi message streams text and tool blocks in order before message completion", async () => {

@@ -65,7 +65,7 @@ test("a running authored stage shows the latest operation during and right after
   }
 });
 
-test("a running stage shows the latest internal text and restores its purpose when idle", () => {
+test("a running tool takes priority over earlier reasoning and restores the stage purpose when idle", () => {
   const content: ThreadMessageLike["content"] = [
     stage("inspect", "排查启动配置为何被覆盖"),
     { type: "reasoning", text: "Inspecting activeNode and resolvedTag variables" },
@@ -76,7 +76,8 @@ test("a running stage shows the latest internal text and restores its purpose wh
   try {
     serverState.toolCalls = [{ toolCallId: "active-read", toolName: "read", runId: "run", status: "running", args: { path: "ConfigRepository.kt" } }];
     const running = renderToStaticMarkup(<Fixture running content={content} />);
-    expect(running).toContain('title="Inspecting activeNode and resolvedTag variables"');
+    expect(running).toMatch(/title="(?:正在读取|Reading) ConfigRepository\.kt"/);
+    expect(running).not.toContain('title="Inspecting activeNode and resolvedTag variables"');
     expect(running).not.toContain('title="排查启动配置为何被覆盖"');
 
     serverState.toolCalls = [{ toolCallId: "active-read", toolName: "read", runId: "run", status: "success", args: { path: "ConfigRepository.kt" } }];
@@ -134,7 +135,9 @@ test("the real message renderer shows one phase header across reasoning and mult
   const active = renderToStaticMarkup(<Fixture running content={[
     ...content, { type: "reasoning", text: "Evaluate", status: { type: "running" } },
   ]} />);
-  expect(active).toContain('title="Evaluate"');
+  // A single word isn't enough context to replace the latest operation yet.
+  expect(active).toMatch(/title="(?:读取了 src\/second\.ts|Read src\/second\.ts)"/);
+  expect(active).not.toContain('title="Evaluate"');
   expect(active).not.toContain('data-slot="reasoning"');
   expect(active).toContain('aria-expanded="false"');
 });
@@ -145,7 +148,8 @@ test("the phase title switches to thinking after its tools complete", () => {
   ]} />);
   expect(html).toContain('title="Evaluate results"');
   expect(html).toMatch(/data-slot="tool-timeline"[^>]*data-state="closed"|data-state="closed"[^>]*data-slot="tool-timeline"/);
-  expect(html).toContain('q-shine-text');
+  expect(html).toContain('q-reasoning-preview');
+  expect(html).not.toContain('q-shine-text');
   expect(html).not.toContain('data-slot="reasoning"');
 });
 

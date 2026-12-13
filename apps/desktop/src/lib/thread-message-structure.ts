@@ -1,5 +1,12 @@
 import type { ThreadMessage } from "@assistant-ui/react";
 
+// During a run the user and assistant are separate blocks. The user block must
+// stay laid out even when an instant jump starts far outside the visible range.
+export function activeThreadAnchorId(messages: readonly ThreadMessage[], running: boolean) {
+  const user = messages.at(-2);
+  return running && user?.role === "user" && messages.at(-1)?.role === "assistant" ? user.id : undefined;
+}
+
 export function createMessageStructureSelector(includeSettledContent = false) {
   let previous: readonly ThreadMessage[] = [];
   const details = (message: ThreadMessage) => message as ThreadMessage & {

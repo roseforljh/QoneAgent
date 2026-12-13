@@ -3,7 +3,7 @@
 
 
 
-import { preserveServerOperationResult, serverOperationInfo, serverOperationCancelled, assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, type AssistantMessagePart, type AgentCommunicationInfo, type ArtifactInfo, type CompactionMarkerInfo, type RunInfo } from "@qone/protocol";
+import { preserveServerOperationResult, serverOperationInfo, serverOperationCancelled, assistantPartsFromPiMessage, textBeforeAssistantBlock, applyAssistantToolEvent, applyReasoningDelta, type AssistantMessagePart, type AgentCommunicationInfo, type ArtifactInfo, type CompactionMarkerInfo, type RunInfo } from "@qone/protocol";
 
 import { getQoneMessageQueue } from "../lib/qone-message-queue";
 import { lastUserTurn } from "../lib/agent-communication";
@@ -171,9 +171,7 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
           eventStore.setState((st) => {
             const messageSequence = st.activeMessageSequence;
             if (messageSequence === undefined) return st;
-            const priorText: AssistantMessagePart[] = st.streaming
-              ? [{ type: "text", text: st.streaming, messageSequence, phase: "commentary" }]
-              : [];
+            const priorText = textBeforeAssistantBlock(st.streamingParts, st.streaming, messageSequence, p?.blockType);
             const newTool: AssistantMessagePart[] = p?.blockType === "tool-call"
               ? [{
                   type: "tool-call",

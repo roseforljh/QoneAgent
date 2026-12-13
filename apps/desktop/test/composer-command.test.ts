@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseMcpCommand } from "@qone/protocol";
+import { composerRuntimePrompt, parseMcpCommand } from "@qone/protocol";
 import { expandComposerCommand, plainPromptText, promptChipsToMarkdown, splitPromptChips } from "../src/lib/composer-command";
 import { serializeInlineQuote } from "../src/lib/inline-quote";
 
@@ -11,6 +11,13 @@ test("MCP selection decodes the server ID and leaves the task text", () => {
 test("ordinary message text and malformed commands are left alone", () => {
   expect(parseMcpCommand("use /mcp:server in this example")).toBeUndefined();
   expect(parseMcpCommand("/mcp:bad% input")).toBeUndefined();
+});
+
+test("runtime routing ignores directive examples in code, quotes and ordinary slash text", () => {
+  const example = ":qone-command[mcp:example] :qone-tool[目标]{name=qone-goal}";
+  const text = `plain /skill:example \`${example}\`\n\`\`\`md\n${example}\n\`\`\`\n${serializeInlineQuote(example)}\n> ${example}`;
+  expect(composerRuntimePrompt(text)).toEqual({ text, goal: false });
+  expect(composerRuntimePrompt(`${text}\n然后 :qone-command[skill:review]`)).toEqual({ text: `/skill:review ${text}\n然后`, goal: false });
 });
 
 test("serialized command chips become leading runtime commands", () => {

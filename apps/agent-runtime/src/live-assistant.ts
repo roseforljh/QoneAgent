@@ -1,4 +1,4 @@
-import { applyAssistantToolEvent, applyReasoningDelta, assistantPartsFromPiMessage, type AgentEvent, type AssistantMessagePart } from "@qone/protocol";
+import { applyAssistantToolEvent, applyReasoningDelta, assistantPartsFromPiMessage, textBeforeAssistantBlock, type AgentEvent, type AssistantMessagePart } from "@qone/protocol";
 
 export interface LiveAssistantState {
   content: string;
@@ -43,9 +43,7 @@ export function updateLiveAssistant(state: LiveAssistantState, event: AgentEvent
 
   const messageSequence = state.messageSequence ?? event.sequence;
   if (event.type === "message.block.started") {
-    const priorText: AssistantMessagePart[] = state.content
-      ? [{ type: "text", text: state.content, messageSequence, phase: "commentary" }]
-      : [];
+    const priorText = textBeforeAssistantBlock(state.parts, state.content, messageSequence, payload.blockType);
     const nextParts = payload.blockType === "tool-call"
       ? [...state.parts, ...priorText, toolPart(payload, messageSequence, state.parts)]
       : [...state.parts, ...priorText];

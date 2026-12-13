@@ -8,7 +8,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { ffmpegExecutable, ytDlpExecutable } from "./reach-channels.js";
 import { findSite, siteMatchesHost } from "@qone/protocol";
-import { browserScreenshotResult } from "./web-image.js";
+import { browserScreenshotResult, browserVisualOutput } from "./web-image.js";
 import { currentBrowserSessionId, withBrowserSessionId, type AppOpenCliBridge } from "./app-opencli-bridge.js";
 
 // Source directory in development; the bundle's own directory (binaries) when packaged.
@@ -376,10 +376,11 @@ export class BrowserSyncService {
     return {
       name: "qone_browser_screenshot",
       label: "OpenCLI · screenshot",
-      description: "Capture the current Qone built-in browser page as a PNG image and return it for visual inspection. Use this after qone_browser_extract when the page contains relevant images, charts, screenshots, or other visual content. This uses the shared built-in browser session and captures the full page.",
+      description: "Capture the full page of Qone's built-in browser as PNG; in codemode use image(await tools.qone_browser_screenshot({})). Use only for visual inspection.",
+      outputSchema: browserVisualOutput,
       parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to capture a specific tab." })) }),
       execute: async (_id, value: { tabId?: string }, signal) => {
-        try { return browserScreenshotResult((await this.runBrowserCommand(["screenshot", "--full-page"], signal, value?.tabId)).stdout) as never; }
+        try { return browserScreenshotResult((await this.runBrowserCommand(["screenshot", "--full-page"], signal, value?.tabId)).stdout); }
         catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
@@ -389,7 +390,8 @@ export class BrowserSyncService {
     return {
       name: "qone_browser_extract",
       label: "OpenCLI · extract",
-      description: "Extract the current Qone built-in browser page as readable Markdown. Use qone_browser_screenshot separately when visual inspection is required. Open the requested URL first or pass tabId from qone_browser_tabs to target a specific open tab.",
+      description: "Extract readable Markdown from Qone's built-in browser; in codemode an included screenshot is shown with image(page) and page.note holds the Markdown. Without a screenshot the result is text. Open the URL first or pass tabId from qone_browser_tabs.",
+      outputSchema: browserVisualOutput,
       parameters: Type.Object({
         includeScreenshot: Type.Optional(Type.Boolean({ description: "Capture a full-page screenshot only when visual inspection is required" })),
         tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to extract a specific tab." })),
@@ -397,13 +399,14 @@ export class BrowserSyncService {
       execute: async (_id, value: { includeScreenshot?: boolean; tabId?: string }, signal) => {
         try {
           const { extracted, screenshot } = await this.runBrowserExtraction(value.includeScreenshot === true, signal, value.tabId);
-          const text = result(extracted).content;
-          if (!screenshot) return { content: text } as never;
+          const { content } = result(extracted);
+          const markdown = content[0].text;
+          if (!screenshot) return { content, structuredContent: markdown, details: {} };
           try {
-            const visual = browserScreenshotResult(screenshot.stdout);
-            return { content: [...text, visual.content[1]] } as never;
+            return browserScreenshotResult(screenshot.stdout, markdown);
           } catch (error) {
-            return { content: [...text, { type: "text", text: `Page screenshot was unavailable; page images were not inspected. ${String(error)}` }] } as never;
+            const warning = `Page screenshot was unavailable; page images were not inspected. ${String(error)}`;
+            return { content: [...content, { type: "text" as const, text: warning }], structuredContent: `${markdown}\n${warning}`, details: {} };
           }
         } catch (error) {
           return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never;

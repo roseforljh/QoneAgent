@@ -1,13 +1,50 @@
 import { constants } from "node:fs";
 import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { createEditTool, createWriteTool } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
+import { createEditTool, createWriteTool, isReadToolResult, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { ToolFileChange } from "@qone/protocol";
+
+/** Track only the SDK's added suffix, not the file text. A limited read has no
+ * truncation metadata: any lines beyond its limit are output framing. */
+export class ReadNotices {
+  private notices = new Map<string, Set<string>>();
+
+  extension: ExtensionFactory = (pi) => {
+    pi.on("before_agent_start", () => { this.notices.clear(); });
+    pi.on("tool_result", (event, { cwd }) => {
+      if (!isReadToolResult(event) || event.isError || typeof event.structuredContent !== "string") return;
+      const { path, limit } = event.input;
+      if (typeof path !== "string") return;
+      const text = event.structuredContent;
+      const cut = event.details?.truncation;
+      let notice: string;
+      if (cut?.firstLineExceedsLimit) notice = text;
+      else if (cut?.truncated && text.startsWith(cut.content)) notice = text.slice(cut.content.length).trim();
+      else if (typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 0) {
+        notice = text.split("\n").slice(limit).join("\n").trim();
+      } else return;
+      if (!notice) return;
+      const key = resolve(cwd, path);
+      const seen = this.notices.get(key) ?? new Set<string>();
+      seen.add(notice);
+      this.notices.set(key, seen);
+    });
+  };
+
+  check(file: string, before: string, after: string) {
+    for (const notice of this.notices.get(file) ?? []) {
+      if (after.includes(notice) && !before.includes(notice)) {
+        throw new Error("Not written: the replacement includes a read truncation notice. Read the remaining lines or edit only the intended region.");
+      }
+    }
+  }
+}
 
 /** Instrument the SDK's filesystem operations, inside its existing mutation
  * queue, not guessed names/results or a workspace-wide Git diff. Each execute
  * owns its evidence so parallel calls cannot share a stale snapshot.
  */
-export function createFileChangeTools(cwd: string) {
+export function createFileChangeTools(cwd: string, notices?: ReadNotices) {
   const edit = createEditTool(cwd);
   const write = createWriteTool(cwd);
   type FileTool = typeof edit | typeof write;
@@ -48,6 +85,7 @@ export function createFileChangeTools(cwd: string) {
           return buffer;
         },
         writeFile: async (file, content) => {
+          notices?.check(file, before, content);
           await writeFile(file, content, "utf8");
           changes.push(await evidence(file, before, content));
         },
@@ -63,6 +101,7 @@ export function createFileChangeTools(cwd: string) {
           // or prevent an otherwise permitted write.
           if ((error as NodeJS.ErrnoException).code === "ENOENT") before = null;
         }
+        if (typeof before === "string") notices?.check(file, before, content);
         await writeFile(file, content, "utf8");
         if (before !== undefined) changes.push(await evidence(file, before, content));
       },

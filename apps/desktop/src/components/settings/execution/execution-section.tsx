@@ -122,6 +122,11 @@ export function ExecutionSection() {
             <Total label={t("execution.cacheReadTokens")} value={token.format(usage.cacheReadTokens)} />
             <Total label={t("execution.cacheWriteTokens")} value={token.format(usage.cacheWriteTokens)} />
           </div>
+          <div className="execution-period execution-speed" title={t("execution.speedHint")}>
+            <span>{t("execution.speed")}</span>
+            <strong>{usage.tokensPerSecond === undefined ? t("execution.speedUnknown")
+              : t("execution.speedValue", { value: usage.tokensPerSecond.toLocaleString(locale, { maximumFractionDigits: 1 }) })}</strong>
+          </div>
           {usage.requests > 0 ? <SourceBreakdown sources={period.sources} model={model} token={token} count={count} rate={rate} />
             : <p className="execution-note">{t("execution.noUsage")}</p>}
           <section className="execution-block" aria-label={t("execution.recordsTitle")}>

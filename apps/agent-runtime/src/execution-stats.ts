@@ -1,17 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { ExecutionIncidentRepo, ExecutionLessonRepo, ExecutionUsageRepo, PreferencesRepo } from "@qone/database";
 import {
-  emptyStats, executionModelKey, finishStats, newStats, rangeStart,
+  emptyStats, finishStats, newStats, rangeStart,
   type ExecutionSource, type ExecutionStatsInfo, type ExecutionStatsRange, type ModelUsageStats,
 } from "@qone/protocol";
 import type { ProviderUsageReport } from "./usage-capture.js";
-import type { ExecutionRecorder } from "./execution-recorder.js";
+import type { ExecutionRecorder, Reason } from "./execution-recorder.js";
+import { localAdvice } from "./memory/memory-incidents.js";
 
 const SOURCES: ExecutionSource[] = ["chat", "memory", "other"];
 const RECORD_ERRORS = "execution.incident.record";
 // The old global analysis flag was a pause switch, not all-model consent.
 const ACCESS_SINCE = "execution.memory.accessSince";
-const watermarkKey = (id: string) => `execution.incident.analyzedAt:${id}`;
 
 interface UsageRecord extends ProviderUsageReport {
   source: ExecutionSource;
@@ -28,9 +28,8 @@ export class ExecutionStats {
   private queue: UsageRecord[] = [];
   private flushScheduled = false;
   private closed = false;
-  private permissionVersion = 0;
+  private recordingResumedAt = 0;
   private periodCache = new Map<ExecutionStatsRange, { version: number; from: number; maxAt: number; result: ExecutionStatsInfo["period"] }>();
-  get consentVersion() { return this.permissionVersion; }
 
   constructor(private input: {
     usage: ExecutionUsageRepo;
@@ -39,7 +38,6 @@ export class ExecutionStats {
     prefs: PreferencesRepo;
     /** Configured models are listed for filtering only, including ones without usage yet. */
     models(): ExecutionStatsInfo["models"];
-    onChange(): void;
     /** A usage row or a failure was just written; the statistics page refreshes on it. */
     onRecorded?(kind: "usage" | "incident"): void;
     onError(error: unknown): void;
@@ -98,6 +96,7 @@ export class ExecutionStats {
         at: record.at, source: record.source,
         provider: record.provider, model: record.model, cache: record.cache,
         input: record.input, output: record.output, cacheRead: record.cacheRead, cacheWrite: record.cacheWrite,
+        durationMs: record.durationMs ?? 0,
       }));
       if (typeof this.input.usage.addMany === "function") this.input.usage.addMany(rows);
       else for (const row of rows) this.input.usage.add(row);
@@ -117,6 +116,7 @@ export class ExecutionStats {
   }
 
   setRecord(record: boolean) {
+    if (record && !this.recordEnabled()) this.recordingResumedAt = this.now();
     this.input.prefs.set(RECORD_ERRORS, record);
   }
 
@@ -133,8 +133,6 @@ export class ExecutionStats {
     if (enabled === this.memoryAccess()) return;
     if (enabled) this.input.prefs.set(ACCESS_SINCE, this.now());
     else this.input.prefs.delete(ACCESS_SINCE);
-    this.permissionVersion++;
-    this.input.onChange();
   }
 
   recover() {
@@ -143,27 +141,39 @@ export class ExecutionStats {
     catch (error) { this.input.onError(error); }
   }
 
-  pendingAnalysis() {
-    const grantedAt = this.grantedAt();
-    if (grantedAt === undefined) return [];
-    const until = this.now();
-    return this.input.incidents.analysisModels(grantedAt, until).flatMap(({ provider, model }) => {
-      const id = executionModelKey(provider, model);
-      const from = Math.max(grantedAt, this.input.prefs.get<number>(watermarkKey(id)) ?? 0);
-      const rows = this.input.incidents.analysisGroups(provider, model, from, until);
-      return rows.length ? [{ id, provider, model, grantedAt, until, rows }] : [];
-    });
-  }
-
-  saveAnalysis(batch: ReturnType<ExecutionStats["pendingAnalysis"]>[number], choices: { tool: string; reason: string; advice: string }[]) {
-    if (this.grantedAt() !== batch.grantedAt) return;
-    for (const choice of choices) this.input.lessons.put({ ...choice, provider: batch.provider, model: batch.model, at: batch.until });
-    this.input.prefs.set(watermarkKey(batch.id), batch.until - 1);
-  }
-
-  lessons(provider: string, model: string) {
+  advice(provider: string, model: string, tool: string, reason: Reason, args: unknown) {
     const since = this.grantedAt();
-    return since === undefined ? [] : this.input.lessons.forModel(provider, model, since);
+    if (since === undefined) return;
+    try {
+      const saved = this.input.lessons.find(provider, model, tool, reason, since);
+      if (!saved && !this.input.incidents.hasFailure(tool, reason, since)) return;
+      return localAdvice(tool, reason, args, saved);
+    } catch (error) { this.input.onError(error); }
+  }
+
+  /** Generic tips are never authority to change a tool call. Only a confirmed
+   * recovery of this exact search under the current grant can enable it. */
+  verifiedLiteral(provider: string, model: string, fingerprint: string) {
+    const since = this.grantedAt();
+    if (since === undefined) return false;
+    try {
+      return this.input.lessons.find(provider, model, "grep", `regex:${fingerprint}`, since) === "literal-match";
+    } catch (error) { this.input.onError(error); return false; }
+  }
+
+  /** A successful retry may confirm a local action, never store the arguments.
+   * Both observations must be inside the same recording / memory grant. */
+  confirmRepair(provider: string, model: string, action: "literal-match" | "fresh-edit", startedAt: number, fingerprint?: string) {
+    const since = this.grantedAt();
+    if (since === undefined || startedAt <= Math.max(since, this.recordingResumedAt) || !this.recordEnabled()) return;
+    const [tool, reason] = action === "literal-match" ? ["grep", "regex"] : ["edit", "edit-mismatch"];
+    try {
+      const lesson = { provider, model, tool, reason, advice: action, at: this.now() };
+      this.input.lessons.put(lesson);
+      if (action === "literal-match" && fingerprint) {
+        this.input.lessons.put({ ...lesson, reason: `regex:${fingerprint}` });
+      }
+    } catch (error) { this.input.onError(error); }
   }
 
   // --- settings snapshot ---
@@ -193,6 +203,8 @@ export class ExecutionStats {
       output: number,
       cacheRead: number,
       cacheWrite: number,
+      timedOutput: number,
+      durationMs: number,
     ) => {
       const key = `${provider}/${model}`;
       let target = byKey.get(key);
@@ -203,6 +215,8 @@ export class ExecutionStats {
         dest.outputTokens += output;
         dest.cacheReadTokens += cacheRead;
         dest.cacheWriteTokens += cacheWrite;
+        dest.timedOutputTokens = (dest.timedOutputTokens ?? 0) + timedOutput;
+        dest.durationMs = (dest.durationMs ?? 0) + durationMs;
         if (cache === "reported") {
           dest.cacheObservedTokens += input + cacheWrite;
           dest.cacheObservedReadTokens += cacheRead;
@@ -221,11 +235,12 @@ export class ExecutionStats {
     try {
       if (typeof this.input.usage.summarize === "function") {
         for (const row of this.input.usage.summarize(from, to + 1)) {
-          addGrouped(row.source, row.provider, row.model, row.cache === "reported" ? "reported" : "unknown", row.requests, row.input, row.output, row.cacheRead, row.cacheWrite);
+          addGrouped(row.source, row.provider, row.model, row.cache === "reported" ? "reported" : "unknown", row.requests, row.input, row.output, row.cacheRead, row.cacheWrite, row.timedOutput ?? 0, row.durationMs ?? 0);
         }
       } else {
         for (const row of this.input.usage.list(from, to + 1)) {
-          addGrouped(row.source, row.provider, row.model, row.cache === "reported" ? "reported" : "unknown", 1, row.input, row.output, row.cacheRead, row.cacheWrite);
+          const timed = (row.durationMs ?? 0) > 0;
+          addGrouped(row.source, row.provider, row.model, row.cache === "reported" ? "reported" : "unknown", 1, row.input, row.output, row.cacheRead, row.cacheWrite, timed ? row.output : 0, timed ? row.durationMs : 0);
         }
       }
     } catch (error) { this.input.onError(error); }
@@ -256,6 +271,12 @@ export class ExecutionStats {
       memoryAccess: this.memoryAccess(),
     };
   }
+
+  /** One conversation's timed chat requests, for the speed shown under its latest answer. */
+  session(sessionId: string): { outputTokens: number; durationMs: number } {
+    this.flush();
+    return this.input.usage.sessionSpeed(sessionId);
+  }
 }
 
 /** Unknown rows contribute totals only; the hit rate comes from the merged counters, never a mean of means. */
@@ -269,6 +290,8 @@ function mergeRows(rows: ModelUsageStats[]): ModelUsageStats {
     sum.cacheObservedTokens += row.cacheObservedTokens;
     sum.cacheObservedRequests += row.cacheObservedRequests;
     sum.cacheObservedReadTokens += row.cacheObservedReadTokens;
+    sum.timedOutputTokens = (sum.timedOutputTokens ?? 0) + (row.timedOutputTokens ?? 0);
+    sum.durationMs = (sum.durationMs ?? 0) + (row.durationMs ?? 0);
     return sum;
   }, emptyStats("", ""));
   return finishStats(total);

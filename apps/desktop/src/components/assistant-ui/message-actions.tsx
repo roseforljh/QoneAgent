@@ -1,6 +1,9 @@
 import type { MouseEvent } from "react";
+import { useEffect } from "react";
 import { ActionBarPrimitive, useAui, useAuiState } from "@assistant-ui/react";
+import { outputSpeed } from "@qone/protocol";
 import { useConversationStore } from "../../lib/conversation-context";
+import { sendStatsCommand, useExecutionStatsStore } from "../../lib/execution-stats-state";
 import { getDraftComposer } from "../../lib/composer-draft-runtime";
 import { returnUserMessageToComposer } from "../../lib/user-message-edit";
 import { useStore } from "../../store";
@@ -102,14 +105,47 @@ export function UserMessageActions() {
 
 export function AssistantMessageActions() {
   const { t } = useLocale();
+  // Earlier answers keep copy while another turn runs; retry needs an idle thread.
+  const running = useAuiState((state) => state.thread.isRunning);
+  const sessionId = useConversationStore((state) => state.currentSessionId);
+  const isLastAnswer = useAuiState((state) => {
+    for (let index = state.thread.messages.length - 1; index >= 0; index--) {
+      const message = state.thread.messages[index]!;
+      if (message.role === "assistant") return message.id === state.message.id;
+    }
+    return false;
+  });
   return (
-    <ActionBarPrimitive.Root hideWhenRunning autohide="never" className="q-message-actions">
+    <ActionBarPrimitive.Root autohide="never" className="q-message-actions">
       <MessageCopyAction />
-      <ActionBarPrimitive.Reload asChild>
+      {!running && <ActionBarPrimitive.Reload asChild>
         <TooltipIconButton tooltip={t("chat.retryMessage")} side="top" className="q-message-action-button">
           <CodexIcon src={retryIcon} className="q-message-action-icon" />
         </TooltipIconButton>
-      </ActionBarPrimitive.Reload>
+      </ActionBarPrimitive.Reload>}
+      {!running && isLastAnswer && sessionId && <SessionSpeed sessionId={sessionId} />}
     </ActionBarPrimitive.Root>
+  );
+}
+
+/** Average output speed of this conversation's timed requests, measured by the runtime per provider stream. */
+function SessionSpeed({ sessionId }: { sessionId: string }) {
+  const { t, locale } = useLocale();
+  const send = useStore((state) => state.send);
+  const connected = useStore((state) => state.connected);
+  const revision = useExecutionStatsStore((state) => state.revision);
+  const speed = useExecutionStatsStore((state) => state.sessionSpeeds[sessionId]);
+  useEffect(() => {
+    if (!connected) return;
+    // Re-read when usage was recorded; a burst of requests costs one read.
+    const timer = setTimeout(() => void sendStatsCommand({ type: "stats.session.get", sessionId }, send, true), revision ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [connected, sessionId, revision, send]);
+  const value = speed ? outputSpeed(speed.outputTokens, speed.durationMs) : undefined;
+  if (value === undefined) return null;
+  return (
+    <span className="q-message-speed" title={t("chat.sessionSpeedHint")}>
+      {t("chat.sessionSpeed", { value: value.toLocaleString(locale, { maximumFractionDigits: 1 }) })}
+    </span>
   );
 }

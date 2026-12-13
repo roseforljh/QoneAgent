@@ -18,6 +18,7 @@
     "@qone/plugin-sdk": "*",
     "@qone/protocol": "*",
     "@qone/shared": "*",
+    "acorn": "^8.19.2",
     "defuddle": "0.19.6",
     "fast-xml-parser": "^5.12.1",
     "linkedom": "0.18.15",

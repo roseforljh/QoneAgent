@@ -10,7 +10,7 @@ import { withRuntimeLocale } from "../src/runtime-localization";
 const config: SubagentConfigInfo = {
   profiles: [], routing: {},
   runtime: {
-    temporaryModelId: "", maxConcurrent: 1, timeoutMs: 30_000, tokenBudget: 0,
+    delegationLevel: "balanced", temporaryModelId: "", maxConcurrent: 1, timeoutMs: 30_000, tokenBudget: 0,
     contextMode: "task-only", contextMessages: 0, allowNested: true,
     maxDepth: 3, workflowMaxSteps: 32, backgroundEnabled: true,
   },
@@ -60,7 +60,7 @@ function harness(options: {
     publish: () => undefined, emit: () => undefined,
   });
   return {
-    db, session, parent, runRepo, repo, messages, controller,
+    db, session, parent, runRepo, repo, messages, controller, runtime,
     dispatch: (input: Parameters<typeof dispatch>[0]) => dispatch(input), queued,
     // Settle every live job before the in-memory database closes.
     cleanup: async () => { await controller.dispose(session.id).catch(() => undefined); closeDb(db); },
@@ -74,6 +74,18 @@ const input = (sessionId: string, parentRunId: string, toolCallId: string, extra
 });
 
 describe("parent and child concurrency", () => {
+  test("off blocks dispatch and workflow before either can create a run", async () => {
+    const h = harness({ run: async () => { throw new Error("unexpected launch"); } });
+    try {
+      h.runtime.delegationLevel = "off";
+      await expect(h.dispatch(input(h.session.id, h.parent.id, "direct"))).rejects.toThrow("disabled");
+      await expect(h.controller.workflow(h.session.id, h.parent.id, [
+        { id: "review", title: "Review", task: "Inspect", capability: "temporary" },
+      ])).rejects.toThrow("disabled");
+      expect(h.repo.listBySession(h.session.id)).toHaveLength(0);
+    } finally { await h.cleanup(); }
+  });
+
   test("a nested parent waiting on a child yields its permit so maxConcurrent=1 cannot deadlock", async () => {
     const h = harness({
       maxConcurrent: 1,

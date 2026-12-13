@@ -79,15 +79,18 @@ test("nested agents preserve live and idle communication exactly across runtime 
         }
       }
       switch (rootStep++) {
-        case 0: return delegate("Outer", "OUTER_TASK: independently check, delegate another check and review its result");
+        case 0: return text("Premature answer without delegating");
         case 1:
+          expect(users).toContain("No subagent ran for this task");
+          return delegate("Outer", "OUTER_TASK: independently check, delegate another check and review its result");
+        case 2:
           outerId = /runId=([a-f0-9-]{36})/.exec(transcript)?.[1] ?? "";
           expect(outerId).not.toBe("");
           return tool("wait_subagent", { runId: outerId, timeoutMs: 10000 });
-        case 2:
+        case 3:
           expect(transcript).toContain("OUTER_VERIFIED");
           return tool("finalize_response", { resolvedSubagentRunIds: [outerId, leafId] });
-        case 3: return text("ROOT_VERIFIED");
+        case 4: return text("ROOT_VERIFIED");
         default: throw new Error(`unexpected root step ${rootStep}`);
       }
     } catch (error) { errors.push(String(error)); return new Response(String(error), { status: 500 }); }
@@ -145,12 +148,13 @@ test("nested agents preserve live and idle communication exactly across runtime 
   try {
     await key();
     await send({ type: "subagent.sync", requestId: "single-permit", config: { profiles: [], routing: {}, runtime: {
-      temporaryModelId: "", maxConcurrent: 1, timeoutMs: 30000, tokenBudget: 0,
+      delegationLevel: "required", temporaryModelId: "", maxConcurrent: 1, timeoutMs: 30000, tokenBudget: 0,
       contextMode: "task-only", contextMessages: 0, allowNested: true, maxDepth: 3, workflowMaxSteps: 32, backgroundEnabled: true,
     }, updatedAt: 1 } });
     await wait(() => events.some(event => event.type === "subagent.list" && event.requestId === "single-permit"));
     await send({ type: "agent.run", requestId: "nested", sessionId: session.id, message: "ROOT_TASK", model: "nested-e2e/model", permissionMode: "full" });
     await wait(() => events.some(event => event.type === "agent.event" && event.event.type === "agent.completed"));
+    expect(rootStep).toBe(5);
     expect(observations).toContain("nested-live-delivered");
     await restart();
     await followUp(leafId, "LEAF_FOLLOW_UP");

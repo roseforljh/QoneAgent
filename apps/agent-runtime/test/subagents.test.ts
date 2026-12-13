@@ -13,7 +13,7 @@ const config: SubagentConfigInfo = {
   profiles: [{ id: "researcher", name: "研究员", instructions: "只输出有来源的结论。", modelId: "provider/research", enabled: true, updatedAt: 1 }],
   routing: { stt: "model:provider/audio", videoRecognition: "mcp:search" },
   runtime: {
-    temporaryModelId: "", maxConcurrent: 4, timeoutMs: 1800000, tokenBudget: 0,
+    delegationLevel: "balanced", temporaryModelId: "", maxConcurrent: 4, timeoutMs: 1800000, tokenBudget: 0,
     contextMode: "snapshot", contextMessages: 20, allowNested: true,
     maxDepth: 3, workflowMaxSteps: 32, backgroundEnabled: true,
   },

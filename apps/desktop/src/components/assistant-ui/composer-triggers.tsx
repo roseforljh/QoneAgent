@@ -12,7 +12,7 @@ import {
 import { useLocale } from "../../localization";
 import { ComposerMenuItem } from "./elements/composer";
 import { ComposerSlashRow, ComposerToolRow, composerSuggestionsClass, composerSuggestionsListClass, type ComposerSlashEntry, type ComposerTool } from "./composer-tools";
-import type { ComposerCommand } from "../../lib/composer-tool-editor";
+import type { InsertComposerCommand } from "./composer-editor-bridge";
 import { bindTopPopupHeight } from "../../lib/popup-height";
 import { ChevronRight, PlugZapIcon } from "lucide-react";
 import { groupSkills, skillGroupRepresentative } from "../../lib/skill-groups";
@@ -47,7 +47,7 @@ export const ComposerTriggers: FC<{
   onToolSelect: (tool: ComposerTool, options?: { atOffset?: number }) => void;
   readTriggerOffset?: (char: string) => number | undefined;
   restoreCursorOffset?: (offset: number) => void;
-  onCommandSelect: (command: ComposerCommand) => void;
+  onCommandSelect: InsertComposerCommand;
   onMentionStateChange: (open: boolean) => void;
   onSlashStateChange: (open: boolean) => void;
 }> = ({ tools, suspended, onToolSelect, readTriggerOffset, restoreCursorOffset, onCommandSelect, onMentionStateChange, onSlashStateChange }) => {
@@ -75,14 +75,14 @@ export const ComposerTriggers: FC<{
     label: entry.label,
     description: entry.description,
     execute: () => {
-      // The trigger removes the typed command before editing or compacting.
+      const atOffset = readTriggerOffset?.("/");
       setTimeout(() => {
-        if (entry.kind === "skill") onCommandSelect({ kind: "skill", name: entry.skill.name });
-        else if (entry.kind === "mcp") onCommandSelect({ kind: "mcp", serverId: entry.serverId });
+        if (entry.kind === "skill") onCommandSelect({ kind: "skill", name: entry.skill.name }, { atOffset });
+        else if (entry.kind === "mcp") onCommandSelect({ kind: "mcp", serverId: entry.serverId }, { atOffset });
         else onToolSelect(entry.tool);
       }, 0);
     },
-  })), [onCommandSelect, onToolSelect, slashEntries]);
+  })), [onCommandSelect, onToolSelect, readTriggerOffset, slashEntries]);
   const mentions = useMemo(() => tools.map((tool) => ({
     id: tool.id,
     type: "qone-tool",

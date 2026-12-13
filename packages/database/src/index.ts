@@ -173,6 +173,7 @@ function migrate(sqlite: SqliteClient) {
       advice TEXT NOT NULL,
       at INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_execution_lessons_lookup ON execution_lessons(provider, model, tool, reason);
 
     -- Raw provider usage. request_key is unique per recorded request; session_id is not a
     -- foreign key, so a memory call outside a chat cannot invent a visible conversation.
@@ -187,7 +188,8 @@ function migrate(sqlite: SqliteClient) {
       input INTEGER NOT NULL,
       output INTEGER NOT NULL,
       cache_read INTEGER NOT NULL,
-      cache_write INTEGER NOT NULL
+      cache_write INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_execution_usage_at ON execution_usage(at);
 
@@ -306,6 +308,9 @@ function migrate(sqlite: SqliteClient) {
   if (!messageColumns.has("communication")) sqlite.exec("ALTER TABLE messages ADD COLUMN communication TEXT");
   const runColumns = new Set(sqlite.prepare("PRAGMA table_info(runs)").all().map((column) => (column as { name: string }).name));
   if (!runColumns.has("origin")) sqlite.exec("ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'");
+  if (!sqlite.prepare("PRAGMA table_info(execution_usage)").all().some((column) => (column as { name: string }).name === "duration_ms")) {
+    sqlite.exec("ALTER TABLE execution_usage ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0");
+  }
   if (!runColumns.has("model")) sqlite.exec("ALTER TABLE runs ADD COLUMN model TEXT");
   if (!runColumns.has("goal_id")) sqlite.exec("ALTER TABLE runs ADD COLUMN goal_id TEXT");
   if (!runColumns.has("goal_epoch")) sqlite.exec("ALTER TABLE runs ADD COLUMN goal_epoch INTEGER");

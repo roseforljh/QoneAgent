@@ -13,16 +13,30 @@ test("edit target mismatches are classified for Pi and agy edit tools", () => {
   expect(toolLabel("mcp_agy-fast_fast_batch_search")).toBe("other-tool");
 });
 
-test("feedback appears only on failures: advice once, then a warning on the same repeated failure", () => {
+test("match the cause and deliver once, even on repeated failure", () => {
   const feedback = new FailureFeedback();
-  const advice = (tool: string) => tool === "edit" ? "Re-read first." : undefined;
+  const advice = (tool: string, reason: string) => tool === "edit" && reason === "edit-mismatch" ? "Re-read first." : undefined;
   const first = feedback.failed("edit", {}, fail("target content not found in the file"), advice);
   expect(first).toBe("Execution tip: Re-read first.");
   const second = feedback.failed("edit", {}, fail("target content not found in the file"), advice);
-  expect(second).toContain("Repeated failure: edit failed 2 times");
-  expect(second).toContain("Read the current file content");
-  expect(second).not.toContain("Execution tip");
+  expect(second).toBeUndefined();
+  expect(feedback.failed("edit", {}, fail("target text not found"), advice)).toBeUndefined();
   // Another tool or another kind of error starts its own count.
   expect(feedback.failed("server_exec", {}, fail("{\"exit_code\":2}"))).toBeUndefined();
   expect(feedback.failed("edit", {}, fail("permission denied"))).toBeUndefined();
+});
+
+test("specific local fallback, no generic warnings for repeated tests or unknowns", () => {
+  const f = new FailureFeedback();
+  const ambiguous = fail("Found 2 occurrences of edits[1] in file");
+  expect(failureReason(ambiguous)).toBe("edit-ambiguous");
+  expect(failureReason(fail("edits[0] and edits[1] overlap"))).toBe("edit-overlap");
+  expect(failureReason(fail('ERROR:  column "name" does not exist'))).toBe("db-column");
+  expect(f.failed("edit", {}, ambiguous)).toBeUndefined();
+  expect(f.failed("edit", {}, ambiguous)).toContain("unique");
+  expect(f.failed("edit", {}, ambiguous)).toBeUndefined();
+  for (let n = 0; n < 4; n++) {
+    expect(f.failed("powershell", {}, fail('{"exit_code":1}'), () => "noisy")).toBeUndefined();
+    expect(f.failed("codemode", {}, fail("unknown"), () => "noisy")).toBeUndefined();
+  }
 });

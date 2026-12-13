@@ -1,5 +1,5 @@
 import { runtimeError, runtimeErrorInfo } from "./runtime-localization";
-import type { RuntimeCommand, RuntimeEvent, WorkspaceInfo } from "@qone/protocol";
+import { composerRuntimePrompt, type RuntimeCommand, type RuntimeEvent, type WorkspaceInfo } from "@qone/protocol";
 import path from "node:path";
 import { existsSync, statSync } from "node:fs";
 import { listWorkspaceFiles, readWorkspaceFile, workspaceGit, workspaceDiff } from "./workspace.js";
@@ -289,7 +289,8 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "error", requestId: cmd.requestId, message: "select a workspace before starting a goal" });
         return true;
       }
-      if (!cmd.objective.trim()) {
+      const objective = composerRuntimePrompt(cmd.objective).text;
+      if (!objective.trim()) {
         services.send({ type: "error", requestId: cmd.requestId, message: "goal objective cannot be empty" });
         return true;
       }
@@ -318,7 +319,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       // Rebuild the Pi session so a session that was created for a normal
       // message receives the Goal tools before the kickoff turn.
       await services.adapter.disposeSession(cmd.sessionId);
-      const goal = services.goalRepo.create(cmd.sessionId, cmd.objective, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
+      const goal = services.goalRepo.create(cmd.sessionId, objective, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
       services.publishGoal(goal);
       await services.handle({ type: "agent.run", requestId: cmd.requestId, sessionId: cmd.sessionId, message: cmd.objective, queueItemId: cmd.queueItemId, goal: true, attachments: cmd.attachments, quote: cmd.quote, messageId: cmd.messageId, replaceFromMessageId: cmd.replaceFromMessageId, model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
       return true;

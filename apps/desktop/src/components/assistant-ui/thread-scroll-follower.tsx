@@ -4,6 +4,7 @@ import { useConversationStore } from "../../lib/conversation-context";
 import { getThreadScrollState, restoreViewportAnchor } from "../../lib/thread-scroll-state";
 import { mountThreadScrollController, type ThreadScrollTurn } from "../../lib/thread-scroll-controller";
 import { threadPhase } from "../../lib/thread-scroll-policy";
+import { activeThreadAnchorId } from "../../lib/thread-message-structure";
 export { userMessageRevealScrollTop } from "../../lib/thread-scroll-policy";
 
 // Kept as a small public predicate for existing scroll tests and integrations.
@@ -37,11 +38,7 @@ export const ThreadScrollFollower: FC<{ contentRef: RefObject<HTMLElement | null
   const hasEntryRestoration = useRef(entryState.current?.current != null);
   const entryAnchor = useRef(entryState.current?.anchor);
   const running = useAuiState((state) => state.thread.isRunning);
-  const hasActiveTopAnchorTurn = useAuiState((state) => {
-    if (!state.thread.isRunning) return false;
-    const messages = state.thread.messages;
-    return messages.at(-2)?.role === "user" && messages.at(-1)?.role === "assistant";
-  });
+  const anchorId = useAuiState((state) => activeThreadAnchorId(state.thread.messages, state.thread.isRunning));
   const phase = useAuiState((state) => threadPhase(state.thread.isRunning, state.thread.messages));
   const turnId = useAuiState((state) => {
     for (let index = state.thread.messages.length - 1; index >= 0; index--) {
@@ -102,11 +99,11 @@ export const ThreadScrollFollower: FC<{ contentRef: RefObject<HTMLElement | null
     // A live pair belongs to assistant-ui even before its refs register. Let it
     // measure the response reserve before placing the turn.
     if (previous.sessionId !== sessionId || previous.turnId === turnId || !turnId
-      || hasActiveTopAnchorTurn) return;
+      || anchorId) return;
     const message = [...(contentRef.current?.querySelectorAll<HTMLElement>(".q-message-user[data-message-id]") ?? [])]
       .find((element) => element.dataset.messageId === turnId);
     if (message) controller.current?.reveal(message);
-  }, [hasActiveTopAnchorTurn, sessionId, turnId, contentRef]);
+  }, [anchorId, sessionId, turnId, contentRef]);
 
   const scrollToBottom = useCallback(() => {
     if (controller.current) controller.current.scrollToBottom();

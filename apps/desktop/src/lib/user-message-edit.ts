@@ -1,6 +1,6 @@
 import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
 import type { BaseComposerRuntimeCore } from "@assistant-ui/core/internal";
-import type { RuntimeEvent } from "@qone/protocol";
+import { composerRuntimePrompt, type RuntimeEvent } from "@qone/protocol";
 import { translateCurrent as t } from "../localization";
 import { useStore, type ChatMessage } from "../store";
 import { composerDrafts, type ComposerDraft } from "./composer-drafts";
@@ -86,7 +86,7 @@ export function userMessageDraft(
     const chip = unstable_defaultDirectiveFormatter.serialize({ id, type: "qone-command", label: id });
     text = `${chip}${text.slice(command[0].length)}`;
   }
-  if (options?.goalKickoff && message.goalId && options.goalLabel) {
+  if (options?.goalKickoff && message.goalId && options.goalLabel && !composerRuntimePrompt(text).goal) {
     const goalChip = unstable_defaultDirectiveFormatter.serialize({ id: "qone-goal", type: "qone-tool", label: options.goalLabel });
     text = text ? `${goalChip} ${text}` : `${goalChip} `;
   }

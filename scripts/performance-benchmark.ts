@@ -136,7 +136,6 @@ const statsService = new ExecutionStats({
   prefs: prefsRepo,
   models: () => [],
   recorder: new ExecutionRecorder(incidentRepo, runRepo, () => false),
-  onChange: () => {},
   onError: (err) => { throw err; },
 }, () => nowTs);
 const statsBeforeMs = measure(() => {

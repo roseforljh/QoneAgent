@@ -15,6 +15,14 @@
   transition: background-color .15s ease, color .15s ease, scale .15s ease;
 }
 .q-message-action-icon { width: 16px; height: 16px; flex-shrink: 0; }
+.q-message-speed {
+  margin-inline-start: 6px;
+  color: var(--q-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
 .q-message-action-button:is(:hover, :focus-visible):not(:disabled) {
   background: var(--q-hover);
   color: var(--foreground);

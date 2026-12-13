@@ -15,13 +15,14 @@ let scrollHeight = 1600;
 class ResizeStub {
   static instances = new Set<ResizeStub>();
   observed = new Set<Element>();
-  constructor(private callback: ResizeObserverCallback) { ResizeStub.instances.add(this); }
-  observe(element: Element) { this.observed.add(element); }
+  constructor(private callback: ResizeObserverCallback) {}
+  observe(element: Element) { this.observed.add(element); ResizeStub.instances.add(this); }
   unobserve(element: Element) { this.observed.delete(element); }
   disconnect() { this.observed.clear(); ResizeStub.instances.delete(this); }
-  static change() {
+  static change(changed?: Element) {
     for (const instance of [...this.instances]) {
-      const entries = [...instance.observed].map((target) => ({ target, contentRect: target.getBoundingClientRect() }));
+      const entries = [...instance.observed].filter((target) => !changed || target === changed)
+        .map((target) => ({ target, contentRect: target.getBoundingClientRect() }));
       if (entries.length) instance.callback(entries as ResizeObserverEntry[], instance as unknown as ResizeObserver);
     }
   }
@@ -168,9 +169,12 @@ test("pending user messages remain visible before the assistant pair exists", as
   expect(viewport.scrollTop).toBe(668);
 });
 
-test.each([80, 320])("real message primitives own placement and response reserve (user height %ipx)", async (userHeight) => {
+test.each([
+  [80, 700, false], [320, 700, false], [80, 180, false], [80, 12000, true],
+] as const)("real message primitives place a %ipx user at offset %ipx", async (userHeight, initialTop, reading) => {
   const viewportTop = 80;
-  const userTop = 700;
+  let footerHeight = 130;
+  let userTop: number = initialTop;
   let replyHeight = 40;
   let running = false;
   let messages: ThreadMessageLike[] = [
@@ -183,13 +187,17 @@ test.each([80, 320])("real message primitives own placement and response reserve
   Object.defineProperties(view.HTMLElement.prototype, {
     offsetParent: { configurable: true, get() { return this.hasAttribute("data-message-id") ? this.closest("[data-test-viewport]") : null; } },
     offsetTop: { configurable: true, get() { return this.hasAttribute("data-test-viewport") ? viewportTop : this.dataset.messageId === "u2" ? userTop : this.dataset.messageId === "a2" ? userTop + userHeight : 100; } },
-    offsetHeight: { configurable: true, get() { return this.hasAttribute("data-aui-top-anchor-reserve") ? Number.parseFloat(this.style.height) : this.dataset.messageId === "u2" ? userHeight : replyHeight; } },
-    scrollHeight: { configurable: true, get() { return Math.max(600, tail() + 100 + reserveHeight()); } },
+    offsetHeight: { configurable: true, get() {
+      if (this.hasAttribute("data-thread-scroll-footer")) return footerHeight;
+      if (this.hasAttribute("data-aui-top-anchor-reserve")) return Number.parseFloat(this.style.height);
+      return this.dataset.messageId === "u2" ? userHeight : replyHeight;
+    } },
+    scrollHeight: { configurable: true, get() { return Math.max(600, tail() + footerHeight + reserveHeight()); } },
   });
   view.HTMLElement.prototype.getBoundingClientRect = function () {
     const scroll = this.closest("[data-test-viewport]")?.scrollTop ?? 0;
     if (this.hasAttribute("data-test-viewport")) return new view.DOMRect(0, viewportTop, 600, 600);
-    if (this.hasAttribute("data-thread-scroll-footer")) return new view.DOMRect(0, viewportTop + 500, 600, 100);
+    if (this.hasAttribute("data-thread-scroll-footer")) return new view.DOMRect(0, viewportTop + 600 - footerHeight, 600, footerHeight);
     if (this.hasAttribute("data-message-id")) return new view.DOMRect(0, viewportTop + this.offsetTop - scroll, 600, this.offsetHeight);
     if (this.hasAttribute("data-aui-top-anchor-reserve")) return new view.DOMRect(0, viewportTop + tail() - scroll, 600, reserveHeight());
     return new view.DOMRect(0, viewportTop - scroll, 600, tail() + reserveHeight());
@@ -197,7 +205,7 @@ test.each([80, 320])("real message primitives own placement and response reserve
   view.HTMLElement.prototype.scrollTo = function (options: ScrollToOptions) {
     calls.push(options);
     this.scrollTop = Math.max(0, Math.min(options.top ?? 0, this.scrollHeight - this.clientHeight));
-    this.dispatchEvent(new view.Event("scroll"));
+    // Native scroll events are delivered after layout, not inside scrollTo().
   } as typeof view.HTMLElement.prototype.scrollTo;
   function Fixture() {
     const contentRef = useRef<HTMLDivElement>(null);
@@ -208,7 +216,9 @@ test.each([80, 320])("real message primitives own placement and response reserve
         <follower.ThreadScrollFollower contentRef={contentRef}>
           <div ref={contentRef} data-test-content>
             <aui.ThreadPrimitive.Messages>{({ message }) => (
-              <aui.MessagePrimitive.Root className={message.role === "user" ? "q-message-user" : "q-message-assistant"}>{message.id}</aui.MessagePrimitive.Root>
+              <div data-message-block>
+                <aui.MessagePrimitive.Root className={message.role === "user" ? "q-message-user" : "q-message-assistant"}>{message.id}</aui.MessagePrimitive.Root>
+              </div>
             )}</aui.ThreadPrimitive.Messages>
           </div>
           <aui.ThreadPrimitive.ViewportFooter data-thread-scroll-footer>Footer</aui.ThreadPrimitive.ViewportFooter>
@@ -216,8 +226,8 @@ test.each([80, 320])("real message primitives own placement and response reserve
       </aui.ThreadPrimitive.Viewport>
     </aui.AssistantRuntimeProvider>;
   }
-  const flush = async () => act(async () => {
-    ResizeStub.change();
+  const flush = async (changed?: Element) => act(async () => {
+    ResizeStub.change(changed);
     for (let index = 0; frames.size && index < 20; index++) {
       const pending = [...frames.values()]; frames.clear();
       pending.forEach((fn) => fn(performance.now()));
@@ -228,22 +238,47 @@ test.each([80, 320])("real message primitives own placement and response reserve
   root = createRoot(container);
   await act(async () => { root!.render(<Fixture />); });
   await flush();
+  const viewport = document.querySelector<HTMLElement>("[data-test-viewport]")!;
+  if (reading) {
+    await act(async () => {
+      viewport.scrollTo({ top: 200 });
+      viewport.dispatchEvent(new view.Event("scroll"));
+    });
+  }
   calls.length = 0;
   messages = [...messages,
     { id: "u2", role: "user", content: [{ type: "text", text: "second" }] },
-    { id: "a2", role: "assistant", content: [{ type: "text", text: "Working", parentId: "pi:phase:commentary:1" }], status: { type: "running" } },
+    { id: "a2", role: "assistant", content: reading ? [] : [{ type: "text", text: "Working", parentId: "pi:phase:commentary:1" }], status: { type: "running" } },
   ];
   running = true;
   await act(async () => { root!.render(<Fixture />); });
   // No fallback instant jump before the primitive has measured its reserve.
   expect(calls).toEqual([]);
-  await flush();
-  const viewport = document.querySelector<HTMLElement>("[data-test-viewport]")!;
   const user = document.querySelector<HTMLElement>('[data-message-id="u2"]')!;
   const visibleHeight = userHeight <= 160 ? userHeight : 96;
+  await act(async () => {
+    const first = [...frames.values()]; frames.clear();
+    first.forEach((fn) => fn(performance.now()));
+  });
   expect(user.getBoundingClientRect().bottom).toBe(viewportTop + 32 + visibleHeight);
+  const placement = { top: userTop + userHeight - visibleHeight - 32, behavior: "instant" };
+  expect(calls).toEqual([placement]);
+  // Composer closes an expanded input before the first native scroll event.
+  footerHeight = 100;
+  viewport.scrollTop = Math.min(viewport.scrollTop, viewport.scrollHeight - viewport.clientHeight);
+  await flush(viewport.querySelector("[data-thread-scroll-footer]")!);
+  expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
   expect(reserveHeight()).toBeGreaterThan(0);
-  expect(calls).toEqual([{ top: userTop + userHeight - visibleHeight - 32, behavior: "smooth" }]);
+  expect(calls).toEqual([placement, placement]);
+  await act(async () => { viewport.dispatchEvent(new view.Event("scroll")); });
+  // A skipped history block expands after the instant jump. Only the list resizes.
+  const list = document.querySelector("[data-test-content]")!;
+  for (const growth of [24, 240]) {
+    userTop += growth;
+    await flush(list);
+    expect(user.getBoundingClientRect().bottom).toBe(viewportTop + 32 + visibleHeight);
+    expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+  }
   const oldReserve = reserveHeight();
   const oldTop = viewport.scrollTop;
   replyHeight += 60;
@@ -252,6 +287,8 @@ test.each([80, 320])("real message primitives own placement and response reserve
   expect(viewport.scrollTop).toBe(oldTop);
 
   // Once actual activity reaches the footer, the same mounted controller follows.
+  messages = [...messages.slice(0, -1), { ...messages.at(-1)!, content: [{ type: "text", text: "Working" }] }];
+  await act(async () => { root!.render(<Fixture />); });
   replyHeight += 600;
   await flush();
   expect(viewport.scrollTop).toBe(tail() - 500);
@@ -259,6 +296,7 @@ test.each([80, 320])("real message primitives own placement and response reserve
   await act(async () => {
     viewport.dispatchEvent(new view.WheelEvent("wheel", { deltaY: -80, bubbles: true }));
     viewport.scrollTo({ top: userReadingTop });
+    viewport.dispatchEvent(new view.Event("scroll"));
   });
   replyHeight += 100;
   await flush();

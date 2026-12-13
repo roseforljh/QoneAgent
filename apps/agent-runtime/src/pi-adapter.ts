@@ -2,7 +2,6 @@ import {
   createAgentSession,
   createReadTool,
   createPowerShellTool,
-  createGrepTool,
   createFindTool,
   createLsTool,
   SessionManager,
@@ -15,14 +14,15 @@ import {
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
-import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
-import { installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
+import { createSubagentFinalizationCheck, installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
+import { delegationPolicy, type DelegationTurn } from "./subagent-delegation.js";
 import { contextTokens, subscribeContextUsage } from "./context-usage.js";
 import { SessionInputQueue } from "./session-input-queue.js";
 import { SIDE_CHAT_INSTRUCTIONS } from "./side-conversation.js";
-import { createFileChangeTools } from "./file-change-tools.js";
+import { createFileChangeTools, ReadNotices } from "./file-change-tools.js";
 import { createMediaTools, createInternalTools, mediaToolHostFor } from "./pi-tool-kit.js";
 import { ApprovalQueue, withPermission, type PermissionRuleStore } from "./permissions.js";
 import { withBrowserSessionId } from "./app-opencli-bridge.js";
@@ -50,6 +50,8 @@ import { captureCompactedContext } from "./session-compaction.js";
 import { failStalledOutput } from "./stream-stall.js";
 import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
+import { codemodeGrep } from "./codemode-grep.js";
+import type { ExecutionAdvice } from "./execution-feedback.js";
 import { chunkedCompactionExtension } from "./compaction-chunking.js";
 import { contextDedupeExtension } from "./context-dedupe.js";
 import { MEMORY_GUIDANCE } from "./memory/memory-service.js";
@@ -99,9 +101,8 @@ interface PiAdapterHooks {
   memoryTools?: (sessionId: string) => ToolDefinition[];
   /** Raw provider usage for the execution statistics page; exactly once per completed model request. */
   usageObserved?: (sessionId: string | undefined, usage: ProviderUsageReport, source: "chat" | "memory" | "other") => void;
-  executionAdvice?: (provider: string, model: string, tool: string, input: unknown) => string | undefined;
-  /** Learned advice for one model, sent with each agy turn: agy's own tools never pass through Qone. */
-  executionLessons?: (provider: string, model: string) => string | undefined;
+  executionAdvice?: ExecutionAdvice;
+  executionLearning?: Parameters<typeof executionAdviceExtension>[1];
   executionModel?: (runId: string, model: string) => void;
   /** The chat a side conversation was opened from, so its usage is not lost or misattributed. */
   sideConversationOwner?: (sideSessionId: string) => string | undefined;
@@ -145,7 +146,7 @@ export class PiAdapter {
   private forceRejects = new Map<string, (reason: Error) => void>();
   private seq = 0;
   private customTools: ToolDefinition[] = [];
-  private serverScopes = new WeakMap<AgentSession, string>();
+  private toolScopes = new WeakMap<AgentSession, string>();
   private sessionServerTargets = new Map<string, readonly ServerExecutionTarget[]>();
   /** 隔离会话的服务器状态稳定快照，与主会话分池，避免一次性或高频团队键挤出普通会话的 256 槽位。 */
   private isolatedServerTargets = new Map<string, readonly ServerExecutionTarget[]>();
@@ -158,7 +159,8 @@ export class PiAdapter {
   private delegateSubagent?: DelegateSubagent;
   private subagentController?: SubagentController;
   private backgroundShell?: BackgroundShellJobs;
-  private subagentPolicy?: () => { allowNested: boolean; maxDepth: number; maxConcurrent: number };
+  private subagentPolicy?: () => SubagentRuntimeConfig;
+  private delegationTurns = new Map<string, DelegationTurn>();
   private resourceLoaders = new Map<string, ResourceLoader>();
   private resourceLoaderLoads = new Map<string, Promise<ResourceLoader>>();
   private sessionResourceKeys = new Map<string, string>();
@@ -322,8 +324,25 @@ export class PiAdapter {
     this.backgroundShell = jobs;
   }
 
-  setSubagentPolicy(policy: () => { allowNested: boolean; maxDepth: number; maxConcurrent: number }) {
-    this.subagentPolicy = policy;
+  setSubagentPolicy(policy: () => SubagentRuntimeConfig) { this.subagentPolicy = policy; }
+
+  delegationEnabled(runId: string) {
+    const turn = this.delegationTurns.get(runId);
+    return turn && !turn.optedOut && turn.policy.level !== "off";
+  }
+
+  private delegationTurn(sessionId: string) {
+    const runId = this.activeRunIds.get(sessionId);
+    return runId ? this.delegationTurns.get(runId) : undefined;
+  }
+
+  private subagentContext(sessionId: string, eventSessionId: string) {
+    return {
+      eventSessionId, runId: () => this.activeRunIds.get(sessionId), turn: () => this.delegationTurn(sessionId),
+      controller: () => this.subagentController, delegate: this.delegateSubagent, push: this.push.bind(this),
+      permissionMode: () => this.runModes.get(sessionId) ?? "ask",
+      mediaMimeType: (runId: string, path: string) => this.downloadedVideoPaths.get(runId)?.get(path),
+    };
   }
 
   setGoalBridge(bridge: GoalRuntimeBridge) {
@@ -737,7 +756,8 @@ export class PiAdapter {
   }
   private async createSession(sessionId: string, cwd?: string, modelName?: string, thinkingOverride?: RunThinkingLevel, eventSessionId = sessionId, mcpServerId?: string, subagentDepth = 0, subagentRunId?: string, goalId?: string, goalEpoch?: number, goalRunId?: string, serverIds?: string[], freshContext = false): Promise<AgentSession> {
     const scope = [...new Set(serverIds ?? [])].sort();
-    const scopeKey = JSON.stringify(scope);
+    const policy = this.delegationTurn(sessionId)?.policy ?? delegationPolicy(this.subagentPolicy?.(), { subagentRunId, subagentDepth });
+    const scopeKey = JSON.stringify([scope, policy]);
     const modelKey = modelName ? splitModelName(modelName).join("/") : undefined;
     const apiType = modelKey ? this.modelApiTypes.get(modelKey) : undefined;
     const override = thinkingOverride ? normalizeThinkingLevelForApi(thinkingOverride, apiType) : undefined;
@@ -745,7 +765,7 @@ export class PiAdapter {
     const existing = this.sessions.get(sessionId);
     if (existing) {
       if ((mcpServerId || freshContext) && !existing.isIdle) throw new Error("session is busy");
-      if ((mcpServerId || freshContext || Boolean(goalId) || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.serverScopes.get(existing) !== scopeKey)) && existing.isIdle) {
+      if ((mcpServerId || freshContext || Boolean(goalId) || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.toolScopes.get(existing) !== scopeKey)) && existing.isIdle) {
         await this.disposeSession(sessionId);
       } else {
       if (modelName) {
@@ -809,26 +829,22 @@ export class PiAdapter {
     // A background result is delivered as a new turn of this conversation, so only
     // top-level chats can start one; a subagent or side chat has no turn to wake.
     const backgroundShell = subagentDepth === 0 && !sideConversation && !mcpServerId && !isolated ? this.backgroundShell : undefined;
+    const grep = codemodeGrep(workspacePath);
+    const notices = new ReadNotices();
     const builtinTools = [
       createReadTool(workspacePath),
       backgroundShell ? backgroundShell.wrap(this.hooks.secrets?.wrap(powershell as ToolDefinition) ?? powershell as ToolDefinition, eventSessionId) : powershell,
-      ...createFileChangeTools(workspacePath),
-      createGrepTool(workspacePath),
+      ...createFileChangeTools(workspacePath, notices),
+      grep.tool,
       createFindTool(workspacePath),
       createLsTool(workspacePath),
     ];
     const customTools = mcpServerId
       ? this.customTools.filter((tool) => (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName?.startsWith(`mcp:${mcpServerId}:`))
       : this.customTools;
-    const policy = this.subagentPolicy?.();
-    const canDelegate = this.delegateSubagent && (!subagentRunId || (policy?.allowNested ?? true)) && subagentDepth < (policy?.maxDepth ?? 3);
+    const subagentContext = this.subagentContext(sessionId, eventSessionId);
     const subagentTools = sideConversation || isolated ? [] : createSubagentTools({
-      controller: this.subagentController, delegate: this.delegateSubagent, canDelegate: Boolean(canDelegate),
-      eventSessionId, subagentRunId, subagentDepth, modelName, maxConcurrent: policy?.maxConcurrent,
-      parentRunId: () => this.activeRunIds.get(sessionId),
-      permissionMode: () => this.runModes.get(sessionId) ?? "ask",
-      serverIds: scope,
-      mediaMimeType: (runId, mediaPath) => this.downloadedVideoPaths.get(runId)?.get(mediaPath),
+      ...subagentContext, policy, subagentRunId, subagentDepth, modelName, serverIds: scope,
     });
     const mediaTools = createMediaTools(mediaToolHostFor({
       activeRunIds: this.activeRunIds,
@@ -958,7 +974,8 @@ export class PiAdapter {
             return next;
           },
         }),
-        ...(this.hooks.executionAdvice ? [executionAdviceExtension(this.hooks.executionAdvice)] : []),
+        notices.extension, grep.extension,
+        ...(this.hooks.executionAdvice ? [executionAdviceExtension(this.hooks.executionAdvice, this.hooks.executionLearning)] : []),
         chunkedCompactionExtension(() => session.agent.streamFunction),
         contextDedupeExtension(() => session.messages, [MEMORY_GUIDANCE]),
         ...(this.hooks.memoryAddition ? [memoryDeliveryExtension(() => {
@@ -1012,12 +1029,7 @@ export class PiAdapter {
     const deferred = new Set(loadout.tools.filter((tool) => (tool as { exposure?: string }).exposure === "deferred").map((tool) => tool.name));
     const reload = [...usedToolNames(restoredMessages.map((message) => message.rawMessage))].filter((name) => deferred.has(name));
     if (reload.length) session.setActiveToolsByName([...session.getActiveToolNames(), ...reload]);
-    installSubagentFinalizationGuard(session, {
-      runId: () => this.activeRunIds.get(sessionId),
-      controller: () => this.subagentController,
-      push: (type, payload, fromSessionId, runId) => this.push(type, payload, fromSessionId ?? sessionId, runId),
-      eventSessionId,
-    });
+    installSubagentFinalizationGuard(session, subagentContext);
     try {
       assertModelToolNames(session.getActiveToolNames());
     } catch (error) {
@@ -1049,7 +1061,7 @@ export class PiAdapter {
 
     touchSessionLru(this.sessions, sessionId, session);
     this.sessionSettingsManagers.set(sessionId, sessionSettings);
-    this.serverScopes.set(session, scopeKey);
+    this.toolScopes.set(session, scopeKey);
     for (const staleId of collectEvictableIdleSessions(this.sessions, sessionId, (id, item) => !item.isIdle || this.activeRunIds.has(id) || this.compactingSessions.has(id) || Boolean(this.pendingApprovalIds.get(id)?.size))) void this.disposeSession(staleId);
     return session;
   }
@@ -1060,15 +1072,7 @@ export class PiAdapter {
     workspacePath: string,
     modelName: string,
     runId: string,
-    opts: {
-      eventSessionId?: string;
-      mcpServerId?: string;
-      subagentDepth?: number;
-      subagentRunId?: string;
-      goalId?: string;
-      goalEpoch?: number;
-      serverIds?: string[];
-    },
+    opts: Parameters<PiAdapter["run"]>[2],
     history?: readonly PersistedPiMessage[],
   ): { tools: ToolDefinition[]; serverToolNames: string[]; toolCatalog: string } {
     const eventSessionId = opts.eventSessionId ?? sessionId;
@@ -1083,21 +1087,9 @@ export class PiAdapter {
     const customTools = opts.mcpServerId
       ? this.customTools.filter((tool) => (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName?.startsWith(`mcp:${opts.mcpServerId}:`))
       : this.customTools;
-    const policy = this.subagentPolicy?.();
-    const canDelegate = this.delegateSubagent && (!opts.subagentRunId || (policy?.allowNested ?? true)) && subagentDepth < (policy?.maxDepth ?? 3);
     const subagentTools = sideConversation || isolated ? [] : createSubagentTools({
-      controller: this.subagentController,
-      delegate: this.delegateSubagent,
-      canDelegate: Boolean(canDelegate),
-      eventSessionId,
-      subagentRunId: opts.subagentRunId,
-      subagentDepth,
-      modelName,
-      maxConcurrent: policy?.maxConcurrent,
-      parentRunId: () => this.activeRunIds.get(sessionId),
-      permissionMode: () => this.runModes.get(sessionId) ?? "ask",
-      serverIds: scope,
-      mediaMimeType: (activeRunId, mediaPath) => this.downloadedVideoPaths.get(activeRunId)?.get(mediaPath),
+      ...this.subagentContext(sessionId, eventSessionId), modelName, subagentDepth, subagentRunId: opts.subagentRunId, serverIds: scope,
+      policy: this.delegationTurn(sessionId)?.policy ?? delegationPolicy(this.subagentPolicy?.(), opts),
     });
     const [agyProvider, agyModelId] = splitModelName(modelName);
     const baseMediaHost = mediaToolHostFor({
@@ -1214,11 +1206,14 @@ export class PiAdapter {
   async run(
     sessionId: string,
     message: string,
-    opts: { serverIds?: string[]; model?: string; cwd?: string; runId?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; attachments?: MessageAttachmentInfo[]; eventSessionId?: string; mcpServerId?: string; subagentDepth?: number; subagentRunId?: string; goalId?: string; goalEpoch?: number; memoryUserMessage?: string; freshContext?: boolean },
+    opts: { serverIds?: string[]; model?: string; cwd?: string; runId?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; attachments?: MessageAttachmentInfo[]; eventSessionId?: string; mcpServerId?: string; subagentDepth?: number; subagentRunId?: string; goalId?: string; goalEpoch?: number; memoryUserMessage?: string; freshContext?: boolean; internalTurn?: boolean },
     runEmit: RunEmitFn
   ): Promise<void> {
     if (this.activeRunIds.has(sessionId) || this.compactingSessions.has(sessionId)) throw new Error(`session ${sessionId} already has an active run or compaction`);
     const runId = opts.runId ?? crypto.randomUUID();
+    const policy = delegationPolicy(this.subagentPolicy?.(), opts);
+    if (!this.delegateSubagent || this.isSideConversation(sessionId) || this.isolatedSession(sessionId)) policy.level = "off";
+    this.delegationTurns.set(runId, { policy, request: opts.memoryUserMessage ?? message });
     this.activeRunIds.set(sessionId, runId);
     // A forced stop settles the run at once, even while a tool ignores its abort signal.
     let rejectForce!: (reason: Error) => void;
@@ -1228,7 +1223,10 @@ export class PiAdapter {
         if (this.forceRejects.get(runId) === rejectForce && this.activeRunIds.get(sessionId) === runId) runEmit(type, payload);
       }), forced]);
     } finally {
-      if (this.forceRejects.get(runId) === rejectForce) this.forceRejects.delete(runId);
+      if (this.forceRejects.get(runId) === rejectForce) {
+        this.forceRejects.delete(runId);
+        this.delegationTurns.delete(runId);
+      }
     }
   }
 
@@ -1290,8 +1288,7 @@ export class PiAdapter {
         // agy 看不到 Qone 的系统提示词，必须单独下发执行环境，否则模型拿着服务器 IP 自己在本机 ssh/paramiko 直连。
         const serverTargets = serverToolNames.length ? this.hooks.serverTargets?.(opts.serverIds ?? []) ?? [] : [];
         const environment = formatAntigravityExecutionEnvironment({ cwd: workspacePath, serverTools: serverToolNames, servers: serverTargets });
-        const lessons = isolated ? undefined : this.hooks.executionLessons?.(ANTIGRAVITY_PROVIDER_ID, configuredAntigravityModel.model);
-        const extraContext = [environment, memoryContext, lessons].filter(Boolean).join("\n\n") || undefined;
+        const extraContext = [environment, memoryContext].filter(Boolean).join("\n\n") || undefined;
         await this.antigravityRuntime.run(sessionId, message, {
           model: configuredAntigravityModel.id,
           modelConfigId: configuredAntigravityModel.id,
@@ -1310,6 +1307,7 @@ export class PiAdapter {
             ? (retained) => mediaController.signal.aborted ? undefined : this.hooks.memoryAddition!(sessionId, runId, { retained, rules: [readGlobalInstructions()] })
             : undefined,
           tools: bridgedTools,
+          checkSubagents: createSubagentFinalizationCheck(this.subagentContext(sessionId, opts.eventSessionId ?? sessionId)),
           freshContext: isFresh,
           isolated,
           signal: mediaController.signal,
@@ -1344,8 +1342,7 @@ export class PiAdapter {
       const selectedModel = session.agent.state.model;
       if (selectedModel && !isolated) this.hooks.executionModel?.(runId, `${selectedModel.provider}/${selectedModel.id}`);
       const capabilities = selectedModel ? configuredCapabilities(this.configuredModelConfigs, `${selectedModel.provider}/${selectedModel.id}`) : undefined;
-      const policy = this.subagentPolicy?.();
-      const canDelegate = Boolean(this.delegateSubagent && (!opts.subagentRunId || (policy?.allowNested ?? true)) && (opts.subagentDepth ?? 0) < (policy?.maxDepth ?? 3));
+      const canDelegate = Boolean(this.delegationEnabled(runId));
       const memoryAllowed = !opts.subagentRunId && !opts.mcpServerId && !this.isSideConversation(sessionId) && !isolated && !opts.freshContext;
       if (memoryAllowed && opts.memoryUserMessage !== undefined && this.hooks.memoryAddition) {
         const current = session;

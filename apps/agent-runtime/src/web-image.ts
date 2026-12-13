@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 
 export const MAX_WEB_IMAGE_BYTES = 10 * 1024 * 1024;
 export const WEB_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -15,7 +16,13 @@ export function webImage(bytes: Uint8Array, mimeType: string): ImageContent {
   return { type: "image", mimeType, data: Buffer.from(bytes).toString("base64") };
 }
 
-export function browserScreenshotResult(output: string) {
+// Match Pi's read tool: codemode receives text or an image() block with accompanying text in note.
+export const browserVisualOutput = Type.Union([
+  Type.String(),
+  Type.Object({ type: Type.Literal("image"), mimeType: Type.Literal("image/png"), data: Type.String(), note: Type.String() }),
+]);
+
+export function browserScreenshotResult(output: string, note = "Current Qone built-in browser page screenshot. Inspect the image; only the captured area is visible.") {
   const raw = output.trim();
   let data = raw;
   if (raw.startsWith("{")) {
@@ -29,8 +36,10 @@ export function browserScreenshotResult(output: string) {
   if (data.length > Math.ceil(MAX_WEB_IMAGE_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
     throw new Error("Invalid or oversized OpenCLI screenshot");
   }
+  const image = webImage(Buffer.from(data, "base64"), "image/png");
   return {
-    content: [{ type: "text" as const, text: "Current Qone built-in browser page screenshot. Inspect the image; only the captured area is visible." }, webImage(Buffer.from(data, "base64"), "image/png")],
+    content: [{ type: "text" as const, text: note }, image],
+    structuredContent: { ...image, note },
     details: { contentType: "image/png" },
   };
 }

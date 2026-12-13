@@ -545,7 +545,7 @@ diff --git a/dist/primitives/thread/topAnchor/createReserveObservers.js b/dist/p
 index 1c79cb68c8ef35e48b63746e9372f90363f5f30c..053cc4357db777389666ea5f5f7e396404610fca 100644
 --- a/dist/primitives/thread/topAnchor/createReserveObservers.js
 +++ b/dist/primitives/thread/topAnchor/createReserveObservers.js
-@@ -1,37 +1,38 @@
+@@ -1,37 +1,41 @@
  "use client";
 -// src/primitives/thread/topAnchor/createReserveObservers.ts
 -const createReserveObservers = (onChange) => {
@@ -601,6 +601,9 @@ index 1c79cb68c8ef35e48b63746e9372f90363f5f30c..053cc4357db777389666ea5f5f7e3964
 +      resizeObserver.observe(viewport);
 +      resizeObserver.observe(anchor);
 +      resizeObserver.observe(target);
++      let list = anchor.parentElement;
++      while (list && list !== viewport && list.parentElement !== viewport) list = list.parentElement;
++      if (list && list !== viewport) resizeObserver.observe(list);
 +      mutationObserver.observe(target, {
 +        childList: true,
 +        subtree: true,
@@ -644,7 +647,7 @@ diff --git a/dist/primitives/thread/topAnchor/mountTopAnchorReserve.js b/dist/pr
 index d054826556100492005c41bcd1ad3426b5121b47..add4b4de1deaff0e5024ae286ccf77a6da789152 100644
 --- a/dist/primitives/thread/topAnchor/mountTopAnchorReserve.js
 +++ b/dist/primitives/thread/topAnchor/mountTopAnchorReserve.js
-@@ -1,139 +1,202 @@
+@@ -1,139 +1,207 @@
  "use client";
 -import { createReserveElement, getAnchorId, setReserveHeight, snapScrollTop } from "./topAnchorUtils.js";
 -import { computeTopAnchorReserve, computeTopAnchorTargetScrollTop } from "./computeTopAnchorSlack.js";
@@ -905,13 +908,17 @@ index d054826556100492005c41bcd1ad3426b5121b47..add4b4de1deaff0e5024ae286ccf77a6
 +      target.after(reserve);
 +    }
 +    observers.target(viewport, anchor, target);
++    if ((pendingRestore || anchorId !== lastScrolledAnchorId) && viewport.scrollHeight === viewport.clientHeight
++      && computeTopAnchorTargetScrollTop({ viewport, anchor, ...clamp }) > 0) {
++      setReserveHeight(reserve, viewport.clientHeight);
++    }
 +    const reserveChanged = setReserveHeight(
 +      reserve,
 +      computeTopAnchorReserve({ viewport, anchor, reserve, ...clamp })
 +    );
 +    if (reserveChanged) {
 +      scheduler.schedule();
-+      if (!pendingRestore && !keepPinned) return;
++      if (!pendingRestore && !keepPinned && anchorId === lastScrolledAnchorId) return;
 +    }
 +    const targetScrollTop = snapScrollTop(
 +      computeTopAnchorTargetScrollTop({ viewport, anchor, ...clamp })
@@ -926,8 +933,9 @@ index d054826556100492005c41bcd1ad3426b5121b47..add4b4de1deaff0e5024ae286ccf77a6
 +      restoreScrollTop = null;
 +      restoredThisTurn = false;
 +      if (Math.abs(viewport.scrollTop - targetScrollTop) > 1) {
-+        viewport.scrollTo({ top: targetScrollTop, behavior: "smooth" });
++        viewport.scrollTo({ top: targetScrollTop, behavior: "instant" });
 +      }
++      lastScrollTop = viewport.scrollTop;
 +      if (anchorId !== void 0) lastScrolledAnchorId = anchorId;
 +    } else if (movedPinnedTarget) {
 +      // Reflow above a pinned turn must not push its user message down.
@@ -956,7 +964,7 @@ index d054826556100492005c41bcd1ad3426b5121b47..add4b4de1deaff0e5024ae286ccf77a6
 +    const top = Math.min(lastScrollTop, viewport.scrollHeight - viewport.clientHeight);
 +    if (top > viewport.scrollTop + 1) viewport.scrollTo({ top, behavior: "instant" });
 +  };
-+  const scheduler = createFrameScheduler(apply);
++  const scheduler = createFrameScheduler(settleResize);
 +  const observers = createReserveObservers(settleResize, scheduler.schedule);
 +  if (pendingRestore) apply();
 +  else scheduler.schedule();
@@ -1178,10 +1186,27 @@ index 408a30546f768688cb6db79534ee6b47c2e1cc8e..c0c372d75e712cc6b2ab07d01813ce50
  
    let observedViewport: HTMLElement | null = null;
    let observedAnchor: HTMLElement | null = null;
+@@ -35,6 +35,10 @@ export const createReserveObservers = (onResize: () => void, onMutation: () => void) => {
+       resizeObserver.observe(viewport);
+       resizeObserver.observe(anchor);
+       resizeObserver.observe(target);
++      // Earlier turns can expand without resizing either active message.
++      let list = anchor.parentElement;
++      while (list && list !== viewport && list.parentElement !== viewport) list = list.parentElement;
++      if (list && list !== viewport) resizeObserver.observe(list);
+       mutationObserver.observe(target, {
+         childList: true,
+         subtree: true,
 diff --git a/src/primitives/thread/topAnchor/mountTopAnchorReserve.test.ts b/src/primitives/thread/topAnchor/mountTopAnchorReserve.test.ts
 index 74793e04d0a765b57bb275e2f1e94e48e44eb42b..6649679a27945f6360b9ee59da30f2a4289950ae 100644
 --- a/src/primitives/thread/topAnchor/mountTopAnchorReserve.test.ts
 +++ b/src/primitives/thread/topAnchor/mountTopAnchorReserve.test.ts
+@@ -387,4 +387,4 @@ describe("mountTopAnchorReserve", () => {
+     expect(viewport.scrollTo).toHaveBeenLastCalledWith({
+       top: 220,
+-      behavior: "smooth",
++      behavior: "instant",
+     });
 @@ -464,6 +464,22 @@ describe("mountTopAnchorReserve", () => {
      expect(viewport.scrollTo).toHaveBeenCalledTimes(1);
    });
@@ -1205,6 +1230,18 @@ index 74793e04d0a765b57bb275e2f1e94e48e44eb42b..6649679a27945f6360b9ee59da30f2a4
    it("restores at most once per anchor turn", () => {
      const { viewport, setNaturalScrollHeight, notifyLayout } =
        mountPinnedViewport();
+@@ -524,5 +540,5 @@ describe("mountTopAnchorReserve", () => {
+     expect(viewport.scrollTo).toHaveBeenLastCalledWith({
+       top: 480,
+-      behavior: "smooth",
++      behavior: "instant",
+     });
+   });
+@@ -530,3 +546,3 @@ describe("mountTopAnchorReserve", () => {
+-  it("does not repeat the smooth top-anchor scroll for the same message", () => {
++  it("does not repeat the top-anchor scroll for the same message", () => {
+     const viewport = document.createElement("div");
+     const anchor = document.createElement("div");
 diff --git a/src/primitives/thread/topAnchor/mountTopAnchorReserve.ts b/src/primitives/thread/topAnchor/mountTopAnchorReserve.ts
 index 787754632270e8f290bae82b26e51b36c3cedadb..9a20b786f01b6a03dd1e48180b33fb1d05d4f772 100644
 --- a/src/primitives/thread/topAnchor/mountTopAnchorReserve.ts
@@ -1275,12 +1312,22 @@ index 787754632270e8f290bae82b26e51b36c3cedadb..9a20b786f01b6a03dd1e48180b33fb1d
      reserve ??= createReserveElement();
  
      if (
-@@ -172,14 +194,19 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
+@@ -168,3 +190,9 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
++    // scrollHeight cannot expose unused space below a short transcript. Make it
++    // overflow for measurement, then replace the probe before the first scroll.
++    if ((pendingRestore || anchorId !== lastScrolledAnchorId) && viewport.scrollHeight === viewport.clientHeight
++      && computeTopAnchorTargetScrollTop({ viewport, anchor, ...clamp }) > 0) {
++      setReserveHeight(reserve, viewport.clientHeight);
++    }
+     const reserveChanged = setReserveHeight(
+       reserve,
+       computeTopAnchorReserve({ viewport, anchor, reserve, ...clamp }),
+@@ -172,14 +200,19 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
  
      if (reserveChanged) {
        scheduler.schedule();
 -      return;
-+      if (!pendingRestore && !keepPinned) return;
++      if (!pendingRestore && !keepPinned && anchorId === lastScrolledAnchorId) return;
      }
  
 -    const anchorId = getAnchorId(anchor);
@@ -1297,9 +1344,12 @@ index 787754632270e8f290bae82b26e51b36c3cedadb..9a20b786f01b6a03dd1e48180b33fb1d
      if (anchorId === undefined || anchorId !== lastScrolledAnchorId) {
        restoreScrollTop = null;
        restoredThisTurn = false;
-@@ -187,6 +214,13 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
-         viewport.scrollTo({ top: targetScrollTop, behavior: "smooth" });
+@@ -187,6 +220,15 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
+-        viewport.scrollTo({ top: targetScrollTop, behavior: "smooth" });
++        viewport.scrollTo({ top: targetScrollTop, behavior: "instant" });
        }
++      // Layout can clamp the range before the browser dispatches scroll.
++      lastScrollTop = viewport.scrollTop;
        if (anchorId !== undefined) lastScrolledAnchorId = anchorId;
 +    } else if (movedPinnedTarget) {
 +      // Reflow above a pinned turn must not push its user message down.
@@ -1311,7 +1361,7 @@ index 787754632270e8f290bae82b26e51b36c3cedadb..9a20b786f01b6a03dd1e48180b33fb1d
      } else if (restoreScrollTop !== null && lastAppliedTarget !== null) {
        // Restore the anchor-relative position: if content above the anchor
        // changed height and the browser already adjusted scrollTop to match
-@@ -203,15 +237,46 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
+@@ -203,15 +245,46 @@ export const mountTopAnchorReserve = (store: TopAnchorStore) => {
      }
  
      lastAppliedTarget = targetScrollTop;
@@ -1335,7 +1385,8 @@ index 787754632270e8f290bae82b26e51b36c3cedadb..9a20b786f01b6a03dd1e48180b33fb1d
 +    if (top > viewport.scrollTop + 1) viewport.scrollTo({ top, behavior: "instant" });
 +  };
 +
-   const scheduler = createFrameScheduler(apply);
+-  const scheduler = createFrameScheduler(apply);
++  const scheduler = createFrameScheduler(settleResize);
 -  const observers = createReserveObservers(scheduler.schedule);
 +  const observers = createReserveObservers(settleResize, scheduler.schedule);
  

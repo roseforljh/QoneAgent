@@ -114,6 +114,12 @@ test("a completed assistant answer retains its own regeneration action", () => {
   expect(html).toContain('class="q-assistant-message-action-slot"');
 });
 
+test("assistant answers keep copy while another turn runs, and offer regeneration only when idle", () => {
+  const html = renderThread({ paired: true, running: true });
+  expect(html.match(/aria-label="(?:复制|Copy)"/g)).toHaveLength(2);
+  expect(html).not.toMatch(/aria-label="(?:重新回答|Regenerate reply)"/);
+});
+
 test("assistant actions stay inside the top-anchor message target", () => {
   const html = renderToStaticMarkup(<AssistantLayoutFixture />);
   const rootStart = html.indexOf('class="q-message-root q-message-assistant');

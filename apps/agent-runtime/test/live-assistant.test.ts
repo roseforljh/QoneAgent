@@ -22,6 +22,15 @@ test("rebuilds streamed text and tool parts in the same order as the desktop red
   expect(state.sequence).toBe(5);
 });
 
+test("a snapshot between text blocks keeps prior answer text out of commentary", () => {
+  let state = updateLiveAssistant(base, event(1, "message.started", { message: { role: "assistant" } }));
+  state = updateLiveAssistant(state, event(2, "message.delta", { delta: "第一段" }));
+  state = updateLiveAssistant(state, event(3, "message.block.started", { blockType: "text", contentIndex: 1 }));
+  state = updateLiveAssistant(state, event(4, "message.delta", { delta: "第二段" }));
+  expect(state.parts).toEqual([{ type: "text", text: "第一段", messageSequence: 1 }]);
+  expect(state.content).toBe("第二段");
+});
+
 test("replaces the live segment with the completed message parts", () => {
   let state = updateLiveAssistant(base, event(10, "message.started", { message: { role: "assistant" } }));
   state = updateLiveAssistant(state, event(11, "message.delta", { delta: "partial" }));

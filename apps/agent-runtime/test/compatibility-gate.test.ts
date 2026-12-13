@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { defineTool, ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { safeToolName } from "@qone/mcp";
-import type { MessageAttachmentInfo, ModelConfigInfo } from "@qone/protocol";
+import { DEFAULT_SUBAGENT_RUNTIME, type MessageAttachmentInfo, type ModelConfigInfo } from "@qone/protocol";
 import { Type } from "typebox";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BrowserSyncService } from "../src/browser-sync.js";
 import { PiAdapter } from "../src/pi-adapter.js";
 
 describe("Pi model tool compatibility", () => {
@@ -73,6 +75,45 @@ describe("Pi model tool compatibility", () => {
       expect(nested.some((call) => call.name === "codemode")).toBe(true);
     } finally {
       await adapter.disposeSession("codemode");
+    }
+  });
+
+  test("codemode passes built-in browser screenshots to the model as images and preserves extracted Markdown", async () => {
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const browser = new BrowserSyncService(() => {}, async () => {});
+    Object.assign(browser, {
+      runEmbeddedBrowser: async (args: string[]) => ({ stdout: args.includes("screenshot") ? data : "# Page", stderr: "" }),
+    });
+    const faux = fauxProvider({ provider: "qone-codemode-browser", models: [{ id: "test", input: ["text", "image"] }] });
+    const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
+    runtime.registerNativeProvider(faux.provider);
+    const adapter = new PiAdapter(() => {});
+    Object.assign(adapter, { modelRuntime: runtime });
+    await adapter.setCustomTools(browser.tools());
+    let result: ToolResultMessage | undefined;
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("codemode", { code: `
+        image(await tools.qone_browser_screenshot());
+        const page = await tools.qone_browser_extract({ includeScreenshot: true });
+        image(page);
+        return [page.note, await tools.qone_browser_extract({})].join("|");
+      ` })),
+      (context) => {
+        const last = context.messages.at(-1);
+        if (last?.role === "toolResult") result = last;
+        return fauxAssistantMessage(fauxText("done"));
+      },
+    ]);
+    try {
+      await adapter.run("codemode-browser", "inspect page", { cwd: process.cwd(), model: "qone-codemode-browser/test", permissionMode: "full" }, () => {});
+      const image = { type: "image", mimeType: "image/png", data };
+      expect(result).toMatchObject({ toolName: "codemode", isError: false });
+      expect(result?.content.filter((part) => part.type === "image")).toEqual([image, image]);
+      const text = result?.content.filter((part) => part.type === "text").map((part) => part.text).join("");
+      expect(text).toContain("# Page|# Page");
+      expect(text).not.toContain(data);
+    } finally {
+      await adapter.disposeSession("codemode-browser");
     }
   });
 
@@ -193,6 +234,14 @@ describe("Pi model tool compatibility", () => {
       expect(delegated).toMatchObject({ capability: "videoRecognition", background: false, mediaAttachment: video });
       expect(prompt).toContain("视频中出现了一个人在演示产品");
       expect(prompt).not.toContain("QONE_MEDIA");
+
+      delegated = undefined;
+      adapter.setSubagentPolicy(() => ({ ...DEFAULT_SUBAGENT_RUNTIME, delegationLevel: "off" }));
+      faux.setResponses([fauxAssistantMessage(fauxText("不能直接读取视频"))]);
+      await adapter.run("auto-video-routing", "分析另一个视频", {
+        cwd: process.cwd(), model: "qone-auto-video-routing/text-model", permissionMode: "full", attachments: [video],
+      }, () => {});
+      expect(delegated).toBeUndefined();
     } finally {
       await adapter.disposeSession("auto-video-routing");
     }

@@ -80,28 +80,28 @@ test("replacing a selected range preserves the remaining suffix", () => {
   editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(":qone-tool[Skills]{name=qone-skills} xyz"));
 });
 
-test("skill command starts the prompt without replacing an existing draft", () => {
+test("skill command stays at the end of the draft when the caret is there", () => {
   for (const draft of ["", "review this file", "first line\nsecond line"]) {
     const editor = setup(draft);
     editor.update(() => $insertComposerCommand({ kind: "skill", name: "example-skill" }), { discrete: true });
-    editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(`:qone-command[skill:example-skill] ${draft}`));
+    editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(`${draft}:qone-command[skill:example-skill] `));
   }
 });
 
-test("MCP command starts the prompt without replacing an existing draft", () => {
+test("MCP command stays at the caret across serialization", () => {
   const editor = setup("analyze this", 7);
   editor.update(() => $insertComposerCommand({ kind: "mcp", serverId: "server id" }), { discrete: true });
-  editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(":qone-command[mcp:server%20id] analyze this"));
+  editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe("analyze:qone-command[mcp:server%20id] this"));
   const restored = setup();
   restored.setEditorState(restored.parseEditorState(editor.getEditorState().toJSON()));
-  restored.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(":qone-command[mcp:server%20id] analyze this"));
+  restored.getEditorState().read(() => expect($getRoot().getTextContent()).toBe("analyze:qone-command[mcp:server%20id] this"));
 });
 
 test("selecting another command replaces the first chip and its spacer", () => {
-  const editor = setup("analyze this");
+  const editor = setup("analyze this", 7);
   editor.update(() => $insertComposerCommand({ kind: "skill", name: "example-skill" }), { discrete: true });
   editor.update(() => $insertComposerCommand({ kind: "mcp", serverId: "server id" }), { discrete: true });
-  editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(":qone-command[mcp:server%20id] analyze this"));
+  editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe("analyze:qone-command[mcp:server%20id] this"));
 });
 
 test("backspace removes a command chip as one unit", () => {

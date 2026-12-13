@@ -12,7 +12,7 @@ import { $deleteComposerToolBackward, $insertComposerCommand, $insertComposerQuo
 
 export type InsertComposerToolOptions = { atOffset?: number };
 export type InsertComposerTool = (tool: { id: ComposerToolId; label: string }, options?: InsertComposerToolOptions) => void;
-export type InsertComposerCommand = (command: ComposerCommand) => void;
+export type InsertComposerCommand = (command: ComposerCommand, options?: InsertComposerToolOptions) => void;
 export type ComposerSelectionActions = {
   /** 读取当前光标之前指定触发符（如 `@`）在纯文本中的起始偏移，用于删除触发符后原地插入。 */
   readTriggerOffset: (char: string) => number | undefined;
@@ -323,25 +323,7 @@ export function ComposerEditorBridge({
     insertAtCaret(() => $insertComposerQuote(quote.text));
   }, [aui, quote, insertAtCaret]);
 
-  const insertCommand = useCallback<InsertComposerCommand>((command) => {
-    if (!editor.isEditable()) return;
-    let nextSelection: SavedCaret | null = null;
-    focusingFromBridge.current = true;
-    try {
-      editor.update(() => {
-        $insertComposerCommand(command);
-        const after = $getSelection();
-        if ($isRangeSelection(after)) nextSelection = { selection: after.clone(), offset: $getSelectionEndOffset(after) };
-      }, { discrete: true, tag: HISTORY_PUSH_TAG });
-      if (nextSelection) {
-        savedSelection.current = nextSelection;
-        selectionVersion.current += 1;
-      }
-    } finally {
-      focusingFromBridge.current = false;
-    }
-    focusWithSelection(nextSelection ?? savedSelection.current);
-  }, [editor, focusWithSelection]);
+  const insertCommand = useCallback<InsertComposerCommand>((command, options) => insertAtCaret(() => $insertComposerCommand(command), options), [insertAtCaret]);
 
   useEffect(() => {
     const unregisterKey = editor.registerCommand(KEY_BACKSPACE_COMMAND, (event) => {

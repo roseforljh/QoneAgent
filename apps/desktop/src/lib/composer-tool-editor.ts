@@ -1,7 +1,7 @@
 import {
-  $createTextNode, $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode,
+  $createTextNode, $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, $nodesOfType,
 } from "lexical";
-import { $createDirectiveNode, $isDirectiveNode } from "@assistant-ui/react-lexical";
+import { $createDirectiveNode, $isDirectiveNode, DirectiveNode } from "@assistant-ui/react-lexical";
 import { INLINE_QUOTE_TYPE, inlineQuoteLabel, serializeInlineQuote } from "./inline-quote";
 
 export type ComposerToolId = "attachment" | "folder" | "skills" | "mcp" | "web-search" | "goal";
@@ -20,21 +20,16 @@ function $selectAfterDirective(directive: ReturnType<typeof $createDirectiveNode
 }
 
 export function $insertComposerCommand(command: ComposerCommand) {
-  // Only one leading runtime command can be applied to a message. Replacing a
-  // previous selection also removes the space that belonged to its chip.
-  const firstParagraph = $getRoot().getFirstChild();
-  if ($isElementNode(firstParagraph)) {
-    for (const child of firstParagraph.getChildren()) {
-      if (!$isDirectiveNode(child) || child.getDirectiveItem().type !== "qone-command") continue;
-      const next = child.getNextSibling();
-      if ($isTextNode(next) && next.getTextContent().startsWith(" ")) next.spliceText(0, 1, "");
-      child.remove();
-    }
-  }
   const id = command.kind === "skill" ? `skill:${command.name}` : `mcp:${encodeURIComponent(command.serverId)}`;
   const directive = $createDirectiveNode({ id, type: "qone-command", label: id });
-  $getRoot().selectStart().insertNodes([directive]);
-  $selectAfterDirective(directive);
+  $insertChip(directive);
+  // Insert first: deleting an earlier command's spacer can shift the target offset.
+  for (const child of $nodesOfType(DirectiveNode)) {
+    if (child.is(directive) || child.getDirectiveItem().type !== "qone-command") continue;
+    const next = child.getNextSibling();
+    if ($isTextNode(next) && next.getTextContent().startsWith(" ")) next.spliceText(0, 1, "");
+    child.remove();
+  }
 }
 
 function $insertChip(directive: ReturnType<typeof $createDirectiveNode>) {

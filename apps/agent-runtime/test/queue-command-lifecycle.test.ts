@@ -4,6 +4,7 @@ import { decodeCommand, type RuntimeCommand } from "@qone/protocol";
 import { handleRuntimeCommand } from "../src/runtime-commands";
 import { handleSessionCommand } from "../src/session-commands";
 import { RunCheckpoints } from "../src/run-checkpoints";
+import { createPiSessionEntries } from "../src/pi-attachments";
 
 function fixture() {
   const db = openDb(":memory:"), workspaceRepo = new WorkspaceRepo(db), sessionRepo = new SessionRepo(db);
@@ -94,6 +95,34 @@ test("a cooperative stop waits for children, then a forced stop settles once and
     expect(f.state.queueRepo.list(f.session.id)).toEqual([]);
     expect(f.state.messageRepo.listBySession(f.session.id).map(message => message.content)).toEqual(["first", "next"]);
   } finally { closeDb(f.db); }
+});
+
+test("inline chips keep their display order while execution and history restore use the same prompt", async () => {
+  for (const [message, expected, mcpServerId] of [
+    ["清理垃圾！然后 :qone-command[skill:example]", "/skill:example 清理垃圾！然后", undefined],
+    ["先查 :qone-command[mcp:server%20id] 日志", "先查 日志", "server id"],
+    ["完成 :qone-tool[目标]{name=qone-goal} 迁移", "完成 迁移", undefined],
+  ] as const) {
+    const f = fixture();
+    try {
+      const prompts: string[] = [];
+      Object.assign(f.state.adapter, { run: async (_session: string, text: string) => { prompts.push(text); } });
+      Object.assign(f.state, { mcp: { isAvailable: () => true, toolCount: () => 1 } });
+      const base = { requestId: "inline", sessionId: f.session.id };
+      if (message.includes("qone-goal")) {
+        await handleSessionCommand({ ...base, type: "goal.start", objective: message }, f.services);
+        expect(f.state.goalRepo.getBySession(f.session.id)?.objective).toBe(expected);
+      } else {
+        await handleRuntimeCommand({ ...base, type: "agent.run", message, mcpServerId }, f.services);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      expect(prompts).toEqual([expected]);
+      const [saved] = f.state.messageRepo.listBySession(f.session.id);
+      expect(saved?.content).toBe(message);
+      const entries = createPiSessionEntries(process.cwd(), [{ role: "user", content: saved!.content, createdAt: saved!.createdAt }]);
+      expect(entries.at(-1)).toMatchObject({ message: { role: "user", content: expected } });
+    } finally { closeDb(f.db); }
+  }
 });
 
 test("queued Goal kickoff keeps queue identity through decoding and consumes only after runtime acceptance", async () => {

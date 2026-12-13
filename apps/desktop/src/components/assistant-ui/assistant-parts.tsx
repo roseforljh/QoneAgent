@@ -20,7 +20,7 @@ import { assistantWaitingPhase } from "./assistant-waiting-phase";
 import { AssistantWaiting } from "./assistant-waiting";
 import { useLocale } from "../../localization";
 import type { ExecutionPhase } from "../../store";
-import type { SubagentRunInfo } from "@qone/protocol";
+import type { RunInfo, SubagentRunInfo } from "@qone/protocol";
 
 const EMPTY_SUBAGENTS: readonly SubagentRunInfo[] = [];
 const EMPTY_MESSAGES: readonly { runId?: string; parts?: readonly { type: string; toolCallId?: string; toolName?: string }[] }[] = [];
@@ -73,7 +73,8 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
   const messageId = useAuiState((state) => state.message.id);
   const messageRunning = useAuiState((state) => state.message.status?.type === "running");
   const runId = useConversationStore((state) => messageId === "streaming" ? state.activeRunId : messageById(state.messages, messageId)?.runId);
-  const runStatus = useConversationStore((state) => runById(state.runs, runId)?.status);
+  const subagentRun = useAuiState((state) => state.message.metadata.custom?.qoneSubagentRun as RunInfo | undefined);
+  const runStatus = useConversationStore((state) => subagentRun?.status ?? runById(state.runs, runId)?.status);
   const compacting = useConversationStore((state) => Boolean(runId && state.currentSessionId && state.autoCompactionStatuses[state.currentSessionId]?.runId === runId));
   const positionedRanges = useMemo(() => compactions?.length
     ? positionedAssistantRanges(ranges, compactions.map((marker) => ({ ...marker, partIndex: compactionDisplayIndex(parts, marker.partIndex) })))
@@ -175,7 +176,7 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
     {sections.leading.map((range) => renderRange(range))}
     {displayBlocks.map((block, index) => block.kind === "persistent"
       ? <Fragment key={`persistent-${index}`}>{block.ranges.map((range) => renderRange(range))}</Fragment>
-      : <AssistantExecution key={`activity-${index}`} ranges={block.ranges} statusRanges={sections.activity} finalAnswerStarted={finalAnswerStarted} disclosureStartIndex={disclosureStartIndex} showStatus={index === (statusAtStart ? 0 : lastActivityBlockIndex)} statusAtStart={statusAtStart}>
+      : <AssistantExecution key={`activity-${index}`} subagentRun={subagentRun} ranges={block.ranges} statusRanges={sections.activity} finalAnswerStarted={finalAnswerStarted} disclosureStartIndex={disclosureStartIndex} showStatus={index === (statusAtStart ? 0 : lastActivityBlockIndex)} statusAtStart={statusAtStart}>
           {activityItems[index]?.map((item, itemIndex) => {
             const isAwaiting = awaitingActivityTarget?.blockIndex === index && awaitingActivityTarget.itemIndex === itemIndex;
             return item.kind === "part" ? renderRange(item.range, isAwaiting)

@@ -31,6 +31,12 @@ export interface ModelUsageStats {
   cacheObservedReadTokens: number;
   /** Weighted by tokens; undefined when nothing reported cache data or the denominator is 0. */
   cacheHitRate?: number;
+  /** Output tokens of requests whose generation time was measured. */
+  timedOutputTokens?: number;
+  /** Generation time of those same requests, from the first streamed chunk to the result. */
+  durationMs?: number;
+  /** timedOutputTokens / durationMs; undefined when nothing was timed. */
+  tokensPerSecond?: number;
 }
 
 export interface ExecutionStatsPeriod {
@@ -78,6 +84,7 @@ export function normalizeUsage(usage: { input?: number; output?: number; cacheRe
 export const emptyStats = (provider: string, model: string): ModelUsageStats => ({
   provider, model, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
   cacheWriteTokens: 0, cacheObservedTokens: 0, cacheObservedRequests: 0, cacheObservedReadTokens: 0,
+  timedOutputTokens: 0, durationMs: 0,
 });
 
 /**
@@ -86,9 +93,15 @@ export const emptyStats = (provider: string, model: string): ModelUsageStats => 
  * uncached input + cache read + cache write of the same requests.
  */
 export function finishStats(row: ModelUsageStats): ModelUsageStats {
+  const tokensPerSecond = outputSpeed(row.timedOutputTokens ?? 0, row.durationMs ?? 0);
   const denominator = row.cacheObservedTokens + row.cacheObservedReadTokens;
-  if (!row.cacheObservedRequests || denominator <= 0) return { ...row, cacheHitRate: undefined };
-  return { ...row, cacheHitRate: Math.round((row.cacheObservedReadTokens / denominator) * 1000) / 10 };
+  if (!row.cacheObservedRequests || denominator <= 0) return { ...row, cacheHitRate: undefined, tokensPerSecond };
+  return { ...row, cacheHitRate: Math.round((row.cacheObservedReadTokens / denominator) * 1000) / 10, tokensPerSecond };
+}
+
+/** Time-weighted output speed: total tokens over total generation time, never a mean of per-request rates. */
+export function outputSpeed(outputTokens: number, durationMs: number): number | undefined {
+  return outputTokens > 0 && durationMs > 0 ? Math.round((outputTokens * 1000 / durationMs) * 10) / 10 : undefined;
 }
 
 export function accumulate(target: ModelUsageStats, row: Pick<ExecutionUsageInput, "input" | "output" | "cacheRead" | "cacheWrite" | "cache">) {

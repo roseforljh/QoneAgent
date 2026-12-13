@@ -10,7 +10,7 @@ import { isolateBackgroundSubscriptions } from "./lib/store-subscriptions";
 import { invoke } from "./lib/desktop-bridge";
 import { getQoneMessageQueue } from "./lib/qone-message-queue";
 import { plainInlineQuotes } from "./lib/inline-quote";
-import { applyAssistantToolEvent, applyReasoningDelta, parseMcpCommand, DEFAULT_SUBAGENT_RUNTIME, REMOVED_BUILTIN_SUBAGENT_IDS, SKILL_CATALOG_TIMEOUT, type AssistantMessagePart, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type BrowserSyncStatus, type ReachChannelInfo, type SessionInfo, type SessionSearchResult, type MessageAttachmentInfo, type MessageQuoteInfo, type QueueItemInfo, type WorkspaceInfo, type WorkspaceFileInfo, type WorkspaceGitEntry, type ModelConfigInfo, type SkillInfo, type PluginInfo, type McpServerInfo, type RunInfo, type ArtifactInfo, type PermissionRuleInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentConfigInfo, type SubagentRunInfo, type SubagentNotificationInfo, type GoalInfo, type BackgroundShellJobInfo } from "@qone/protocol";
+import { applyAssistantToolEvent, applyReasoningDelta, composerRuntimePrompt, parseMcpCommand, DEFAULT_SUBAGENT_RUNTIME, REMOVED_BUILTIN_SUBAGENT_IDS, SKILL_CATALOG_TIMEOUT, type AssistantMessagePart, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type BrowserSyncStatus, type ReachChannelInfo, type SessionInfo, type SessionSearchResult, type MessageAttachmentInfo, type MessageQuoteInfo, type QueueItemInfo, type WorkspaceInfo, type WorkspaceFileInfo, type WorkspaceGitEntry, type ModelConfigInfo, type SkillInfo, type PluginInfo, type McpServerInfo, type RunInfo, type ArtifactInfo, type PermissionRuleInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentConfigInfo, type SubagentRunInfo, type SubagentNotificationInfo, type GoalInfo, type BackgroundShellJobInfo } from "@qone/protocol";
 import { currentRunOptions, loadNewSessionRunOptions, loadRunOptions, loadWorkspaceServerIds, saveNewSessionRunOptions, saveRunOptions, withWorkspaceServers, withRunOptionDefaults, type SessionRunOptions } from "./lib/run-options";
 import { updateConversationServers, updateWorkspaceServers } from "./store/server-options";
 import { getLanguageSetting, resolveLocale, translate, translateCurrent as t } from "./localization";
@@ -654,7 +654,8 @@ export const useStore = create<AgentState>((set, get, api) => {
 
   runAgent: (message, replaceFromMessageId, attachments, queueItemId, goal, sessionId, quote, continuation, serverIds) => {
     const { getState: get, setState: set } = sessionStore(useStore, sessionId);
-    const mcpCommand = parseMcpCommand(message);
+    const runtimeText = composerRuntimePrompt(message).text;
+    const mcpCommand = parseMcpCommand(runtimeText);
     if (mcpCommand) {
       const server = get().mcpServers.find((item) => item.id === mcpCommand.serverId);
       if (!mcpAvailable(server) || !(server?.toolCount && server.toolCount > 0)) {
@@ -734,7 +735,7 @@ export const useStore = create<AgentState>((set, get, api) => {
       if (shouldGenerateTitle) {
         const titleRequestId = rid();
         pendingTitleRequests.set(titleRequestId, sid);
-        const promptParts = [plainInlineQuotes(mcpCommand ? mcpCommand.text : message).trim(), quote?.text.trim(), attachments?.map((attachment) => attachment.name.trim()).filter(Boolean).join(", ")].filter(Boolean);
+        const promptParts = [plainInlineQuotes(mcpCommand ? mcpCommand.text : runtimeText).trim(), quote?.text.trim(), attachments?.map((attachment) => attachment.name.trim()).filter(Boolean).join(", ")].filter(Boolean);
         get().send({ type: "session.generate-title", requestId: titleRequestId, sessionId: sid, prompt: promptParts.join("\n") || t("attachment.image"), model });
       }
     };

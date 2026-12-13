@@ -2,7 +2,7 @@ import { runtimeText, runtimeError } from "./runtime-localization";
 import type { CompactionEntry, FileEntry } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { readFile } from "node:fs/promises";
-import { parseMcpCommand, type MessageAttachmentInfo } from "@qone/protocol";
+import { composerRuntimePrompt, parseMcpCommand, type MessageAttachmentInfo } from "@qone/protocol";
 import { safeToolName } from "@qone/mcp";
 import { googleMediaContent, isGoogleGeminiApi, localMediaMarker } from "./google-media.js";
 import type { MediaCapability } from "./media-capabilities.js";
@@ -332,7 +332,8 @@ export function createPiSessionEntries(
     const isCompletions = model?.api === "openai-completions";
     const images = isGoogle ? googleMediaContent(message.attachments, allowedInput)
       : [...imageContent(message.attachments, allowedInput), ...(isCompletions ? googleMediaContent(message.attachments?.filter((item) => item.mimeType.startsWith("audio/")), allowedInput) : [])];
-    const prompt = promptWithAttachments(message.role === "user" ? parseMcpCommand(message.content)?.text ?? message.content : message.content, message.attachments, Boolean(allowedInput?.includes("video") || allowedInput?.includes("audio")), allowedInput);
+    const text = message.role === "user" ? composerRuntimePrompt(message.content).text : message.content;
+    const prompt = promptWithAttachments(message.role === "user" ? parseMcpCommand(text)?.text ?? text : text, message.attachments, Boolean(allowedInput?.includes("video") || allowedInput?.includes("audio")), allowedInput);
     const value = message.role === "user"
       ? { ...base, message: { role: "user" as const, content: images.length ? [
           { type: "text" as const, text: prompt },

@@ -17,6 +17,18 @@ export type AssistantMessagePart =
       isError?: boolean;
     };
 
+export function hasRunningTool(parts: readonly AssistantMessagePart[]): boolean {
+  return parts.some((part) => part.type === "tool-call" && part.result === undefined && !part.isError);
+}
+
+/** A new text block continues the answer. Only a tool or reasoning boundary
+ * turns the preceding text into execution commentary. */
+export function textBeforeAssistantBlock(parts: readonly AssistantMessagePart[], text: string, messageSequence: number, nextType: unknown): AssistantMessagePart[] {
+  if (!text) return [];
+  const commentary = nextType !== "text" || hasRunningTool(parts);
+  return [{ type: "text", text, messageSequence, ...(commentary ? { phase: "commentary" } : {}) }];
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>

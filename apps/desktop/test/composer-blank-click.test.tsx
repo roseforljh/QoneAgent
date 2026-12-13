@@ -306,9 +306,11 @@ test("the conversation shows a drop overlay only for file drags and attaches onc
   expect(shell.textContent?.match(/transcript\.txt/g)).toHaveLength(1);
 });
 
-test("plus menu, @ trigger, and selected-text quote insert chips at the caret instead of the end", async () => {
+test("plus menu, @ and / triggers, and selected-text quotes insert chips at the caret", async () => {
   useStore.setState({
     connected: true,
+    skills: [{ id: "example", name: "example", description: "Example skill", path: "C:/Project/SKILL.md" }],
+    mcpServers: [{ id: "server id", name: "Example MCP", available: true, connected: false, toolCount: 3 }],
     workspaces: [{ id: "project", name: "Project", path: "C:/Project", createdAt: 0, updatedAt: 0 }],
     currentSessionId: undefined,
     draftWorkspaceId: "project",
@@ -386,6 +388,20 @@ test("plus menu, @ trigger, and selected-text quote insert chips at the caret in
     await act(async () => { mentionGoal.click(); });
     await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 10)); });
     expect(threadRuntime.thread.composer.getState().text).toMatch(pattern);
+  }
+
+  for (const [trigger, suffix, label, id] of [
+    ["/", "", "/skill:example", "skill:example"],
+    ["/exa", " 继续", "/skill:example", "skill:example"],
+    ["/", " 继续", "Example MCP", "mcp:server%20id"],
+  ] as const) {
+    await act(async () => threadRuntime.thread.composer.setText(`然后 ${trigger}${suffix}`));
+    await placeCaret(`然后 ${trigger}`.length);
+    const option = [...host.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes(label));
+    expect(option).toBeDefined();
+    await act(async () => { option!.click(); });
+    await act(async () => { await new Promise(resolve => dom.window.setTimeout(resolve, 10)); });
+    expect(threadRuntime.thread.composer.getState().text).toBe(`然后 :qone-command[${id}] ${suffix.trim()}`);
   }
 
   // 4. 选中会话文本插入到输入框（开头与中间），失焦划选后仍跟随原光标位置。

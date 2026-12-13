@@ -169,24 +169,27 @@ test("a restored running bubble stays pinned through a delayed layout reflow wit
   dispose();
 });
 
-test("restoration leaves the next new user turn's official smooth placement intact", () => {
+test("the next user turn after restoration jumps directly to its anchor once", () => {
   const f = fixture();
   const dispose = mountTopAnchorReserve(f.store, { current: { scrollTop: 400, topAnchorTurn: f.state.topAnchorTurn } });
   flushFrames();
   f.anchor.dataset.messageId = "user-b";
   f.state.topAnchorTurn = { anchorId: "user-b", targetId: "reply-b" };
+  f.viewport.calls.length = 0;
   f.notify(); flushFrames();
-  expect(f.viewport.calls.filter((call) => call.behavior === "smooth")).toHaveLength(1);
+  expect(f.viewport.calls).toEqual([{ top: 1400, behavior: "instant" }]);
   f.notify(); flushFrames();
-  expect(f.viewport.calls.filter((call) => call.behavior === "smooth")).toHaveLength(1);
+  expect(f.viewport.calls).toHaveLength(1);
   dispose();
 });
 
-test("first entry still positions a newly submitted turn", () => {
+test("a new turn is placed on the first measured frame even when the reserve grows", () => {
   const f = fixture();
   const dispose = mountTopAnchorReserve(f.store, { current: null });
+  const first = [...frames.values()]; frames.clear(); first.forEach(fn => fn());
+  expect(f.viewport.scrollTop).toBe(1400);
   flushFrames();
-  expect(f.viewport.calls).toEqual([{ top: 1400, behavior: "smooth" }]);
+  expect(f.viewport.calls).toEqual([{ top: 1400, behavior: "instant" }]);
   dispose();
 });
 
@@ -197,7 +200,7 @@ test.each([32, 48])("submitted bubbles settle below the computed %ipx safe top e
   flushFrames();
   expect(f.anchor.offsetTop - f.viewport.scrollTop).toBe(inset);
   expect(f.viewport.scrollHeight - f.viewport.clientHeight).toBe(f.viewport.scrollTop);
-  expect(f.viewport.calls).toEqual([{ top: f.anchor.offsetTop - inset, behavior: "smooth" }]);
+  expect(f.viewport.calls).toEqual([{ top: f.anchor.offsetTop - inset, behavior: "instant" }]);
   dispose();
 });
 

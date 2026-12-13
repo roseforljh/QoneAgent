@@ -9,6 +9,8 @@ export interface ProviderUsageReport {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** Milliseconds from the first streamed chunk to the finished result; 0 when not measured. */
+  durationMs?: number;
 }
 
 const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
@@ -82,9 +84,12 @@ export function observeRequestUsage(
   const original = options?.onProviderStreamEvent;
   let cache: CacheObservation = "unknown";
   let reported = false;
+  // First raw chunk: generation speed excludes the wait for the first token.
+  let firstChunkAt: number | undefined;
   return {
     ...options,
     onProviderStreamEvent: (data, eventModel) => {
+      firstChunkAt ??= performance.now();
       try { if (cache !== "reported" && cacheReportedIn(api, data)) cache = "reported"; } catch { /* never break a run */ }
       return original?.(data, eventModel);
     },
@@ -93,6 +98,9 @@ export function observeRequestUsage(
       reported = true;
       try {
         const value = usageFromResponse(model, usage, cache);
+        if (value && value.output > 0 && firstChunkAt !== undefined) {
+          value.durationMs = Math.max(0, Math.round(performance.now() - firstChunkAt));
+        }
         if (value) report(value);
       } catch { /* Telemetry must never break a run. */ }
     },

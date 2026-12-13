@@ -7,7 +7,6 @@ import { ComposerToolsPopover, useComposerTools, type ComposerTool } from "./com
 import { ComposerServers } from "./composer-servers";
 import { ComposerTriggers } from "./composer-triggers";
 import { ComposerEditorBridge, type ComposerSelectionActions, type InsertComposerCommand, type InsertComposerTool, type InsertComposerToolOptions } from "./composer-editor-bridge";
-import type { ComposerCommand } from "../../lib/composer-tool-editor";
 import { ComposerActionGlyph } from "./composer-action-glyph";
 import { LongPasteAttachmentPlugin } from "./long-paste-attachment";
 import { ComposerLinkNode } from "./composer-link-node";
@@ -52,7 +51,7 @@ import { ComposerGoalBar } from "./composer-goal-bar";
 import { ElicitationPanel } from "../mcp/ElicitationPanel";
 import { useStore } from "../../store";
 import { messageById } from "../../lib/store-indexes";
-import { createMessageStructureSelector } from "../../lib/thread-message-structure";
+import { activeThreadAnchorId, createMessageStructureSelector } from "../../lib/thread-message-structure";
 import { pruneThreadScrollStates } from "../../lib/thread-scroll-state";
 import { useLocale } from "../../localization";
 import { pickNativeAttachmentFiles, pickNativeAttachmentFolder } from "../../lib/native-file-drop";
@@ -160,10 +159,11 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
     pairedUserIdByAssistant,
     latestAssistantId,
     lastMessageId: threadMessages.at(-1)?.id,
+    anchorId: activeThreadAnchorId(threadMessages, threadRunning),
     compactionMarkersByMessage,
     dayFormatter,
   }), [session?.sideChat?.boundaryMessageId, pairedUserIds, daySeparators, pairedUserIdByAssistant,
-    latestAssistantId, threadMessages, compactionMarkersByMessage, dayFormatter]);
+    latestAssistantId, threadMessages, threadRunning, compactionMarkersByMessage, dayFormatter]);
   const renderMessage = useCallback(({ message }: { message: ThreadMessage }) => {
     const state = messageRenderState;
     if (message.id === state.sessionBoundary) return <div className="mx-auto w-full q-thread-content border-y border-border/60 py-3 text-center text-xs text-muted-foreground">{t("chat.sideChatBoundary")}</div>;
@@ -174,7 +174,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
         className="q-message-block flex w-full flex-col gap-4"
         data-message-block
         data-turn-id={message.role === "user" ? message.id : state.pairedUserIdByAssistant.get(message.id)}
-        data-static-turn={message.id !== state.latestAssistantId && message.id !== state.lastMessageId ? "" : undefined}
+        data-static-turn={message.id !== state.anchorId && message.id !== state.latestAssistantId && message.id !== state.lastMessageId ? "" : undefined}
       >
         {message.role === "user"
           ? <UserMessage />
@@ -365,7 +365,7 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
   const onSelectionReady = useCallback((actions: ComposerSelectionActions | null) => { selectionActionsRef.current = actions; }, []);
   const readTriggerOffset = useCallback((char: string) => selectionActionsRef.current?.readTriggerOffset(char), []);
   const restoreCursorOffset = useCallback((offset: number) => { selectionActionsRef.current?.restoreOffset(offset); }, []);
-  const onCommandSelect = useCallback((command: ComposerCommand) => { insertCommandRef.current?.(command); }, []);
+  const onCommandSelect = useCallback<InsertComposerCommand>((command, options) => { insertCommandRef.current?.(command, options); }, []);
   const onToolSelect = useCallback((tool: ComposerTool, options?: InsertComposerToolOptions) => {
     if (tool.id === "attachment") {
       if (hasDesktopBridge()) void pickNativeAttachmentFiles().then(onNativeFiles).catch((error) => {

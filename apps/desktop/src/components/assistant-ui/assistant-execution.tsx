@@ -13,6 +13,7 @@ import "./assistant-execution.css";
 import { createPartToolsSelector, messageById, runById } from "../../lib/store-indexes";
 
 interface AssistantExecutionProps {
+  subagentRun?: RunInfo;
   ranges: readonly AssistantPartRange[];
   statusRanges?: readonly AssistantPartRange[];
   finalAnswerStarted: boolean;
@@ -66,7 +67,7 @@ const ExecutionStatus: FC<ExecutionStatusProps> = ({ run, messageRunning, waitin
   return <>{status}{finishing && <span className="q-execution-dots text-primary/70" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>}</>;
 };
 
-export const AssistantExecution: FC<AssistantExecutionProps> = ({ ranges, statusRanges = ranges, finalAnswerStarted, disclosureStartIndex, showStatus = true, statusAtStart = false, children }) => {
+export const AssistantExecution: FC<AssistantExecutionProps> = ({ subagentRun, ranges, statusRanges = ranges, finalAnswerStarted, disclosureStartIndex, showStatus = true, statusAtStart = false, children }) => {
   const { t } = useLocale();
   const reduceMotion = useReducedMotion();
   const messageId = useAuiState((state) => state.message.id);
@@ -74,7 +75,7 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ ranges, status
   const parts = useAuiState((state) => state.message.parts);
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const activeRunId = useConversationStore((state) => state.activeRunId);
-  const waitingSubagents = useConversationStore((state) => state.waitingSubagents);
+  const waitingSubagents = useConversationStore((state) => subagentRun ? undefined : state.waitingSubagents);
   const messageRunId = useConversationStore((state) => messageById(state.messages, messageId)?.runId);
 
   const toolParts = useMemo(() => {
@@ -98,7 +99,7 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ ranges, status
   const liveRunIdRef = useRef<string | undefined>(undefined);
   if (messageId === "streaming" && activeRunId) liveRunIdRef.current = activeRunId;
   const runId = messageId === "streaming" ? (activeRunId ?? liveRunIdRef.current) : messageRunId;
-  const run = useConversationStore((state) => runById(state.runs, runId));
+  const run = useConversationStore((state) => subagentRun ?? runById(state.runs, runId));
   const allToolsFinished = toolParts.every((part) => {
     const call = toolCallsById.get(part.toolCallId);
     return call?.status === "success"
@@ -180,7 +181,7 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ ranges, status
   useEffect(() => {
     if ((visibleOpen || reduceMotion) && handoffHeight !== null) setHandoffHeight(null);
   }, [visibleOpen, reduceMotion, handoffHeight]);
-  const statusLabel = <ExecutionStatus run={run} messageRunning={messageRunning} waitingSubagents={waitingSubagents} startedAt={startedAt} completedAt={completedAt} activeToolIndex={activeToolIndex} reasoningRunning={reasoningRunning} toolCount={toolParts.length} />;
+  const statusLabel = <ExecutionStatus run={run} messageRunning={messageRunning} waitingSubagents={waitingSubagents ?? []} startedAt={startedAt} completedAt={completedAt} activeToolIndex={activeToolIndex} reasoningRunning={reasoningRunning} toolCount={toolParts.length} />;
   const statusOnTop = canCollapse || statusAtStart;
   // 顶部状态行贴齐视口顶部并保留上留白，避免滚过的内容从上方缝隙露出或被嵌套标题遮挡。
   const statusRow = showStatus && <div className={statusOnTop

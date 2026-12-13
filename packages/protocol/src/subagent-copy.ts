@@ -1,4 +1,8 @@
 export const subagentCopy = {
+  "subagent.delegation.missing": {
+    en: "The main model did not delegate after repeated reminders. Required mode stopped this task.",
+    "zh-CN": "主模型多次提醒后仍未调用子代理，强制模式已停止本次任务。",
+  },
   "subagent.name.videoRecognition": { en: "Video recognition", "zh-CN": "视频识别" },
   "subagent.name.imageGeneration": { en: "Image generation", "zh-CN": "图像生成" },
   "subagent.name.videoGeneration": { en: "Video generation", "zh-CN": "视频生成" },

@@ -1,4 +1,4 @@
-import type { SubagentRuntimeConfig } from "@qone/protocol";
+import { DELEGATION_LEVELS, type DelegationLevel, type SubagentRuntimeConfig } from "@qone/protocol";
 import { useLocale } from "../../localization";
 import { QoneSelect } from "../ui/Select";
 
@@ -7,6 +7,12 @@ export function SubagentRuntimeSettings({ value, onChange }: { value: SubagentRu
   const set = <K extends keyof SubagentRuntimeConfig>(key: K, next: SubagentRuntimeConfig[K]) => onChange({ ...value, [key]: next });
   return <section className="settings-subagent-runtime">
     <div className="settings-subagent-runtime-grid">
+      <label>{t("subagent.delegationLevel")}
+        <QoneSelect value={value.delegationLevel} ariaLabel={t("subagent.delegationLevel")}
+          options={DELEGATION_LEVELS.map(level => ({ value: level, label: t(`subagent.delegation.${level}`) }))}
+          onChange={next => set("delegationLevel", next as DelegationLevel)} />
+        <small>{t(`subagent.delegation.${value.delegationLevel}.hint`)}</small>
+      </label>
       <label>{t("subagent.maxConcurrent")}<input type="number" min={1} max={32} value={value.maxConcurrent} onChange={(event) => set("maxConcurrent", Math.max(1, Number(event.target.value) || 1))} /><small>{t("subagent.recommended", { value: "4" })}</small></label>
       <label>{t("subagent.timeoutMinutes")}<input type="number" min={1} max={1440} value={Math.round(value.timeoutMs / 60_000)} onChange={(event) => set("timeoutMs", Math.max(60_000, (Number(event.target.value) || 1) * 60_000))} /><small>{t("subagent.recommended", { value: "30" })}</small></label>
       <label>{t("subagent.tokenBudget")}<input type="number" min={0} max={10_000_000} value={value.tokenBudget} onChange={(event) => set("tokenBudget", Math.max(0, Number(event.target.value) || 0))} /><small>{t("subagent.zeroUnlimited")}</small></label>

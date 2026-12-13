@@ -5,7 +5,7 @@ import { resendMcpIcons } from "./mcp-icons";
 import { acknowledgeClaudeCredentials } from "./claude-code/credentials";
 import { repeatedUserMessageId, mcpCredentialKeys } from "@qone/protocol";
 import type { RuntimeCommand, PermissionDecision, MessageAttachmentInfo } from "@qone/protocol";
-import { thinkingLevelsForApi, parseMcpCommand, supportsMemorySummary } from "@qone/protocol";
+import { thinkingLevelsForApi, composerRuntimePrompt, parseMcpCommand, supportsMemorySummary } from "@qone/protocol";
 import path from "node:path";
 import { createLocalSkill, createResourceLoader, deleteLocalSkill, installLocalSkill, readLocalSkill, updateLocalSkill } from "./skills.js";
 import { installCloudSkill, listCloudSkills } from "./skill-catalog.js";
@@ -220,7 +220,6 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         } else if (cmd.type === "memory.note.delete") store.deleteNote(cmd.id);
         else if (cmd.type === "memory.summary.delete") store.forgetSummary(cmd.id);
         services.send({ type: "memory.state", requestId: cmd.requestId, state: services.memory.state() });
-        if (cmd.type === "memory.enabled.set" || cmd.type === "memory.model.set") services.executionAnalysis.invalidate();
         if (cmd.type !== "memory.get") void services.memory.refresh();
       } catch (error) {
         services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
@@ -235,6 +234,14 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         if (cmd.type === "stats.record.set") stats.setRecord(cmd.record);
         else if (cmd.type === "stats.memoryAccess.set") stats.setMemoryAccess(cmd.enabled);
         services.send({ type: "stats.state", requestId: cmd.requestId, state: stats.state(cmd.type === "stats.get" ? cmd.range : "today") });
+      } catch (error) {
+        services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
+      }
+      return true;
+
+    case "stats.session.get":
+      try {
+        services.send({ type: "stats.session", requestId: cmd.requestId, sessionId: cmd.sessionId, ...services.executionStats.session(cmd.sessionId) });
       } catch (error) {
         services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
       }
@@ -636,7 +643,6 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       services.send({ type: "secret.saved", requestId: cmd.requestId });
       if (changed && cmd.key.startsWith("model.apiKey:")) {
         void services.memory.refresh();
-        void services.executionAnalysis.check();
       }
       return true;
     }
@@ -741,8 +747,9 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       services.assistantPartsByRun.set(run.id, []);
       services.liveAssistantByRun.set(run.id, { content: "", parts: [], sequence: 0 });
       const turn = services.turnRepo.create(run.id);
-      const mcpCommand = cmd.mcpServerId ? parseMcpCommand(cmd.message) : undefined;
-      const routedMessage = mcpCommand && mcpCommand.serverId === cmd.mcpServerId ? mcpCommand.text : cmd.message;
+      const prompt = cmd.notice || cmd.goalContinuation ? cmd.message : composerRuntimePrompt(cmd.message).text;
+      const mcpCommand = cmd.mcpServerId ? parseMcpCommand(prompt) : undefined;
+      const routedMessage = mcpCommand && mcpCommand.serverId === cmd.mcpServerId ? mcpCommand.text : prompt;
       const notificationDelivery = scheduledRun
         ? { ids: [] as string[], prompt: undefined }
         : services.subagentNotificationCoordinator?.pendingPrompt(cmd.sessionId) ?? { ids: [] as string[], prompt: undefined };
@@ -774,8 +781,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.backgroundShell?.markDelivered?.(backgroundDelivery.jobIds);
           if (notificationDelivery.ids.length) services.sendSubagentNotifications(cmd.sessionId);
           return services.adapter.run(cmd.sessionId, modelMessage, { model: cmd.model, cwd: workspaceCwd, runId: run.id, eventSessionId: cmd.sessionId, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds, attachments: cmd.attachments, mcpServerId: cmd.mcpServerId, goalId: goal?.id, goalEpoch: goal?.epoch,
-            freshContext: scheduledRun,
-            memoryUserMessage: cmd.notice || cmd.goalContinuation ? undefined : cmd.message }, (type, payload) =>
+            freshContext: scheduledRun, internalTurn: Boolean(cmd.notice || cmd.goalContinuation),
+            memoryUserMessage: cmd.notice || cmd.goalContinuation ? undefined : prompt }, (type, payload) =>
           services.emit(type, payload, cmd.sessionId, run.id)
         );
         })
@@ -890,7 +897,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       services.pendingSteers.set(cmd.sessionId, steers);
       let accepted = false;
       try {
-        accepted = await services.adapter.sendToSession(cmd.sessionId, cmd.message, "steer", cmd.attachments, cmd.runId);
+        accepted = await services.adapter.sendToSession(cmd.sessionId, composerRuntimePrompt(cmd.message).text, "steer", cmd.attachments, cmd.runId);
       } catch (error) {
         services.log.warn("steer rejected", { error: String(error), runId: cmd.runId });
       }

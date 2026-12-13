@@ -57,7 +57,6 @@ import { DouyinBridge } from "./douyin-bridge.js";
 import { AppMediaService } from "./app-media-service.js";
 import { AppOpenCliBridge } from "./app-opencli-bridge.js";
 import { createRuntimeMemory } from "./memory/runtime-memory.js";
-import { MemoryIncidents } from "./memory/memory-incidents.js";
 import { ServerService } from "./servers/server-service.js";
 import { RunCheckpoints } from "./run-checkpoints.js";
 import { recoverInterruptedRuns, restoreModelKeys, resumeInterruptedRuns } from "./run-recovery.js";
@@ -148,8 +147,7 @@ const executionStats: ExecutionStats = new ExecutionStats({
   models: () => modelConfigRepo.list().map(({ provider, model }) => ({ provider, model })),
   // The recorder resolves each run through the repository, so session and model are never guessed.
   recorder: executionRecorder,
-  onChange: () => executionAnalysis.invalidate(),
-  onRecorded: (kind) => { send({ type: "stats.changed" }); if (kind === "incident") executionAnalysis.soon(); },
+  onRecorded: () => send({ type: "stats.changed" }),
   onError: (error) => log.warn("execution statistics failed", { err: String(error) }),
 });
 const runtimeMemory: ReturnType<typeof createRuntimeMemory> = createRuntimeMemory({
@@ -160,13 +158,6 @@ const runtimeMemory: ReturnType<typeof createRuntimeMemory> = createRuntimeMemor
   onError: (error) => log.warn("memory maintenance failed", { err: String(error) }),
 });
 const { memory } = runtimeMemory;
-const executionAnalysis = new MemoryIncidents({
-  stats: executionStats,
-  permission: () => memory.enabled && executionStats.memoryAccess()
-    ? JSON.stringify([memory.store.settings().version, preferencesRepo.get("memory.model")]) : undefined,
-  complete: (signal) => (system, user, maxTokens) => adapter.completeText(preferencesRepo.get<string>("memory.model"), undefined, system, user, maxTokens, signal),
-  onError: (error) => log.warn("execution analysis failed", { err: String(error) }),
-});
 if (!settingsFile.error) {
   const enabled = preferencesRepo.get<boolean>("memory.enabled");
   if (enabled === undefined) preferencesRepo.set("memory.enabled", memory.store.settings().enabled);
@@ -436,8 +427,8 @@ const adapter = new PiAdapter((event) => eventBus.emit({
   memoryTools: (sessionId) => memory.tools(sessionId),
   // Every provider request lands here once, whether it came from a chat or a summary call.
   usageObserved: (sessionId, usage, source) => executionStats.observe(sessionId, usage, source),
-  executionAdvice: (provider, model, tool, args) => executionAnalysis.advice(provider, model, tool, args),
-  executionLessons: (provider, model) => executionAnalysis.lessons(provider, model),
+  executionAdvice: (...args) => memory.enabled ? executionStats.advice(...args) : undefined,
+  executionLearning: () => memory.enabled && executionStats.memoryAccess() && executionStats.recordEnabled() ? executionStats : undefined,
   executionModel: (runId, model) => {
     runRepo.setModel(runId, model);
     const run = runRepo.get(runId);
@@ -976,7 +967,7 @@ export function runtimeCommandServices() {
     antigravity,
     backgroundShell,
     memory,
-    executionStats, executionAnalysis,
+    executionStats,
     servers,
     schedules,
     team,
@@ -1099,7 +1090,7 @@ void initializeOptionalIntegrations().catch((error) => {
   schedules.start();
 });
 const stopConfigurationWatch = watchConfiguration(settingsFile, runtimeCommandServices);
-void modelsReady.then(() => { executionAnalysis.start(); antigravity.warmUp(); return memory.refresh(); }).catch(() => { /* initial configuration already logged */ });
+void modelsReady.then(() => { antigravity.warmUp(); return memory.refresh(); }).catch(() => { /* initial configuration already logged */ });
 
 // Read NDJSON commands from stdin.
 const decoder = new TextDecoder();
@@ -1131,7 +1122,6 @@ for await (const value of process.stdin as AsyncIterable<Uint8Array>) {
 stopConfigurationWatch();
 schedules.stop();
 memory.close();
-executionAnalysis.close();
 executionStats.close();
 await mcp.disconnectAll();
 await antigravity.runtime.disposeAll();

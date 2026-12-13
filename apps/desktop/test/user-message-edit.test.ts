@@ -31,6 +31,11 @@ function createRuntime() {
   return new AssistantRuntimeImpl(core);
 }
 
+test("editing a sent message preserves inline goal and command positions", () => {
+  const content = "先 :qone-tool[目标]{name=qone-goal} 检查，然后 :qone-command[skill:example]";
+  expect(userMessageDraft({ content, goalId: "goal" }, { goalKickoff: true, goalLabel: "目标" }).text).toBe(content);
+});
+
 test("userMessageDraft restores command chips, goal chips, legacy quotes, and all attachment types", async () => {
   const pngData = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const attachments: MessageAttachmentInfo[] = [

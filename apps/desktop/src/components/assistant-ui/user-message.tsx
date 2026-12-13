@@ -1,3 +1,4 @@
+import { composerRuntimePrompt } from "@qone/protocol";
 import { MessagePrimitive, TextMessagePartProvider, useAuiState, useMessagePartText, useMessageQuote } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { UrlTransform } from "react-markdown";
@@ -47,8 +48,8 @@ function FirstUserMarkdownText() {
   const { text } = useMessagePartText();
   const goalKickoff = useAuiState((state) => Boolean(state.message.metadata?.custom?.qoneGoalKickoff));
   const leadingChips = useMemo<readonly PromptChip[] | undefined>(
-    () => goalKickoff ? [{ kind: "directive", directiveId: "qone-goal", directiveType: "qone-tool", label: t("composer.toolGoal") }] : undefined,
-    [goalKickoff, t],
+    () => goalKickoff && !composerRuntimePrompt(text).goal ? [{ kind: "directive", directiveId: "qone-goal", directiveType: "qone-tool", label: t("composer.toolGoal") }] : undefined,
+    [goalKickoff, t, text],
   );
   return <UserMarkdownContent text={text} leadingChips={leadingChips} />;
 }

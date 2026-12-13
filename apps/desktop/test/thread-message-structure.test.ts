@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createMessageStructureSelector } from "../src/lib/thread-message-structure";
+import { activeThreadAnchorId, createMessageStructureSelector } from "../src/lib/thread-message-structure";
 import { pairMessageIds } from "../src/components/assistant-ui/message-pairing";
 
 type Message = Parameters<ReturnType<typeof createMessageStructureSelector>>[0][number];
@@ -11,6 +11,13 @@ function message(id: string, role: "user" | "assistant", custom: Record<string, 
     ...(role === "assistant" ? { status: { type: "complete", reason: "stop" } } : {}),
   } as unknown as Message;
 }
+
+test("the unpaired user above a live reply stays in layout, not in skipped history", () => {
+  const messages = [message("old", "assistant"), message("latest", "user"), message("streaming", "assistant")];
+  expect(activeThreadAnchorId(messages, true)).toBe("latest");
+  expect(activeThreadAnchorId(messages, false)).toBeUndefined();
+  expect(activeThreadAnchorId(messages.slice(0, -1), true)).toBeUndefined();
+});
 
 test("a metadata-only communication marker produces a new structure", () => {
   const select = createMessageStructureSelector();

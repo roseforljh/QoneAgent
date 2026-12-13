@@ -1,4 +1,4 @@
-import { mcpAvailable, parseMcpCommand, type QueueItemInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
+import { composerRuntimePrompt, mcpAvailable, parseMcpCommand, type QueueItemInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
 import { useStore } from "../store";
 import { DEFAULT_RUN_PERMISSION_MODE, saveRunOptions, type SessionRunOptions } from "./run-options";
 import { emptySessionState } from "./session-execution-state";
@@ -32,7 +32,7 @@ export function openQueuedSideConversation(item: QueueItemInfo): Promise<boolean
   const localId = queue?.getLocalId(item.id);
   const message = localId && queue?.getMessage(localId);
   const prompt = message ? extractComposerPrompt(message) : { text: item.text, goal: false };
-  const mcp = parseMcpCommand(prompt.text);
+  const mcp = parseMcpCommand(composerRuntimePrompt(prompt.text).text);
   if (mcp) {
     const server = state.mcpServers.find((candidate) => candidate.id === mcp.serverId);
     if (!mcpAvailable(server) || !server?.toolCount) return Promise.reject(new Error(t("error.mcpUnavailable")));
