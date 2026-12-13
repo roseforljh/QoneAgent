@@ -103,6 +103,14 @@ test("summaries update every turn while overview rebuilds are batched per interv
   now = first + 60_000;
   await consolidator.runOnce(complete, store.settings().version);
   expect(calls).toEqual(["summary", "overview", "summary", "overview"]);
+  // A restarted process keeps the saved rebuild time instead of rebuilding at launch.
+  const restarted = new MemoryConsolidator(store, {
+    candidates: () => [{ id: "a", title: "A", updatedAt }],
+    transcript: () => [{ role: "user", content: `hi ${updatedAt}` }, { role: "assistant", content: "hello" }],
+  }, () => now, undefined, 60_000);
+  now += 1_000; updatedAt = now - 1;
+  expect((await restarted.runOnce(complete, store.settings().version)).retryAt).toBe(first + 120_000);
+  expect(calls).toEqual(["summary", "overview", "summary", "overview", "summary"]);
 });
 
 test("oversized top-level MCP results are capped with the full text saved; script calls stay whole", () => {

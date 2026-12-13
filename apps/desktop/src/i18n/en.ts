@@ -764,6 +764,7 @@ export const en: Messages = {
   "subagent.save": "Save sub-agent",
   "subagent.noAgents": "No sub-agents",
   "subagent.communication": "Agent message",
+  "subagent.messageFrom": "Subagent message",
   "backgroundTasks.title": "Background tasks",
   "backgroundTasks.active": "In progress",
   "backgroundTasks.done": "Done",

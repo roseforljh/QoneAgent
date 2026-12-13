@@ -9,6 +9,7 @@ import { isImageModel } from "./image-model-config";
 import { localImagePreview, releaseLocalImagePreview, retainLocalImagePreview } from "./local-image-preview";
 import { appendSteeringMessages } from "./use-steering-messages";
 import { withoutDuplicateBackgroundNotices } from "./background-job-links";
+import { inlineAgentMessageIds, inlineAgentMessages } from "./agent-communication";
 import type { subagentImagesByRun } from "./subagent-images";
 
 type ConversationMessages = {
@@ -26,7 +27,12 @@ export function useConversationMessages({ messages, streaming, streamingParts, r
     ? messages.find((message) => message.id === chatRunError.userMessageId)
     : undefined;
   const answerError = !hasStreamingAssistant && chatRunError?.sessionId === currentSessionId && !imageGenerationError ? chatRunError : undefined;
-  const visibleMessages = useMemo(() => withoutDuplicateBackgroundNotices(messages, toolCalls), [messages, toolCalls]);
+  const visibleMessages = useMemo(() => {
+    const withoutNotices = withoutDuplicateBackgroundNotices(messages, toolCalls);
+    // Child messages placed inside a reply's execution are not separate rows.
+    const inline = inlineAgentMessageIds(inlineAgentMessages(withoutNotices, hasStreamingAssistant ? activeRunId : undefined, toolCalls));
+    return inline.size ? withoutNotices.filter((message) => !inline.has(message.id)) : withoutNotices;
+  }, [messages, toolCalls, hasStreamingAssistant, activeRunId]);
   const runtimeMessages = useMemo(() => {
     // An empty current segment is authoritative: undefined would replay legacy tools from this run.
     if (hasStreamingAssistant) return appendSteeringMessages([...visibleMessages, { id: "streaming", role: "assistant", content: streaming, parts: streamingParts, runId: activeRunId, createdAt: messages.at(-1)?.createdAt ?? Date.now() }], submittedSteers);

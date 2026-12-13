@@ -23,8 +23,10 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
   };
   const memory = new MemoryService({
     store: new MemoryStore(settingsRepo), modelId, complete, onChange, onError,
-    // Use the same window for turn-triggered summaries and overview rebuilds.
+    // Conversation summaries are batched per 10 minutes; the long-term rebuild reads
+    // every recent summary (tens of thousands of tokens), so it runs at most daily.
     consolidateIntervalMs: 10 * 60_000,
+    overviewIntervalMs: 24 * 60 * 60_000,
     source: {
       candidates: () => {
         const active = runRepo.activeSessionIds();

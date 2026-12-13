@@ -29,6 +29,7 @@ import type { AssistantPartRange } from "./assistant-part-ranges";
 import { Reasoning } from "./reasoning";
 import { useReasoningPreview } from "./reasoning-preview";
 import { ContextCompactionMarker } from "./context-compaction-marker";
+import { InlineAgentMessage } from "./agent-communication";
 import { messageById, toolCallById } from "../../lib/store-indexes";
 import { backgroundJobLink, backgroundJobLinks } from "../../lib/background-job-links";
 import { BackgroundJobRow } from "./background-job-view";
@@ -352,6 +353,7 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
   const details = activityRanges?.flatMap((range) => {
     if (range.type === "reasoning") return [<MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={{ Reasoning }} />];
     if (range.type === "compaction") return [<ContextCompactionMarker key={range.marker.id} {...range.marker} />];
+    if (range.type === "agent-message") return [<InlineAgentMessage key={range.message.id} message={range.message} />];
     if (range.type !== "tools") return [];
     return parts.slice(range.startIndex, range.endIndex).flatMap((part) => {
       if (part.type !== "tool-call") return [];

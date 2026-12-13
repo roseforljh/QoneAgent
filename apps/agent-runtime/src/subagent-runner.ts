@@ -7,6 +7,7 @@ import { SUBAGENT_AGENT_MESSAGE_MARKER } from "./subagent-notifications.js";
 import { resolveSubagentSelection, type SubagentWorkflowStep } from "./subagent-selection.js";
 import { SubagentScheduler } from "./subagent-scheduler.js";
 import { finalSubagentSummary } from "./subagent-result.js";
+import { compactionPartIndex } from "./compaction-position.js";
 
 export interface SubagentController {
   list(sessionId: string, ownerId?: string): { runId: string; title: string; task: string; status: string; profileId: string | null; model: string | null }[];
@@ -522,7 +523,10 @@ export function registerSubagentDispatcher(options: {
     // A live recipient records its actual Pi input in order; its bubble is only
     // a projection. An idle recipient needs the replayable input on this row.
     if (parent) repo.appendMessage(parent.runId, "user", text, undefined, delivered ? undefined : raw, communication);
-    else options.appendParentMessage?.(row.parentSessionId, row.parentRunId, text, communication, delivered ? undefined : raw);
+    // A live root reply shows the message at the point it arrived in its execution.
+    else options.appendParentMessage?.(row.parentSessionId, row.parentRunId, text,
+      delivered ? { ...communication, partIndex: compactionPartIndex(partsByRun.get(row.parentRunId) ?? []) } : communication,
+      delivered ? undefined : raw);
     publish(id);
     if (parent) publish(parent.runId);
     // A parent blocked in the finalization gate must wake to answer a child's

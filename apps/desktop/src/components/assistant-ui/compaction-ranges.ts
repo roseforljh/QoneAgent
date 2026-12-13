@@ -1,5 +1,6 @@
 import { assistantRangeSections, type AssistantPartRange } from "./assistant-part-ranges";
 import type { ChatMessage } from "../../store";
+import type { PositionedAgentMessage } from "../../lib/agent-communication";
 
 /** A part index belongs to one reply segment, not to every assistant row in the run. */
 export function compactionAssistantId(messages: readonly ChatMessage[], anchorIndex: number, runId: string, streamingRunId?: string): string | undefined {
@@ -21,6 +22,9 @@ export interface PositionedCompaction {
   source: "manual" | "automatic";
 }
 
+/** Anything placed between reply parts by its recorded position. */
+export type PositionedMarker = PositionedCompaction | PositionedAgentMessage;
+
 /** Persisted boundaries count non-reasoning parts regardless of display policy. */
 export function compactionDisplayIndex(parts: readonly { type: string }[], partIndex: number): number {
   if (partIndex === 0) return 0;
@@ -32,9 +36,9 @@ export function compactionDisplayIndex(parts: readonly { type: string }[], partI
 }
 
 /** Split grouped tools/images at actual event boundaries, preserving part indices. */
-export function compactionRangeSegments(ranges: readonly AssistantPartRange[], markers: readonly PositionedCompaction[]) {
+export function compactionRangeSegments(ranges: readonly AssistantPartRange[], markers: readonly PositionedMarker[]) {
   let remaining = [...ranges];
-  const segments: { ranges: AssistantPartRange[]; marker?: PositionedCompaction }[] = [];
+  const segments: { ranges: AssistantPartRange[]; marker?: PositionedMarker }[] = [];
   for (const marker of [...markers].sort((a, b) => a.partIndex - b.partIndex || a.startedAt - b.startedAt)) {
     const before: AssistantPartRange[] = [];
     const after: AssistantPartRange[] = [];
@@ -56,10 +60,14 @@ export function compactionRangeSegments(ranges: readonly AssistantPartRange[], m
 }
 
 /** Restore markers to the part stream so the execution disclosure owns their position. */
-export function positionedAssistantRanges(ranges: readonly AssistantPartRange[], markers: readonly PositionedCompaction[]): AssistantPartRange[] {
-  return compactionRangeSegments(ranges, markers).flatMap((segment) => segment.marker
-    ? [...segment.ranges, { type: "compaction" as const, index: segment.marker.partIndex, marker: segment.marker }]
-    : segment.ranges);
+export function positionedAssistantRanges(ranges: readonly AssistantPartRange[], markers: readonly PositionedMarker[]): AssistantPartRange[] {
+  return compactionRangeSegments(ranges, markers).flatMap((segment) => {
+    const marker = segment.marker;
+    if (!marker) return segment.ranges;
+    return [...segment.ranges, "communication" in marker
+      ? { type: "agent-message" as const, index: marker.partIndex, message: marker }
+      : { type: "compaction" as const, index: marker.partIndex, marker }];
+  });
 }
 
 /** Compaction markers split the view, but disclosure and elapsed status belong to the whole reply. */

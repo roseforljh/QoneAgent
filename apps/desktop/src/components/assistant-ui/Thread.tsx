@@ -38,7 +38,8 @@ import { AntigravityQuotaRing } from "./antigravity-quota";
 import { RunOptionsPopover } from "./run-options-popover";
 import { ConversationMapAui } from "./elements/conversation-map.aui";
 import { ContextCompactionMarker } from "./context-compaction-marker";
-import { compactionAssistantId, type PositionedCompaction } from "./compaction-ranges";
+import { compactionAssistantId, type PositionedCompaction, type PositionedMarker } from "./compaction-ranges";
+import { inlineAgentMessages } from "../../lib/agent-communication";
 import { RunFileChangesSummary } from "./run-file-changes-summary";
 import { ComposerLoadingSkeleton, ConversationLoadingSkeleton } from "./loading-skeleton";
 import { useDelayedFlag } from "../../lib/session-prefetch";
@@ -101,6 +102,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const messages = useConversationStore((state) => state.messages);
   const activeRunId = useConversationStore((state) => state.activeRunId);
   const compactions = useConversationStore((state) => state.compactions);
+  const toolCalls = useConversationStore((state) => state.toolCalls);
   const compactionStatus = useConversationStore((state) => state.currentSessionId ? state.compactionStatuses[state.currentSessionId] : undefined);
   const autoCompactionStatus = useConversationStore((state) => state.currentSessionId ? state.autoCompactionStatuses[state.currentSessionId] : undefined);
   const [today, setToday] = useState(() => new Date());
@@ -118,12 +120,12 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
     type Marker = Omit<PositionedCompaction, "partIndex"> & { throughMessageId: string; runId?: string; partIndex?: number };
     const after = new Map<string, Marker[]>();
     const between = new Map<string, Marker[]>();
-    const within = new Map<string, PositionedCompaction[]>();
+    const streamingRunId = visibleMessageIds.has("streaming") ? activeRunId : undefined;
+    const within = new Map<string, PositionedMarker[]>(inlineAgentMessages(messages, streamingRunId, toolCalls));
     const markers: Marker[] = compactions.map((item) => ({ ...item, startedAt: item.createdAt }));
     if (compactionStatus) markers.push({ ...compactionStatus, id: compactionStatus.requestId, status: "running", source: "manual" });
     if (autoCompactionStatus) markers.push({ ...autoCompactionStatus, status: "running", source: "automatic" });
     const messageIndices = markers.length ? new Map(messages.map((message, index) => [message.id, index])) : undefined;
-    const streamingRunId = visibleMessageIds.has("streaming") ? activeRunId : undefined;
     for (const marker of markers) {
       if (marker.runId && marker.partIndex !== undefined) {
         const assistantId = compactionAssistantId(messages, messageIndices?.get(marker.throughMessageId) ?? -1, marker.runId, streamingRunId);
@@ -139,7 +141,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
       target.set(anchorId, [...(target.get(anchorId) ?? []), marker]);
     }
     return { after, between, within };
-  }, [messages, activeRunId, compactions, compactionStatus, autoCompactionStatus, pairedUserIdByAssistant, threadMessages]);
+  }, [messages, activeRunId, toolCalls, compactions, compactionStatus, autoCompactionStatus, pairedUserIdByAssistant, threadMessages]);
   const errorMessageId = chatRunError && chatRunError.sessionId === currentSessionId ? chatRunErrorMessageId(chatRunError.userMessageId) : undefined;
   const latestAssistantId = useMemo(() => {
     for (let index = threadMessages.length - 1; index >= 0; index--) {
@@ -491,7 +493,7 @@ const continueFailedRun = (owner: ReturnType<typeof useConversationStoreApi>, pr
   owner.getState().runAgent(prompt, undefined, undefined, undefined, undefined, undefined, undefined, true);
 };
 
-const AssistantMessage: FC<{ userMessageId?: string; betweenContent?: ReactNode; compactions?: readonly PositionedCompaction[] }> = memo(({ userMessageId, betweenContent, compactions }) => {
+const AssistantMessage: FC<{ userMessageId?: string; betweenContent?: ReactNode; compactions?: readonly PositionedMarker[] }> = memo(({ userMessageId, betweenContent, compactions }) => {
   const owner = useConversationStoreApi();
   const { t } = useLocale();
   const messageId = useAuiState((state) => state.message.id);

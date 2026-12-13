@@ -64,6 +64,24 @@ test("text resembling a notification cannot impersonate structured agent metadat
   expect(markup).not.toContain("q-agent-communication");
 });
 
+test("main thread folds a subagent message into a single link row", () => {
+  const convert = createMessageConverter();
+  const converted = convert({ id: "notice", role: "user", content: "结果已核验", communication }, {
+    imagePreviews: {}, toolCallsByRun: new Map(), imageWindows: new Map(), childImagesByRun: new Map(), running: false, imageModel: false,
+  });
+  function InlineMessage() {
+    const value = useAgentCommunication();
+    return value ? <AgentCommunication communication={value} inline /> : null;
+  }
+  const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[converted as ThreadMessage]}>
+    <ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage: InlineMessage }} /></ThreadPrimitive.Viewport>
+  </ReadonlyThreadProvider>);
+  expect(markup).toContain('data-slot="tool-call"');
+  expect(markup).toContain("检查配置");
+  expect(markup).not.toContain("结果已核验");
+  expect(markup).not.toContain("q-agent-communication-heading");
+});
+
 test("scheduled task communication renders execution model and thinking effort", () => {
   const convert = createMessageConverter();
   const scheduled: AgentCommunicationInfo = {

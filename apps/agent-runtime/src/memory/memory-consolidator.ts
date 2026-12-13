@@ -180,9 +180,11 @@ export class MemoryConsolidator {
     ])).digest("hex");
     if (overview?.fingerprint === fingerprint) return prunedObs.changed || prunedPages.changed;
     // The rebuild reads every recent summary; batch the changes of a busy period into one call.
+    // The saved rebuild time also holds across restarts, so relaunching does not trigger one.
     const time = this.now();
-    if (this.lastConsolidation !== undefined && time - this.lastConsolidation < this.consolidateIntervalMs) {
-      this.deferredUntil = this.lastConsolidation + this.consolidateIntervalMs;
+    const last = Math.max(this.lastConsolidation ?? -Infinity, overview?.generatedAt ?? -Infinity);
+    if (time - last < this.consolidateIntervalMs) {
+      this.deferredUntil = last + this.consolidateIntervalMs;
       return prunedObs.changed || prunedPages.changed;
     }
     this.lastConsolidation = time;

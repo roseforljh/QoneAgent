@@ -208,8 +208,9 @@ describe("bidirectional agent messaging", () => {
       });
       const parentMessage = h.messages.listBySession(h.session.id).find((message) => message.communication)!;
       expect(parentMessage.content).toBe("需要确认目标路径");
+      // The live parent reply records where in its execution the message arrived.
       expect(JSON.parse(parentMessage.communication!)).toEqual({
-        fromId: child.runId, fromTitle: child.title, toId: h.parent.id, toTitle: "concurrency",
+        fromId: child.runId, fromTitle: child.title, toId: h.parent.id, toTitle: "concurrency", partIndex: 0,
       });
       expect(isSubagentUpdatePrompt({ message: { role: "user", content: [{ type: "text", text: h.queued[0]!.message }] } })).toBe(true);
       release();
@@ -224,7 +225,9 @@ describe("bidirectional agent messaging", () => {
       await h.dispatch(input(h.session.id, h.parent.id, "call", { background: true }));
       const child = h.repo.listBySession(h.session.id)[0]!;
       expect(h.controller.messageParent(child.runId, "进度说明").delivered).toBe(false);
-      expect(h.messages.listBySession(h.session.id).filter((message) => message.communication)).toHaveLength(1);
+      const notices = h.messages.listBySession(h.session.id).filter((message) => message.communication);
+      expect(notices).toHaveLength(1);
+      expect(JSON.parse(notices[0]!.communication!).partIndex).toBeUndefined();
     } finally {
       await h.cleanup();
     }

@@ -162,7 +162,7 @@ function UserMessageAnnotation() {
 
 export const UserMessage = memo(function UserMessage() {
   const communication = useAgentCommunication();
-  if (communication) return <AgentCommunication communication={communication} />;
+  if (communication) return <AgentCommunication communication={communication} inline />;
   return (
     <MessagePrimitive.Root className="q-message-root q-message-user q-user-message-group relative mx-auto flex w-full q-thread-content flex-col items-end gap-1">
       <UserMessageAnnotation />
@@ -175,7 +175,7 @@ export const UserMessage = memo(function UserMessage() {
 
 export function UserMessageContent() {
   const communication = useAgentCommunication();
-  if (communication) return <AgentCommunication communication={communication} />;
+  if (communication) return <AgentCommunication communication={communication} inline />;
   return (
     // The top-anchor measures this root; keep the attachment and bubble in it.
     <MessagePrimitive.Root className="q-message-root q-message-user relative flex w-full flex-col items-end gap-1 self-end">

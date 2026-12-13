@@ -2,6 +2,7 @@ import type { PartState } from "@assistant-ui/react";
 import { textPhaseFromParentId, type DisplayTextPhase } from "../../lib/assistant-message-parts";
 import { toolActivityCategory } from "./tool-activity-category";
 import type { PositionedCompaction } from "./compaction-ranges";
+import type { PositionedAgentMessage } from "../../lib/agent-communication";
 
 export type AssistantPartRange =
   | { type: "text"; index: number; phase?: DisplayTextPhase }
@@ -9,6 +10,7 @@ export type AssistantPartRange =
   | { type: "image"; index: number }
   | { type: "images"; startIndex: number; endIndex: number }
   | { type: "compaction"; index: number; marker: PositionedCompaction }
+  | { type: "agent-message"; index: number; message: PositionedAgentMessage }
   | { type: "tools"; startIndex: number; endIndex: number }
   | { type: "presentation"; index: number };
 
@@ -24,6 +26,9 @@ function toolGroupKind(name: string): "exploration" | "action" {
   return toolActivityCategory(name) === "exploration" ? "exploration" : "action";
 }
 
+/** Positioned events between parts: they belong to the execution, never to the answer. */
+const isMarker = (type: AssistantPartRange["type"] | undefined) => type === "compaction" || type === "agent-message";
+
 /** Keep final answer content outside the execution disclosure. */
 export function assistantRangeSections(ranges: readonly AssistantPartRange[]): AssistantRangeSections {
   let lastActivityIndex = -1;
@@ -38,7 +43,7 @@ export function assistantRangeSections(ranges: readonly AssistantPartRange[]): A
   for (let index = ranges.length - 1; index >= 0; index--) {
     const type = ranges[index]?.type;
     if (type === "tools" || type === "reasoning"
-      || (type === "compaction" && (index < lastContentIndex || lastContentIndex < 0))) {
+      || (isMarker(type) && (index < lastContentIndex || lastContentIndex < 0))) {
       lastActivityIndex = index;
       break;
     }
@@ -56,7 +61,7 @@ export function assistantRangeSections(ranges: readonly AssistantPartRange[]): A
       break;
     }
   }
-  const firstActivityIndex = ranges.findIndex((range, index) => index < answerIndex && (range.type === "text" || range.type === "tools" || range.type === "reasoning" || range.type === "compaction"));
+  const firstActivityIndex = ranges.findIndex((range, index) => index < answerIndex && (range.type === "text" || range.type === "tools" || range.type === "reasoning" || isMarker(range.type)));
   if (firstActivityIndex < 0) return { leading: ranges.slice(0, answerIndex), process: [], activity: [], persistent: [], answer: ranges.slice(answerIndex) };
 
   const leading = ranges.slice(0, firstActivityIndex);
@@ -64,7 +69,7 @@ export function assistantRangeSections(ranges: readonly AssistantPartRange[]): A
   const activity: AssistantPartRange[] = [];
   const persistent: AssistantPartRange[] = [];
   for (const range of process) {
-    if (range.type === "text" || range.type === "tools" || range.type === "reasoning" || range.type === "compaction") activity.push(range);
+    if (range.type === "text" || range.type === "tools" || range.type === "reasoning" || isMarker(range.type)) activity.push(range);
     else persistent.push(range);
   }
   return { leading, process, activity, persistent, answer: ranges.slice(answerIndex) };

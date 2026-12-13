@@ -388,12 +388,12 @@ export interface AgentCommunicationInfo {
   fromTitle: string;
   toId: string;
   toTitle: string;
-  /** Set when the card stands for a background shell command. */
-  backgroundJobId?: string;
+  backgroundJobId?: string; /** Set when the card stands for a background shell command. */
   /** 本次触发实际使用的模型 ID（如 provider/model），用于展示定时任务执行模型。 */
   model?: string;
   /** 本次触发实际使用的思考强度。 */
   thinking?: RunThinkingLevel;
+  partIndex?: number; /** A child message delivered into a live reply: that segment's non-reasoning part count on arrival. */
 }
 
 export interface BackgroundShellJobInfo {

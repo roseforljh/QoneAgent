@@ -38,7 +38,7 @@ export function executionActivityItems(
       pending.push(range);
       continue;
     }
-    if (range.type === "compaction" && title) {
+    if ((range.type === "compaction" || range.type === "agent-message") && title) {
       pending.push(range);
       continue;
     }

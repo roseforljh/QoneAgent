@@ -13,7 +13,8 @@ import { ImageGeneration } from "./elements/image-generation";
 import { SubagentMedia } from "./subagent-view";
 import { Reasoning } from "./reasoning";
 import { ContextCompactionMarker } from "./context-compaction-marker";
-import { compactionDisplayIndex, positionedAssistantRanges, type PositionedCompaction } from "./compaction-ranges";
+import { compactionDisplayIndex, positionedAssistantRanges, type PositionedMarker } from "./compaction-ranges";
+import { InlineAgentMessage } from "./agent-communication";
 import { executionActivityItems } from "./execution-activity-items";
 import { createPartToolsSelector, messageById, runById } from "../../lib/store-indexes";
 import { assistantWaitingPhase } from "./assistant-waiting-phase";
@@ -65,7 +66,7 @@ const PendingImageGeneration: FC = () => {
   return <ImageGeneration prompt={prompt} error={error} generating={!error} onRegenerate={() => regenerateCurrentTurn(messageId, owner)} />;
 };
 
-export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] }> = ({ compactions }) => {
+export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> = ({ compactions }) => {
   const { t } = useLocale();
   const parts = useAuiState((state) => state.message.parts);
   const hasImage = parts.some((part) => part.type === "image");
@@ -162,6 +163,7 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedCompaction[] 
     );
     if (range.type === "image") return <MessagePrimitive.PartByIndex key={`image-${range.index}`} index={range.index} components={{ Image }} />;
     if (range.type === "compaction") return <ContextCompactionMarker key={range.marker.id} {...range.marker} />;
+    if (range.type === "agent-message") return <InlineAgentMessage key={range.message.id} message={range.message} />;
     if (range.type === "images") {
       const imageParts = parts.slice(range.startIndex, range.endIndex).filter((part): part is VisibleImagePart => part.type === "image");
       return <AssistantImageGallery key={`images-${range.startIndex}`} parts={imageParts} />;

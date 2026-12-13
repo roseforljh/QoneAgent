@@ -60,6 +60,8 @@ export interface MemoryServiceOptions {
   now?: () => number;
   /** Batch turn-triggered summaries and overview rebuilds; 0 disables batching. */
   consolidateIntervalMs?: number;
+  /** Minimum gap between long-term rebuilds (overview, preferences, topic pages); defaults to consolidateIntervalMs. */
+  overviewIntervalMs?: number;
 }
 
 type SearchArgs = {
@@ -100,7 +102,7 @@ export class MemoryService {
   };
 
   constructor(private options: MemoryServiceOptions) {
-    this.consolidator = new MemoryConsolidator(options.store, options.source, options.now, undefined, options.consolidateIntervalMs);
+    this.consolidator = new MemoryConsolidator(options.store, options.source, options.now, undefined, options.overviewIntervalMs ?? options.consolidateIntervalMs);
   }
 
   get store() { return this.options.store; }

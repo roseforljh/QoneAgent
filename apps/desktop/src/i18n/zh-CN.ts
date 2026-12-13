@@ -748,6 +748,7 @@ export const zh = {
   "model.openParameters": "打开 {label} 参数",
   "model.select": "选择模型 {label}",
   "subagent.communication": "代理通信",
+  "subagent.messageFrom": "子代理消息",
   "backgroundTasks.title": "后台任务",
   "backgroundTasks.active": "进行中",
   "backgroundTasks.done": "已完成",
