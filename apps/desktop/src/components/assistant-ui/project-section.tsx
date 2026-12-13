@@ -231,7 +231,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = me
   );
 });
 
-const RECENT_SESSION_LIMIT = 10;
+const RECENT_SESSION_LIMIT = 5;
 const DEFAULT_EXPANDED_SECTIONS = ["pinned", "recent", "projects", "chats"];
 
 interface ProjectGroupProps {
