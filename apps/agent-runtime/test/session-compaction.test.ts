@@ -5,7 +5,7 @@ import { snapshotDb } from "./db-snapshot";
 import { decodeCommand, type AgentEvent } from "@qone/protocol";
 import { closeDb, MessageRepo, openDb, RunRepo, SessionRepo, SettingsRepo } from "@qone/database";
 import { buildSessionContext, findCutPoint, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { createPiSessionEntries, PiAdapter } from "../src/pi-adapter.js";
@@ -193,9 +193,17 @@ describe("manual session compaction", () => {
     const faux = fauxProvider({ provider: "qone-compaction", models: [{ id: "test-model" }] });
     const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
     runtime.registerNativeProvider(faux.provider);
+    const search = fauxToolCall("tool_search", { query: "weather" });
+    const call = fauxToolCall("call_tool", { name: "mcp_weather", arguments: {} });
+    const discovery = { role: "toolResult", toolName: search.name, toolCallId: search.id, isError: false,
+      content: [{ type: "text", text: "REDUNDANT_SCHEMA" }], details: { matches: ["mcp_weather", "mcp_forecast"] } };
     const history = [
       { id: "old-user", role: "user", content: "Original request before compaction", createdAt: 1 },
-      { id: "old-assistant", role: "assistant", content: "Original answer before compaction", createdAt: 2 },
+      { id: "old-assistant", role: "assistant", content: "Original answer before compaction", createdAt: 2, rawMessage: [
+        fauxAssistantMessage(search), discovery, fauxAssistantMessage(call),
+        { role: "toolResult", toolName: call.name, toolCallId: call.id, isError: false, content: [{ type: "text", text: "ACTUAL_WEATHER_RESULT" }] },
+        fauxAssistantMessage(fauxText("Original answer before compaction")),
+      ] },
     ];
     let checkpoint: { throughMessageId: string; context: unknown[] } | undefined;
     const adapter = new PiAdapter(() => {}, {}, undefined,
@@ -223,7 +231,12 @@ describe("manual session compaction", () => {
       await adapter.disposeSession("compaction");
       await adapter.run("compaction", "Continue after restart", options, () => {});
       expect(requests).toHaveLength(3);
-      expect(JSON.stringify(requests[0]!.messages)).toContain(history[0]!.content);
+      const summaryInput = JSON.stringify(requests[0]!.messages);
+      expect(summaryInput).toContain(history[0]!.content);
+      expect(summaryInput).toContain("mcp_forecast");
+      expect(summaryInput).toContain("ACTUAL_WEATHER_RESULT");
+      expect(summaryInput).not.toContain("REDUNDANT_SCHEMA");
+      expect(discovery.content[0]!.text).toBe("REDUNDANT_SCHEMA");
       for (const [index, prompt] of ["Continue after compaction", "Continue after restart"].entries()) {
         const request = JSON.stringify(requests[index + 1]!.messages);
         expect(request).toContain(summary);

@@ -204,37 +204,42 @@ test("hindsight upgrades work end-to-end: incremental observations, topic pages,
         { headers: { "Content-Type": "text/event-stream" } },
       );
 
+      const explore = (callId: string, args: Record<string, unknown>) => {
+        expect(toolNames).not.toContain("qone_memory_explore");
+        expect(toolNames).toContain("call_tool");
+        return callTool(callId, "call_tool", { name: "qone_memory_explore", arguments: args });
+      };
       if (lastRole === "user" && prompt.includes("CHECK_LIST_AND_READ_PAGE")) {
         return callTool("call-search-explore", "tool_search", { query: "memory_explore list_pages read_page" });
       }
       if (lastRole === "tool" && prompt.includes("CHECK_LIST_AND_READ_PAGE") && !toolResultsSeen.toolSearch) {
         toolResultsSeen.toolSearch = lastToolOutput(payload);
-        return callTool("call-list-pages", "qone_memory_explore", { action: "list_pages" });
+        return explore("call-list-pages", { action: "list_pages" });
       }
       if (lastRole === "tool" && prompt.includes("CHECK_LIST_AND_READ_PAGE") && !toolResultsSeen.listPages) {
         toolResultsSeen.listPages = lastToolOutput(payload);
-        return callTool("call-read-page", "qone_memory_explore", { action: "read_page", slug: "storage-architecture" });
+        return explore("call-read-page", { action: "read_page", slug: "storage-architecture" });
       }
       if (lastRole === "tool" && prompt.includes("CHECK_LIST_AND_READ_PAGE") && !toolResultsSeen.readPage) {
         toolResultsSeen.readPage = lastToolOutput(payload);
       }
 
       if (lastRole === "user" && prompt.includes("CHECK_HYBRID_SEARCH")) {
-        return callTool("call-hybrid-search", "qone_memory_explore", { action: "search", query: "WAL 内存缓存 本地存储", since: "7d", max_tokens: 400 });
+        return explore("call-hybrid-search", { action: "search", query: "WAL 内存缓存 本地存储", since: "7d", max_tokens: 400 });
       }
       if (lastRole === "tool" && prompt.includes("CHECK_HYBRID_SEARCH") && !toolResultsSeen.hybridSearch) {
         toolResultsSeen.hybridSearch = lastToolOutput(payload);
       }
 
       if (lastRole === "user" && prompt.includes("CHECK_CONV_TIME_FILTER")) {
-        return callTool("call-conv-time", "qone_memory_explore", { action: "search_conversations", query: "SQLite WAL", since: "7d", max_tokens: 300 });
+        return explore("call-conv-time", { action: "search_conversations", query: "SQLite WAL", since: "7d", max_tokens: 300 });
       }
       if (lastRole === "tool" && prompt.includes("CHECK_CONV_TIME_FILTER") && !toolResultsSeen.convSearch) {
         toolResultsSeen.convSearch = lastToolOutput(payload);
       }
 
       if (lastRole === "user" && prompt.includes("CHECK_BETA_ISOLATION")) {
-        return callTool("call-beta-read", "qone_memory_explore", { action: "read_page", slug: "beta-private" });
+        return explore("call-beta-read", { action: "read_page", slug: "beta-private" });
       }
       if (lastRole === "tool" && prompt.includes("CHECK_BETA_ISOLATION") && !toolResultsSeen.betaBlocked) {
         toolResultsSeen.betaBlocked = lastToolOutput(payload);

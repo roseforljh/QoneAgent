@@ -142,8 +142,8 @@ describe("Pi tool schema compatibility", () => {
     const faux = fauxProvider({ provider: "qone-schema", models: [{ id: "test-model" }] });
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall("tool_search", { query: "MCP demo search" })),
-      fauxAssistantMessage(fauxToolCall(tool.name, { query: "x", nested: { deep: "y" }, limit: "3" })),
-      fauxAssistantMessage(fauxToolCall(tool.name, { query: "x", bogus: true })),
+      fauxAssistantMessage(fauxToolCall("call_tool", { name: tool.name, arguments: { query: "x", nested: { deep: "y" }, limit: "3" } })),
+      fauxAssistantMessage(fauxToolCall("call_tool", { name: tool.name, arguments: { query: "x", bogus: true } })),
       fauxAssistantMessage(fauxText("done")),
     ]);
     const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });

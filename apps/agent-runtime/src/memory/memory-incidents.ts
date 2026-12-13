@@ -8,7 +8,6 @@ export function localAdvice(tool: string, reason: Reason, args: unknown, saved?:
   switch (reason) {
     case "regex":
       if (tool === "grep" && literal !== true && typeof pattern === "string") {
-        if (saved === "literal-match" && !pattern.includes("|")) return "For plain text, retry the same pattern with literal: true.";
         return pattern.includes("|")
           ? "Keep | as alternation. Escape literal brackets; in JS use String.raw or double the backslashes."
           : "For plain text use literal: true. In JS preserve regex escapes with String.raw.";

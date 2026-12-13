@@ -3,6 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TObject } from "typebox";
 import type { BackgroundShellJobInfo, RunPermissionMode, RunThinkingLevel } from "@qone/protocol";
 import { runtimeText } from "./runtime-localization.js";
+import { foldPassedTests } from "./mcp-output-limit.js";
 
 /** Reserved prefix of the model input that carries a finished background command. */
 export const BACKGROUND_SHELL_MARKER = "[QONE_BACKGROUND_SHELL]";
@@ -269,6 +270,8 @@ export class BackgroundShellJobs {
 
   private notice(job: Job): BackgroundNotice {
     const result = job.result!;
+    // Only shorten the automatic notification. shell_job and the UI keep the original.
+    const folded = result.exitCode === 0 ? foldPassedTests(job.command, result.text, `shell_job jobId=${job.id}`) : undefined;
     const status = result.exitCode === undefined
       ? runtimeText("background-shell.ended", { seconds: result.seconds })
       : runtimeText("background-shell.exited", { code: result.exitCode, seconds: result.seconds });
@@ -286,7 +289,7 @@ export class BackgroundShellJobs {
         BACKGROUND_SHELL_MARKER,
         `Background command jobId=${job.id} ${this.status(job)} after ${result.seconds}s.`,
         "Command:", job.command,
-        "Result:", result.text,
+        "Result:", folded ?? result.text,
         ...runningLines,
         "This is the result of a command you started with background=true. Briefly state the outcome, then continue the work it was part of.",
       ].join("\n"),

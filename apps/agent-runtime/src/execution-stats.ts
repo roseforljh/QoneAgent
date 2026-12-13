@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import type { ExecutionIncidentRepo, ExecutionLessonRepo, ExecutionUsageRepo, PreferencesRepo } from "@qone/database";
 import {
   emptyStats, finishStats, newStats, rangeStart,
@@ -7,6 +7,7 @@ import {
 import type { ProviderUsageReport } from "./usage-capture.js";
 import type { ExecutionRecorder, Reason } from "./execution-recorder.js";
 import { localAdvice } from "./memory/memory-incidents.js";
+import { fixKey } from "./learned-fixes.js";
 
 const SOURCES: ExecutionSource[] = ["chat", "memory", "other"];
 const RECORD_ERRORS = "execution.incident.record";
@@ -151,28 +152,65 @@ export class ExecutionStats {
     } catch (error) { this.input.onError(error); }
   }
 
-  /** Generic tips are never authority to change a tool call. Only a confirmed
-   * recovery of this exact search under the current grant can enable it. */
-  verifiedLiteral(provider: string, model: string, fingerprint: string) {
-    const since = this.grantedAt();
-    if (since === undefined) return false;
+  /** One authorized failure and its corrected success of the very same read-only call.
+   * Stores only the call hash and the switch values. */
+  saveOptions(provider: string, model: string, tool: string, key: string, set: Record<string, boolean | number>, startedAt: number) {
+    if (!this.learnable(startedAt)) return;
     try {
-      return this.input.lessons.find(provider, model, "grep", `regex:${fingerprint}`, since) === "literal-match";
-    } catch (error) { this.input.onError(error); return false; }
+      this.input.lessons.put({ provider, model, tool, reason: `exact:${key}`, advice: JSON.stringify(set), at: this.now() });
+    } catch (error) { this.input.onError(error); }
+  }
+
+  options(tool: string, key: string): Record<string, boolean | number> | undefined {
+    const since = this.grantedAt();
+    if (since === undefined) return;
+    try {
+      const saved = this.input.lessons.latest(tool, `exact:${key}`, since);
+      return saved ? JSON.parse(saved) : undefined;
+    } catch (error) { this.input.onError(error); }
+  }
+
+  private learnable(startedAt: number) {
+    const since = this.grantedAt();
+    return since !== undefined && startedAt > Math.max(since, this.recordingResumedAt) && this.recordEnabled();
+  }
+
+  /** Learned corrections are local data, stored per model and reused for the same tool by any model
+   * once two separate failures were corrected the same way. */
+  saveFix(provider: string, model: string, tool: string, fix: { from: string; to: string }, startedAt: number) {
+    const since = this.grantedAt();
+    if (since === undefined || !this.learnable(startedAt)) return;
+    try {
+      const reason = `fix:${createHash("sha256").update(fixKey(fix.from)).digest("hex").slice(0, 32)}`;
+      const saved = this.input.lessons.find(provider, model, tool, reason, since);
+      let count = 1;
+      try { count += saved ? (JSON.parse(saved) as { count?: number }).count ?? 1 : 0; } catch { /* Replaced below. */ }
+      this.input.lessons.put({ provider, model, tool, reason, advice: JSON.stringify({ ...fix, count }), at: this.now() });
+    } catch (error) { this.input.onError(error); }
+  }
+
+  fixes(tool: string): { from: string; to: string }[] {
+    const since = this.grantedAt();
+    if (since === undefined) return [];
+    try {
+      const byShape = new Map<string, { from: string; to: string; count: number }>();
+      for (const { reason, advice } of this.input.lessons.fixes(tool, since)) {
+        let fix: { from: string; to: string; count?: number };
+        try { fix = JSON.parse(advice); } catch { continue; }
+        const known = byShape.get(reason);
+        if (known) known.count += fix.count ?? 1;
+        else byShape.set(reason, { from: fix.from, to: fix.to, count: fix.count ?? 1 });
+      }
+      return [...byShape.values()].filter(fix => fix.count >= 2).map(({ from, to }) => ({ from, to }));
+    } catch (error) { this.input.onError(error); return []; }
   }
 
   /** A successful retry may confirm a local action, never store the arguments.
    * Both observations must be inside the same recording / memory grant. */
-  confirmRepair(provider: string, model: string, action: "literal-match" | "fresh-edit", startedAt: number, fingerprint?: string) {
-    const since = this.grantedAt();
-    if (since === undefined || startedAt <= Math.max(since, this.recordingResumedAt) || !this.recordEnabled()) return;
-    const [tool, reason] = action === "literal-match" ? ["grep", "regex"] : ["edit", "edit-mismatch"];
+  confirmRepair(provider: string, model: string, action: "fresh-edit", startedAt: number) {
+    if (!this.learnable(startedAt)) return;
     try {
-      const lesson = { provider, model, tool, reason, advice: action, at: this.now() };
-      this.input.lessons.put(lesson);
-      if (action === "literal-match" && fingerprint) {
-        this.input.lessons.put({ ...lesson, reason: `regex:${fingerprint}` });
-      }
+      this.input.lessons.put({ provider, model, tool: "edit", reason: "edit-mismatch", advice: action, at: this.now() });
     } catch (error) { this.input.onError(error); }
   }
 

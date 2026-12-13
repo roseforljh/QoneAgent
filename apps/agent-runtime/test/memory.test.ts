@@ -51,6 +51,82 @@ describe("memory", () => {
     expect(store.summary("a")).toBeUndefined();
   });
 
+  test("turn events share a trailing refresh without delaying manual refresh or restoring a forgotten summary", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    let now = Date.now();
+    const session = { id: "a", title: "A", updatedAt: now, lastUserMessageAt: now };
+    const lines: { role: string; content: string }[] = [];
+    const prompts: string[] = [];
+    const flushed = Promise.withResolvers<void>();
+    const service = new MemoryService({
+      store, now: () => now, consolidateIntervalMs: 100,
+      source: { candidates: () => [session], transcript: () => lines },
+      searchConversations: () => [], onError: flushed.reject,
+      onChange: () => { if (prompts.length === 2) flushed.resolve(); },
+      complete: () => async (system, prompt) => {
+        if (system.includes("Consolidate")) return { text: consolidation(), tokens: 1 };
+        prompts.push(prompt);
+        return { text: '{"title":"A","summary":"Saved"}', tokens: 1 };
+      },
+    });
+    const turn = (content: string) => {
+      lines.push({ role: "user", content }, { role: "assistant", content: "OK" });
+      session.lastUserMessageAt = session.updatedAt = ++now;
+      return service.refreshAfterTurn();
+    };
+    try {
+      await turn("first");
+      await turn("second");
+      await turn("final");
+      expect(prompts).toHaveLength(1);
+      now += 100;
+      await flushed.promise;
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain("second");
+      expect(prompts[1]).toContain("final");
+      await turn("manual");
+      await service.refresh();
+      expect(prompts).toHaveLength(3);
+      expect(prompts[2]).toContain("manual");
+      await turn("pending at deletion");
+      store.forgetSummary("a");
+      session.updatedAt = ++now;
+      await service.refresh();
+      expect(store.summary("a")).toBeUndefined();
+      expect(prompts).toHaveLength(3);
+      now = store.allSummaries().a!.generatedAt + 100;
+      await turn("new turn");
+      expect(prompts).toHaveLength(4);
+    } finally { service.close(); }
+  });
+
+  test("only changes to transcript text invalidate a verified summary, even after restart", async () => {
+    const settings = repo();
+    const store = new MemoryStore(settings);
+    store.setEnabled(true);
+    const session = { id: "a", title: "old", updatedAt: NOW - 10 };
+    const lines = [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }];
+    const source = { candidates: () => [session], transcript: () => lines };
+    const run = () => new MemoryConsolidator(new MemoryStore(settings), source, () => NOW).runOnce(async (system) => ({
+      text: system.includes("Consolidate") ? consolidation() : JSON.stringify({ title: "A", summary: lines[1]!.content }), tokens: 1,
+    }), store.settings().version);
+    await run();
+    const summary = store.summary("a");
+    session.title = "renamed";
+    session.updatedAt++;
+    await run();
+    await run();
+    expect(store.state().stats.calls).toBe(2);
+    expect(store.summary("a")).toEqual(summary);
+    expect(store.chunks("a")?.sourceUpdatedAt).toBe(session.updatedAt);
+    lines[1]!.content = "edited";
+    session.updatedAt++;
+    await run();
+    expect(store.summary("a")?.content).toBe("edited");
+    expect(store.state().stats.calls).toBe(4);
+  });
+
   test("retries an invalid summary and keeps a refresh requested while the model is running", async () => {
     const store = new MemoryStore(repo());
     store.setEnabled(true);
@@ -538,8 +614,15 @@ describe("memory", () => {
     await consolidator.runOnce(complete, store.settings().version);
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain("Earlier frozen summary");
+    expect(prompts[1]!.split("摘要版本#1")).toHaveLength(2);
     expect(prompts[1]).toContain("TAIL_NEW_MESSAGE");
     expect(prompts[1]).not.toContain("EARLY_MARKER_CHUNK1");
+
+    // 多个封口块共享同一个旧摘要时，保留一份旧摘要和一份最新摘要。
+    updatedAt = NOW - 3;
+    transcript.push({ role: "user", content: "再检查一次" });
+    await consolidator.runOnce(complete, store.settings().version);
+    expect(prompts[2]!.match(/摘要版本#\d/g)).toEqual(["摘要版本#2", "摘要版本#1"]);
 
     // 若早期消息被编辑导致前缀哈希变化，安全回退为全量重切
     updatedAt = NOW - 1;
@@ -548,8 +631,8 @@ describe("memory", () => {
       ...transcript.slice(1),
     ];
     await consolidator.runOnce(complete, store.settings().version);
-    expect(prompts).toHaveLength(3);
-    expect(prompts[2]).not.toContain("Earlier frozen summary");
-    expect(prompts[2]).toContain("EDITED_EARLY_MARKER");
+    expect(prompts).toHaveLength(4);
+    expect(prompts[3]).not.toContain("Earlier frozen summary");
+    expect(prompts[3]).toContain("EDITED_EARLY_MARKER");
   });
 });

@@ -58,7 +58,7 @@ export interface MemoryServiceOptions {
   onChange(state: MemoryStateInfo): void;
   onError(error: unknown): void;
   now?: () => number;
-  /** Minimum gap between overview rebuilds; 0 rebuilds after every summary change. */
+  /** Batch turn-triggered summaries and overview rebuilds; 0 disables batching. */
   consolidateIntervalMs?: number;
 }
 
@@ -82,7 +82,8 @@ export class MemoryService {
   private controller = new AbortController();
   private requested = false;
   private worker?: Promise<void>;
-  private retryTimer?: ReturnType<typeof setTimeout>;
+  private nextTurnAt = 0;
+  private retryTimer?: { at: number; timer: ReturnType<typeof setTimeout> };
   private preferredModel?: string;
   /** The user text of the run that owns each session's tool; save/forget evidence must quote it. */
   private userTexts = new Map<string, { text: string; version: number }>();
@@ -141,6 +142,13 @@ export class MemoryService {
       selected ? { summary: this.continuation(workspace, selected) } : undefined);
   }
 
+  /** Only turn events wait for a batch. Startup, edits and explicit refreshes bypass it. */
+  refreshAfterTurn() {
+    if (this.controller.signal.aborted || !this.enabled) return;
+    if ((this.options.now ?? Date.now)() < this.nextTurnAt) this.retryAt(this.nextTurnAt);
+    else return this.refresh();
+  }
+
   /** Single background worker; an event that arrived during a request is never dropped. */
   refresh(): Promise<void> {
     const signal = this.controller.signal;
@@ -152,7 +160,10 @@ export class MemoryService {
           this.requested = false;
           try {
             const version = this.store.settings().version;
-            const complete: MemoryComplete = (...args) => this.options.complete(this.options.modelId?.(), signal, this.preferredModel)(...args);
+            const complete: MemoryComplete = (...args) => {
+              this.nextTurnAt = (this.options.now ?? Date.now)() + (this.options.consolidateIntervalMs ?? 0);
+              return this.options.complete(this.options.modelId?.(), signal, this.preferredModel)(...args);
+            };
             const progress = await this.consolidator.runOnce(complete, version, signal);
             if (progress.changed && !signal.aborted) this.options.onChange(this.state());
             this.requested ||= progress.more;
@@ -167,15 +178,17 @@ export class MemoryService {
     });
   }
 
-  /** Wakes the worker when a deferred overview rebuild is due. */
+  /** A single wake-up covers both stages; later events cannot postpone it. */
   private retryAt(at: number) {
-    clearTimeout(this.retryTimer);
+    if (this.retryTimer && this.retryTimer.at <= at) return;
+    clearTimeout(this.retryTimer?.timer);
     const delay = Math.max(0, at - (this.options.now ?? Date.now)()) + 1_000;
-    this.retryTimer = setTimeout(() => { this.retryTimer = undefined; void this.refresh(); }, delay);
-    (this.retryTimer as { unref?: () => void }).unref?.();
+    const timer = setTimeout(() => { this.retryTimer = undefined; void this.refresh(); }, delay);
+    (timer as { unref?: () => void }).unref?.();
+    this.retryTimer = { at, timer };
   }
 
-  close() { clearTimeout(this.retryTimer); this.controller.abort(); }
+  close() { clearTimeout(this.retryTimer?.timer); this.controller.abort(); }
 
   context(sessionId: string, message: string, modelName?: string): string {
     const settings = this.options.store.settings();

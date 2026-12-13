@@ -9,6 +9,15 @@ const CHARS_PER_TOKEN = 3;
 const estimate = (text = "") => Math.ceil(text.length / CHARS_PER_TOKEN);
 const messageTokens = (message: Message) => estimate(serializeConversation(convertToLlm([message])));
 
+/** Discovery schemas are available again by name. Project only the summary input;
+ * never edit a retained message or a tool's actual execution result. */
+function forSummary(message: Message): Message {
+  if (message.role !== "toolResult" || message.toolName !== "tool_search" || message.isError) return message;
+  const names = (message.details as { matches?: unknown } | undefined)?.matches;
+  if (!Array.isArray(names) || !names.length || !names.every(name => typeof name === "string")) return message;
+  return { ...message, content: [{ type: "text", text: `Discovered (tool_search for schemas): ${names.join(", ")}` }] };
+}
+
 /**
  * Pi summarizes everything before the cut point in a single request. History restored from a
  * larger-context model can exceed the current model's window, and that request then fails every
@@ -20,6 +29,8 @@ export function chunkedCompactionExtension(stream: () => StreamFn | undefined): 
       const model = ctx.model;
       if (!model?.contextWindow) return;
       const budget = Math.floor(model.contextWindow / 2);
+      preparation.messagesToSummarize = preparation.messagesToSummarize.map(forSummary);
+      preparation.turnPrefixMessages = preparation.turnPrefixMessages.map(forSummary);
       const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
       const sizes = messages.map(messageTokens);
       if (sizes.reduce((sum, size) => sum + size, estimate(preparation.previousSummary)) <= budget) return;

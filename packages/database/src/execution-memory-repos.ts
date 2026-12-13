@@ -78,4 +78,18 @@ export class ExecutionLessonRepo {
       .get(provider, model, tool, reason, since) as { advice: string } | undefined;
     return row?.advice;
   }
+
+  /** Newest learned corrections for a tool, from every model under the current grant. */
+  fixes(tool: string, since: number, limit = 200) {
+    return this.db.$client.prepare(`SELECT reason, advice FROM execution_lessons
+      WHERE tool = ? AND reason LIKE 'fix:%' AND at > ? ORDER BY at DESC LIMIT ?`)
+      .all(tool, since, limit) as { reason: string; advice: string }[];
+  }
+
+  /** Newest row for this tool and key from any model. */
+  latest(tool: string, reason: string, since: number) {
+    const row = this.db.$client.prepare(`SELECT advice FROM execution_lessons
+      WHERE tool = ? AND reason = ? AND at > ? ORDER BY at DESC LIMIT 1`).get(tool, reason, since) as { advice: string } | undefined;
+    return row?.advice;
+  }
 }

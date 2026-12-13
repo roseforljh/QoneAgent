@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { PiAdapter } from "../src/pi-adapter";
 import { applyToolExposure, usedToolNames } from "../src/tool-exposure";
 
-test("durable session rebuilding preserves discovered tools without duplicating the tool catalog", async () => {
+test("durable sessions retain search results without promoting tools or duplicating the catalog", async () => {
   const faux = fauxProvider({ provider: "tool-exposure-restore", models: [{ id: "model" }] });
   const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
   runtime.registerNativeProvider(faux.provider);
@@ -18,10 +18,13 @@ test("durable session rebuilding preserves discovered tools without duplicating 
   Object.assign(adapter, { modelRuntime: runtime });
   faux.setResponses([
     fauxAssistantMessage(fauxToolCall("tool_search", { query: "SSH server execute command" })),
-    fauxAssistantMessage(fauxToolCall("server_exec", { command: "read only" })),
+    fauxAssistantMessage(fauxToolCall("call_tool", { name: "server_exec", arguments: { command: "read only" } })),
     fauxAssistantMessage(fauxText("first result")),
     context => {
-      expect((adapter as any).sessions.get("restore").getActiveToolNames()).toContain("server_exec");
+      expect((adapter as any).sessions.get("restore").getActiveToolNames()).not.toContain("server_exec");
+      const outputs = context.messages.filter(message => message.role === "toolResult");
+      expect(JSON.stringify(outputs[0]?.content)).toContain("server_exec");
+      expect(outputs[1]?.content).toEqual([{ type: "text", text: "result" }]);
       const user = context.messages.findLast(message => message.role === "user");
       expect(JSON.stringify(user?.content)).not.toContain("on-demand-tools");
       expect(JSON.stringify(context.messages.filter(message => message.role === "system"))).toContain("- servers: SSH servers");
@@ -35,12 +38,55 @@ test("durable session rebuilding preserves discovered tools without duplicating 
     expect(adapter.hasSession("restore")).toBe(false);
     await adapter.run("restore", "continue", options, () => {});
     expect(adapter.hasSession("restore")).toBe(false);
+    // A pre-upgrade search result still grants its old direct declaration on restore.
+    const legacy = history.find(item => item.role === "toolResult")!;
+    legacy.rawMessage = { ...legacy.rawMessage as object, details: { loaded: ["server_exec"] } };
+    faux.appendResponses([
+      () => {
+        expect((adapter as any).sessions.get("restore").getActiveToolNames()).toContain("server_exec");
+        return fauxAssistantMessage(fauxToolCall("server_exec", { command: "read only" }));
+      },
+      context => {
+        expect(context.messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "server_exec", isError: false });
+        return fauxAssistantMessage(fauxText("legacy tool works"));
+      },
+    ]);
+    await adapter.run("restore", "continue legacy session", options, () => {});
   } finally { await adapter.disposeSession("restore"); }
 });
 
 const makeTool = (execute: ToolDefinition["execute"]): ToolDefinition => ({
   name: "server_exec", label: "SSH command", description: "Execute an SSH server command",
   parameters: Type.Object({ command: Type.String() }), execute,
+});
+
+test("exact discovery stays repeatable, preserves media, and cannot route direct tools", async () => {
+  const faux = fauxProvider({ provider: "stable-search", models: [{ id: "model" }] });
+  const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
+  runtime.registerNativeProvider(faux.provider);
+  const image = { type: "image" as const, mimeType: "image/png", data: "aW1n" };
+  const adapter = new PiAdapter(() => {});
+  Object.assign(adapter, { modelRuntime: runtime });
+  const tool = { ...makeTool(async () => ({ content: [image], details: {} })), name: "qone_browser_capture" };
+  await adapter.setCustomTools([tool, { ...tool, name: "qone_browser_capture_more" }]);
+  faux.setResponses([
+    ...Array.from({ length: 2 }, () => fauxAssistantMessage(fauxToolCall("tool_search", { query: tool.name }))),
+    fauxAssistantMessage(fauxToolCall("call_tool", { name: tool.name, arguments: { command: "fixture" } })),
+    fauxAssistantMessage(fauxToolCall("call_tool", { name: "ls", arguments: {} })),
+    context => {
+      const results = context.messages.filter(message => message.role === "toolResult");
+      for (const result of results.slice(0, 2)) {
+        expect(JSON.stringify(result.content)).toContain(tool.name);
+        expect(JSON.stringify(result.content)).not.toContain("qone_browser_capture_more");
+      }
+      expect(results[2]?.content).toEqual([image]);
+      expect(results[3]).toMatchObject({ isError: true });
+      return fauxAssistantMessage(fauxText("done"));
+    },
+  ]);
+  try {
+    await adapter.run("stable", "test", { model: "stable-search/model", cwd: process.cwd(), permissionMode: "full" }, () => {});
+  } finally { await adapter.disposeSession("stable"); }
 });
 
 test("integrations defer their schemas and restore only tools used in history", () => {
@@ -155,7 +201,7 @@ test("Codemode discovers a deferred MCP tool and filters a batch in one model ro
     }),
   };
   await adapter.setCustomTools([tool]);
-  const calls = ids.map(id => fauxToolCall(tool.name, { id }));
+  const calls = ids.map(id => fauxToolCall("call_tool", { name: tool.name, arguments: { id } }));
   const discover = () => fauxAssistantMessage(fauxToolCall("tool_search", { query: "read fixture record" }));
   const batch = fauxAssistantMessage(fauxToolCall("codemode", { code: `
     const [tool] = await searchTools("read fixture record", { namespace: "mcp_fixture", limit: 1 });
@@ -194,7 +240,7 @@ test("Codemode discovers a deferred MCP tool and filters a batch in one model ro
   console.info("Tool batch fixture (serialized model messages):", JSON.stringify(reports));
 });
 
-test("tool_search loads deferred tools; scripts use live Qone approval modes", async () => {
+test("fixed search and codemode use live approval modes without promoting deferred tools", async () => {
   const faux = fauxProvider({ provider: "qone-tool-exposure", models: [{ id: "test" }] });
   const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
   runtime.registerNativeProvider(faux.provider);
@@ -231,8 +277,9 @@ test("tool_search loads deferred tools; scripts use live Qone approval modes", a
       return fauxAssistantMessage(fauxToolCall("tool_search", { query: "SSH server execute command" }));
     },
     () => {
-      expect(active()).toContain("server_exec");
-      return fauxAssistantMessage(fauxToolCall("server_exec", { command: "restart service" }));
+      expect(active()).not.toContain("server_exec");
+      expect(active()).toContain("call_tool");
+      return fauxAssistantMessage(fauxToolCall("call_tool", { name: "server_exec", arguments: { command: "restart service" } }));
     },
     fauxAssistantMessage(fauxText("search done")),
     fauxAssistantMessage(fauxToolCall("codemode", { code: 'return await tools.server_exec({command: "restart service"});' })),
@@ -259,6 +306,16 @@ test("tool_search loads deferred tools; scripts use live Qone approval modes", a
     ]);
     await adapter.run("exposure", "reject this call", { ...options, permissionMode: "ask" }, () => {});
     expect(approvals).toBe(3);
+    expect(executions).toBe(3);
+    faux.appendResponses([
+      fauxAssistantMessage(fauxToolCall("call_tool", { name: "server_exec", arguments: { command: "restart service" } })),
+      context => {
+        expect(context.messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "call_tool", isError: true });
+        return fauxAssistantMessage(fauxText("denied"));
+      },
+    ]);
+    await adapter.run("exposure", "reject deferred call", { ...options, permissionMode: "ask" }, () => {});
+    expect(approvals).toBe(4);
     expect(executions).toBe(3);
   } finally {
     await adapter.disposeSession("exposure");

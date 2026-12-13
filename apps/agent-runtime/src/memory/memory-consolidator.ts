@@ -7,11 +7,11 @@ import { runtimeError } from "../runtime-localization.js";
 import { parseAutomaticPreferences, type PreferenceEvidence } from "./memory-automatic-preferences.js";
 import { applyObservationUpdates, formatObservationsForConsolidation, pruneObservations, type ObservationSourceRef } from "./memory-observations.js";
 import { applyPageUpdates, formatPagesForConsolidation, projectPagesFromOverview, prunePages, type PageSourceRef } from "./memory-pages.js";
-import { buildChunkSummaryPrompt, commitFrozenChunks, planFrozenAppend } from "./memory-chunks.js";
+import { buildChunkSummaryPrompt, commitFrozenChunks, planFrozenAppend, type StoredSessionChunks } from "./memory-chunks.js";
 
 export type MemoryComplete = (system: string, user: string, maxTokens: number) => Promise<{ text: string; tokens: number }>;
 
-export interface MemoryCandidate { id: string; title: string; updatedAt: number; active?: boolean; workspaceId?: string }
+export interface MemoryCandidate { id: string; title: string; updatedAt: number; lastUserMessageAt?: number; active?: boolean; workspaceId?: string }
 export interface MemorySource {
   /** Every conversation that may be summarized; excludes side chats and subagent runs. */
   candidates(): MemoryCandidate[];
@@ -29,6 +29,10 @@ const MAX_OVERVIEW = 6_000;
 const TRANSCRIPT_HEAD = 6_000;
 const TRANSCRIPT_TAIL = 10_000;
 const LINE_LIMIT = 2_000;
+
+// The chunk cursor may advance past the last content change after a rename.
+const verifiedAt = (summary: MemorySummaryInfo, chunks?: StoredSessionChunks) =>
+  Math.max(summary.sourceUpdatedAt, chunks?.sourceUpdatedAt ?? -Infinity);
 
 /** Long chats keep their beginning and end, like Codex memory. */
 export function renderTranscript(lines: { role: string; content: string }[]): string {
@@ -64,7 +68,7 @@ export class MemoryConsolidator {
     private source: MemorySource,
     private now: () => number = Date.now,
     private chunkMaxChars?: number,
-    /** Minimum gap between overview rebuilds; conversation summaries still update every turn. */
+    /** Minimum gap between overview rebuilds. */
     private consolidateIntervalMs = 0,
   ) {}
 
@@ -77,13 +81,14 @@ export class MemoryConsolidator {
       this.store.recordCall(reply.tokens);
       return reply.text;
     };
-    const progress = await this.summarizeSettled(call, version);
+    const chunks = this.store.allChunks();
+    const progress = await this.summarizeSettled(call, version, chunks);
     if (progress.more || signal?.aborted || !this.store.authorized(version)) return progress;
-    const merged = await this.consolidate(call, version);
+    const merged = await this.consolidate(call, version, chunks);
     return { changed: progress.changed || merged, more: false, retryAt: this.deferredUntil };
   }
 
-  private async summarizeSettled(call: (s: string, u: string, n: number) => Promise<string>, version: number) {
+  private async summarizeSettled(call: (s: string, u: string, n: number) => Promise<string>, version: number, chunks: Record<string, StoredSessionChunks>) {
     const time = this.now();
     const candidates = this.source.candidates();
     const live = new Set(candidates.map((item) => item.id));
@@ -92,18 +97,31 @@ export class MemoryConsolidator {
     const kept = Object.fromEntries(Object.entries(all).filter(([id]) => live.has(id)));
     let changed = Object.keys(kept).length !== Object.keys(all).length;
     if (changed) this.store.putSummaries(kept);
-    const allChunks = this.store.allChunks();
-    const keptChunks = Object.fromEntries(Object.entries(allChunks).filter(([id]) => live.has(id)));
-    if (Object.keys(keptChunks).length !== Object.keys(allChunks).length) {
-      this.store.putChunks(keptChunks);
+    const removed = Object.keys(chunks).filter(id => !live.has(id));
+    if (removed.length) {
+      for (const id of removed) delete chunks[id];
+      this.store.putChunks(chunks);
       changed = true;
     }
 
-    const pending = candidates.filter((item) => !item.active && item.updatedAt > time - MEMORY_SOURCE_WINDOW_MS
-      && (kept[item.id]?.sourceUpdatedAt ?? -Infinity) < item.updatedAt);
+    const pending = candidates.filter((item) => {
+      if (item.active || item.updatedAt <= time - MEMORY_SOURCE_WINDOW_MS) return false;
+      const summary = kept[item.id];
+      if (!summary) return true;
+      // A pending batch or a rename must not bring back a summary the user just deleted.
+      if (summary.forgotten && item.lastUserMessageAt !== undefined && item.lastUserMessageAt <= summary.generatedAt) return false;
+      return verifiedAt(summary, chunks[item.id]) < item.updatedAt;
+    });
     for (const item of pending.slice(0, PHASE1_LIMIT)) {
       const lines = this.source.transcript(item.id);
-      const plan = planFrozenAppend(lines, this.store.chunks(item.id), this.chunkMaxChars);
+      const previous = chunks[item.id];
+      const plan = planFrozenAppend(lines, previous, this.chunkMaxChars);
+      if (previous && kept[item.id] && plan.incremental && !plan.changed.length) {
+        // Only metadata changed. Advance the verification cursor, not the summary or overview fingerprint.
+        chunks[item.id] = { ...previous, sourceUpdatedAt: item.updatedAt };
+        this.store.putChunks(chunks);
+        continue;
+      }
       let parsed = { title: "", summary: "" };
       if (lines.length >= 2 && plan.changed.length > 0) {
         const promptInput = buildChunkSummaryPrompt(item.id, item.title, plan, kept[item.id]?.content);
@@ -121,18 +139,16 @@ export class MemoryConsolidator {
         generatedAt: time,
       };
       this.store.putSummaries({ ...this.store.allSummaries(), [item.id]: summary });
-      if (plan.lineCount > 0) {
-        this.store.putChunks({
-          ...this.store.allChunks(),
-          [item.id]: commitFrozenChunks(plan, summary.content, item.updatedAt, time),
-        });
+      if (plan.lineCount > 0 || previous) {
+        chunks[item.id] = commitFrozenChunks(plan, summary.content, item.updatedAt, time);
+        this.store.putChunks(chunks);
       }
       changed = true;
     }
     return { changed, more: pending.length > PHASE1_LIMIT };
   }
 
-  private async consolidate(call: (s: string, u: string, n: number) => Promise<string>, version: number): Promise<boolean> {
+  private async consolidate(call: (s: string, u: string, n: number) => Promise<string>, version: number, chunks: Record<string, StoredSessionChunks>): Promise<boolean> {
     this.deferredUntil = undefined;
     const summaries = this.store.summaries();
     const notes = this.store.notes().filter((note) => !note.preference);
@@ -155,7 +171,7 @@ export class MemoryConsolidator {
     const recent = this.now() - MEMORY_SOURCE_WINDOW_MS;
     const eligible = summaries.slice(0, EVIDENCE_CONVERSATIONS).flatMap((summary) => {
       const source = byId.get(summary.id);
-      return source && !source.active && source.updatedAt === summary.sourceUpdatedAt && source.updatedAt > recent ? [source] : [];
+      return source && !source.active && source.updatedAt === verifiedAt(summary, chunks[summary.id]) && summary.sourceUpdatedAt > recent ? [source] : [];
     });
     const fingerprint = createHash("sha256").update(consolidationPrompt).update(JSON.stringify([
       summaries.map(({ id, sourceUpdatedAt, generatedAt }) => [id, sourceUpdatedAt, generatedAt]),

@@ -16,6 +16,7 @@ import { qonePiStateDir, qoneSkillsDir, qoneBuiltinSkillsDir, qoneSkillCacheDir,
 import { globalInstructionsPath, readGlobalInstructions } from "./global-instructions.js";
 import { workspaceInstructions } from "./workspace-instructions.js";
 import { toolPromptContextExtension } from "./tool-prompt-context.js";
+import { stableToolSearch } from "./stable-tool-search.js";
 import { mcpOutputLimitExtension } from "./mcp-output-limit.js";
 import { assertUserSkillName, isBuiltinSkillName } from "./builtin-skills/identity.js";
 import { SKILL_PUBLISHER_FILE } from "./skill-catalog.js";
@@ -365,8 +366,9 @@ function qoneConfigurationDetails(): string {
   ].join("\n");
 }
 
-function extensionFactories(enableCodemode: boolean) {
-  return [toolPromptContextExtension, mcpOutputLimitExtension(), ...(enableCodemode ? [createCodemodeExtension({ models: false }), createToolSearchExtension()] : [])];
+function extensionFactories(enableCodemode: boolean | "stable") {
+  const search = enableCodemode === "stable" ? stableToolSearch : createToolSearchExtension();
+  return [toolPromptContextExtension, mcpOutputLimitExtension(), ...(enableCodemode ? [createCodemodeExtension({ models: false }), search] : [])];
 }
 
 /**
@@ -375,7 +377,7 @@ function extensionFactories(enableCodemode: boolean) {
  * and codemode act on another session's tools. Each session gets its own
  * extensions; skills, prompts and instructions stay shared.
  */
-export async function sessionResourceLoader(shared: ResourceLoader, cwd: string, enableCodemode = true, extensions: ExtensionFactory[] = [], extraExtensions: ExtensionFactory[] = []): Promise<ResourceLoader> {
+export async function sessionResourceLoader(shared: ResourceLoader, cwd: string, enableCodemode: boolean | "stable" = true, extensions: ExtensionFactory[] = [], extraExtensions: ExtensionFactory[] = []): Promise<ResourceLoader> {
   const own = new DefaultResourceLoader({
     cwd, agentDir: qoneAgentDir(), noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
     noExtensions: true, systemPrompt: "", appendSystemPrompt: [], extensionFactories: [...extensionFactories(enableCodemode), ...extensions, ...extraExtensions],

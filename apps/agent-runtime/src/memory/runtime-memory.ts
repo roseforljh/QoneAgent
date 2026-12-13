@@ -23,15 +23,14 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
   };
   const memory = new MemoryService({
     store: new MemoryStore(settingsRepo), modelId, complete, onChange, onError,
-    // Conversation summaries update after every turn; the full overview rebuild, which
-    // reads every recent summary, runs at most once per interval.
+    // Use the same window for turn-triggered summaries and overview rebuilds.
     consolidateIntervalMs: 10 * 60_000,
     source: {
       candidates: () => {
         const active = runRepo.activeSessionIds();
         const workspaces = new Set(workspaceRepo.list().map(({ id }) => id));
         return sessionRepo.list().filter(session => isMemorySource(session.id))
-          .map(({ id, title, updatedAt, workspaceId }) => ({ id, title, updatedAt, active: active.has(id),
+          .map(({ id, title, updatedAt, lastUserMessageAt, workspaceId }) => ({ id, title, updatedAt, lastUserMessageAt, active: active.has(id),
             workspaceId: workspaceId && workspaces.has(workspaceId) ? workspaceId : undefined }));
       },
       exists: id => Boolean(sessionRepo.get(id)),
@@ -59,7 +58,7 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
     observe(event: AgentEvent) {
       if (event.type === "subagent.finished" || event.scope !== "subagent"
         && ["agent.completed", "agent.cancelled", "agent.failed"].includes(event.type)) {
-        void memory.refresh();
+        void memory.refreshAfterTurn();
       }
     },
     recover(markInterrupted: () => void) {

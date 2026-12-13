@@ -49,6 +49,22 @@ describe("background shell commands", () => {
     expect(published.at(-1)!.output).toContain("built ok");
   }, 20_000);
 
+  test("a successful test notice folds passing rows but shell_job still returns the original log", async () => {
+    const { jobs, job, events, published, until } = setup({ live: true });
+    const log = ["bun test v1.4.4", ...Array.from({ length: 30 }, (_, i) => `(pass) case ${i}`),
+      " 30 pass", " 0 fail", "Ran 30 tests across 1 file."].join("\n");
+    const shell = jobs.wrap({ ...createPowerShellTool(os.tmpdir()), execute: async () => ({
+      content: [{ type: "text", text: log }], structuredContent: { exit_code: 0 }, details: {},
+    }) } as ToolDefinition, "s1");
+    await shell.execute("call", { command: "bun test", background: true } as never, undefined, undefined, undefined as never);
+    await until(() => events.length > 0);
+    const jobId = published[0]!.id;
+    expect(events[0]!.notice.prompt).toContain("[28 more passed]");
+    expect(events[0]!.notice.prompt).toContain(`shell_job jobId=${jobId}`);
+    expect(published.at(-1)!.output).toBe(log);
+    expect(text(await job.execute("read", { jobId } as never, undefined, undefined, undefined as never))).toContain(log);
+  });
+
   test("a running turn receives the result live; a busy one is retried", async () => {
     const live = setup({ live: true });
     await live.run({ command: "exit 3", background: true });

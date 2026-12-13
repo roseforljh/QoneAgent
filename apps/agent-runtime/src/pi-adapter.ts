@@ -947,12 +947,13 @@ export class PiAdapter {
     // disables pi-coding-agent's HTTP idle timeout; local tool timeouts stay
     // independent of model request lifetime.
     sessionSettings.applyOverrides(PI_REQUEST_OVERRIDES);
+    const mainChat = !isolated && !sideConversation && !subagentRunId && !mcpServerId && !freshContext;
     const { session } = await createAgentSession({
       cwd: workspacePath,
       sessionManager,
       noTools: "builtin", tools: ["+codemode", "+tool_search"],
       customTools: loadout.tools,
-      resourceLoader: await sessionResourceLoader(resourceLoader, workspacePath, true, [
+      resourceLoader: await sessionResourceLoader(resourceLoader, workspacePath, mainChat ? "stable" : true, [
         executionContextExtension({
           localTools: builtinTools.map(tool => tool.name),
           serverTools: serverTools.map(tool => tool.name),

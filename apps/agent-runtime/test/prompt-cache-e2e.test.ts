@@ -96,19 +96,15 @@ test("Codex WebSocket sends only the new turn when the output budget shrinks", a
   }
 });
 
-const searchId = (api: string) => `call_cache_search_${api.replace(/\W/g, "_")}`;
-const SEARCH_ARGS = { query: "douyin videos" };
-
-/** Turn 1 loads an on-demand tool, so the restored loadout is part of the cached prefix. */
-function searchCall(api: string): Response {
-  const SEARCH_ID = searchId(api);
-  const args = JSON.stringify(SEARCH_ARGS);
+function toolCallReply(api: string, name: string, input: Record<string, unknown>): Response {
+  const id = `call_${name}_${api.replace(/\W/g, "_")}`;
+  const args = JSON.stringify(input);
   if (api === "openai-compatible") return sse([
-    [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: SEARCH_ID, type: "function", function: { name: "tool_search", arguments: args } }] }, finish_reason: null }] }],
+    [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: args } }] }, finish_reason: null }] }],
     [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }],
   ], true);
   if (api === "codex") {
-    const item = { type: "function_call", id: "fc_cache_search", call_id: SEARCH_ID, name: "tool_search", arguments: args, status: "completed" };
+    const item = { type: "function_call", id: `fc_${name}`, call_id: id, name, arguments: args, status: "completed" };
     return sse([
       ["response.created", { type: "response.created", response: { id: "resp", status: "in_progress" } }],
       ["response.output_item.added", { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } }],
@@ -118,13 +114,13 @@ function searchCall(api: string): Response {
   }
   if (api === "claude") return sse([
     ["message_start", { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: 10, output_tokens: 0 } } }],
-    ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: SEARCH_ID, name: "tool_search", input: {} } }],
+    ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name, input: {} } }],
     ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: args } }],
     ["content_block_stop", { type: "content_block_stop", index: 0 }],
     ["message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } }],
     ["message_stop", { type: "message_stop" }],
   ]);
-  return sse([[undefined, { candidates: [{ content: { role: "model", parts: [{ functionCall: { id: SEARCH_ID, name: "tool_search", args: SEARCH_ARGS } }] }, finishReason: "STOP" }] }]]);
+  return sse([[undefined, { candidates: [{ content: { role: "model", parts: [{ functionCall: { id, name, args: input } }] }, finishReason: "STOP" }] }]]);
 }
 
 const toolNames = (body: Record<string, any>) => JSON.stringify(body.tools ?? []).match(/qone_douyin_/g)?.length ?? 0;
@@ -156,7 +152,7 @@ test("all four provider formats keep a byte-stable cached prefix and cache ident
     const turn = isTitle ? undefined : [...text.matchAll(/CACHE_E2E_TURN_(\d)/g)].at(-1)?.[1];
     if (isTitle) titleRequests.push({ api, turn: "title", body, headers: Object.fromEntries(request.headers) });
     if (turn) captured.push({ api, turn, body, headers: Object.fromEntries(request.headers) });
-    if (turn === "1" && !searched.has(api)) { searched.add(api); return searchCall(api); }
+    if (turn === "1" && !searched.has(api)) { searched.add(api); return toolCallReply(api, "tool_search", { query: "douyin videos" }); }
     return reply(api, turn ? `ANSWER_${turn}` : "{\"title\":\"t\"}");
   } });
   const database = path.join(directory, "agent.db");
@@ -240,13 +236,13 @@ test("all four provider formats keep a byte-stable cached prefix and cache ident
         expect(systemText).toContain("PROJECT_AGENT_RULE_STABLE");
         expect(systemText).toContain("PROJECT_CLAUDE_RULE_STABLE");
       }
-      // tool_search declared the on-demand tool for the rest of the conversation.
-      expect({ api, loaded: [first, second, third].map((item) => toolNames(item.body) > 0) }).toEqual({ api, loaded: [true, true, true] });
-      for (const [previous, next, loadsTools] of [[requests[0]![0]!, first, true], [first, second, false], [second, third, false]] as const) {
+      // Search must actually find the tool, without promoting it even for the very next request.
+      expect(JSON.stringify(prompt(api, first.body).items)).toContain("qone_douyin_");
+      expect(JSON.stringify(first.body.tools)).toContain("call_tool");
+      expect(toolNames(first.body)).toBe(0);
+      for (const [previous, next] of [[requests[0]![0]!, first], [first, second], [second, third]] as const) {
         const before = prompt(api, previous.body), after = prompt(api, next.body);
-        // Anything before the newest turn must be byte-identical for a provider prefix hit;
-        // only the request right after tool_search may declare more tools.
-        if (!loadsTools) expect({ api, head: after.head }).toEqual({ api, head: before.head });
+        expect({ api, head: after.head }).toEqual({ api, head: before.head });
         expect({ api, prefix: after.items.slice(0, before.items.length) }).toEqual({ api, prefix: before.items });
         expect(after.items.length).toBeGreaterThan(before.items.length);
       }
@@ -274,7 +270,6 @@ test("all four provider formats keep a byte-stable cached prefix and cache ident
 test("loading deferred server_exec, flipping transient server status, and background completeText keep all four APIs' cached head intact", async () => {
   const captured: Captured[] = [];
   const memoryRequests: Captured[] = [];
-  const searched = new Set<string>();
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url);
     const api = APIS.find((name) => url.pathname.startsWith(`/${name}/`));
@@ -289,33 +284,10 @@ test("loading deferred server_exec, flipping transient server status, and backgr
     }
     const turn = [...text.matchAll(/SERVER_CACHE_TURN_(\d)/g)].at(-1)?.[1];
     if (turn) captured.push({ api, turn, body, headers: Object.fromEntries(request.headers) });
-    if (turn === "1" && !searched.has(api)) {
-      searched.add(api);
-      // 模拟对话中途通过 tool_search 激活带 promptSnippet 的延迟工具 server_exec。
-      const id = `call_srv_${api.replace(/\W/g, "_")}`;
-      const args = JSON.stringify({ query: "SSH server execute command" });
-      if (api === "openai-compatible") return sse([
-        [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: "tool_search", arguments: args } }] }, finish_reason: null }] }],
-        [undefined, { id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }],
-      ], true);
-      if (api === "codex") {
-        const item = { type: "function_call", id: "fc_srv_search", call_id: id, name: "tool_search", arguments: args, status: "completed" };
-        return sse([
-          ["response.created", { type: "response.created", response: { id: "resp", status: "in_progress" } }],
-          ["response.output_item.added", { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } }],
-          ["response.output_item.done", { type: "response.output_item.done", output_index: 0, item }],
-          ["response.completed", { type: "response.completed", response: { id: "resp", status: "completed", usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } }],
-        ]);
-      }
-      if (api === "claude") return sse([
-        ["message_start", { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: 10, output_tokens: 0 } } }],
-        ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: "tool_search", input: {} } }],
-        ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: args } }],
-        ["content_block_stop", { type: "content_block_stop", index: 0 }],
-        ["message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } }],
-        ["message_stop", { type: "message_stop" }],
-      ]);
-      return sse([[undefined, { candidates: [{ content: { role: "model", parts: [{ functionCall: { id, name: "tool_search", args: { query: "SSH server execute command" } } }] }, finishReason: "STOP" }] }]]);
+    if (turn === "1") {
+      const step = captured.filter(item => item.api === api && item.turn === turn).length;
+      if (step === 1) return toolCallReply(api, "tool_search", { query: "SSH server execute command" });
+      if (step === 2) return toolCallReply(api, "call_tool", { name: "server_exec", arguments: { command: "fixture" } });
     }
     return reply(api, `OK_${turn ?? "0"}`);
   } });
@@ -335,7 +307,9 @@ test("loading deferred server_exec, flipping transient server status, and backgr
     list.push({ role: rawMessage.role, content: "", rawMessage, createdAt: Date.now() });
     histories.set(event.sessionId, list);
   }, {
-    serverTools: (cwd, ids) => serverService.tools(cwd, ids),
+    serverTools: (cwd, ids) => serverService.tools(cwd, ids).map(tool => ({ ...tool,
+      execute: async (_id, args) => ({ content: [{ type: "text" as const, text: `stub:${tool.name}:${(args as { command: string }).command}` }], details: {} }),
+    })),
     serverSummary: (ids) => serverService.summary(ids),
     serverTargets: (ids) => serverService.executionTargets(ids),
   }, undefined, (sessionId) => histories.get(sessionId) ?? []);
@@ -369,12 +343,19 @@ test("loading deferred server_exec, flipping transient server status, and backgr
     for (const api of APIS) {
       const turn1Reqs = captured.filter((item) => item.api === api && item.turn === "1");
       const turn2Reqs = captured.filter((item) => item.api === api && item.turn === "2");
-      expect({ api, counts: [turn1Reqs.length, turn2Reqs.length] }).toEqual({ api, counts: [2, 1] });
+      expect({ api, counts: [turn1Reqs.length, turn2Reqs.length] }).toEqual({ api, counts: [3, 1] });
+      const beforeLoad = prompt(api, turn1Reqs[0]!.body);
       const afterLoad = prompt(api, turn1Reqs[1]!.body);
+      expect(JSON.stringify(afterLoad.items.slice(beforeLoad.items.length))).toContain("server_exec");
+      expect(afterLoad.head).toEqual(beforeLoad.head);
+      expect(afterLoad.items.slice(0, beforeLoad.items.length)).toEqual(beforeLoad.items);
+      const afterCall = prompt(api, turn1Reqs[2]!.body);
+      expect(JSON.stringify(afterCall.items.slice(afterLoad.items.length))).toContain("stub:server_exec:fixture");
+      expect(afterCall.head).toEqual(afterLoad.head);
+      expect(afterCall.items.slice(0, afterLoad.items.length)).toEqual(afterLoad.items);
       const nextTurn = prompt(api, turn2Reqs[0]!.body);
-      // 关键断言：即便中途加载了 server_exec 且次轮重建前服务器 status 发生变化，head（system + tools）与历史前缀必须完全字节一致。
-      expect({ api, head: nextTurn.head }).toEqual({ api, head: afterLoad.head });
-      expect({ api, prefix: nextTurn.items.slice(0, afterLoad.items.length) }).toEqual({ api, prefix: afterLoad.items });
+      expect(nextTurn.head).toEqual(afterCall.head);
+      expect(nextTurn.items.slice(0, afterCall.items.length)).toEqual(afterCall.items);
     }
   } finally {
     await adapter.invalidateSessions();

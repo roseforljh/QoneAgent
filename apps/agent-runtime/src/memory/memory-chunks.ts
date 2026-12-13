@@ -103,7 +103,9 @@ export function planFrozenAppend(
   if (previous && previous.chunks.length > 0 && formatted.length >= previous.lineCount) {
     // 若已有 >=2 块，则前 n-1 块已封口可直接候选冻结；若仅 1 块且已足够充实且后面有新增行，也冻结该块仅处理新增尾部
     const singleChunkFreeze = previous.chunks.length === 1 && formatted.length > previous.lineCount;
-    const candidateFrozen = singleChunkFreeze ? previous.chunks : previous.chunks.slice(0, -1);
+    // 行数未变时也校验末块；只有全量匹配才能将更新时间变化视为纯元数据变更。
+    const sameLength = formatted.length === previous.lineCount;
+    const candidateFrozen = singleChunkFreeze || sameLength ? previous.chunks : previous.chunks.slice(0, -1);
     let prefixTrusted = candidateFrozen.length > 0;
     let cursor = 0;
 
@@ -124,7 +126,7 @@ export function planFrozenAppend(
       cursor = chunk.endLine;
     }
 
-    if (prefixTrusted) {
+    if (prefixTrusted && (!sameLength || cursor === formatted.length)) {
       const changed = sliceTranscript(formatted, cursor, maxChars);
       return {
         frozen: candidateFrozen,
@@ -163,17 +165,22 @@ export function buildChunkSummaryPrompt(
     return `${header}\n\n${bounded}`;
   }
 
-  const frozenDigest = plan.frozen
-    .map((chunk) => `[Chunk ${chunk.index + 1}, lines ${chunk.startLine + 1}-${chunk.endLine}]: ${takeChars(chunk.summary, MAX_FROZEN_DIGEST)}`)
-    .join("\n");
+  const previous = takeChars(redactMemory(previousSummary ?? ""), 1_600);
+  const seen = new Set(["", takeChars(previous, MAX_FROZEN_DIGEST).trimEnd()]);
+  const frozenDigest = plan.frozen.flatMap((chunk) => {
+    const digest = takeChars(redactMemory(chunk.summary), MAX_FROZEN_DIGEST);
+    if (seen.has(digest)) return [];
+    seen.add(digest);
+    return [`[Chunk ${chunk.index + 1}, lines ${chunk.startLine + 1}-${chunk.endLine}]: ${digest}`];
+  }).join("\n");
   const deltaText = plan.changed.map((slice) => slice.text).join("\n\n");
 
   return [
     header,
     "",
     "Earlier frozen summary (already processed, preserve key unfinished work and decisions):",
-    previousSummary ? takeChars(redactMemory(previousSummary), 1_600) : frozenDigest,
-    ...(previousSummary && frozenDigest ? ["", "Frozen chunk notes:", frozenDigest] : []),
+    previous || frozenDigest,
+    ...(previous && frozenDigest ? ["", "Frozen chunk notes:", frozenDigest] : []),
     "",
     "New / updated tail messages to merge:",
     deltaText,

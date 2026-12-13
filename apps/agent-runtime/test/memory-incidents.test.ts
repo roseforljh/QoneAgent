@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { closeDb, ConfigFile, ExecutionIncidentRepo, ExecutionLessonRepo, ExecutionUsageRepo, openDb, PreferencesRepo, RunRepo, SessionRepo, ToolCallRepo } from "@qone/database";
 import { ExecutionRecorder } from "../src/execution-recorder.js";
 import { ExecutionStats } from "../src/execution-stats.js";
-import { ExecutionRepairs, searchKey } from "../src/execution-repairs.js";
+import { ExecutionRepairs } from "../src/execution-repairs.js";
+import { callKey, LearnedFixes } from "../src/learned-fixes.js";
 
 test("local experience respects recording and grant boundaries without a summary model", () => {
   const dir = mkdtempSync(join(tmpdir(), "qone-execution-test-"));
@@ -63,7 +64,7 @@ test("local experience respects recording and grant boundaries without a summary
     expect(advice()).toBeUndefined();
     expect(lookup()).toBeUndefined();
     expect(stats.state("today").period.total.requests).toBe(0);
-    const repairs = new ExecutionRepairs(dir, () => now);
+    const repairs = new ExecutionRepairs(() => now);
     const observe = (toolName: string, input: object, text: string, isError = false, id = crypto.randomUUID()) => {
       repairs.start(id);
       repairs.observe({ type: "tool_result", toolName, toolCallId: id, input, isError, details: { fileChanges: [{}] },
@@ -71,32 +72,23 @@ test("local experience respects recording and grant boundaries without a summary
     };
     const grep = { pattern: "PRIVATE_PATTERN(", path: "PRIVATE_PATH" };
     const literal = { ...grep, literal: true };
-    const stored = () => lessons.find("test", "m", "grep", "regex", 0);
-    const parallelId = crypto.randomUUID();
-    repairs.start(parallelId);
-    observe("grep", grep, "regex parse error", true);
-    repairs.observe({ toolName: "grep", toolCallId: parallelId, input: literal, isError: false,
-      content: [{ type: "text", text: "file:1: match" }] } as never, "test", "m", stats);
-    expect(stored()).toBeUndefined();
-    stats.setRecord(false);
-    stats.setRecord(true);
-    time();
-    observe("grep", literal, "file:1: match");
-    expect(stored()).toBeUndefined();
-    observe("grep", grep, "regex parse error", true);
-    observe("grep", { ...literal, path: "another" }, "file:1: match");
-    observe("grep", literal, "No matches found");
-    expect(stored()).toBeUndefined();
-    observe("grep", literal, "file:1: match");
-    expect(stored()).toBe("literal-match");
-    const key = searchKey(dir, grep);
-    expect(stats.verifiedLiteral("test", "m", key)).toBe(true);
-    expect(stats.verifiedLiteral("another-provider", "m", key)).toBe(false);
-    expect(stats.verifiedLiteral("test", "other", key)).toBe(false);
-    expect(stats.verifiedLiteral("test", "m", searchKey("other", grep))).toBe(false);
-    expect(stats.verifiedLiteral("test", "m", searchKey(dir, { ...grep, glob: "*.js" }))).toBe(false);
-    expect(stats.advice("test", "m", "grep", "regex", grep)).toContain("same pattern");
-    expect(stats.advice("test", "m", "grep", "regex", { pattern: "a(|b" })).toContain("alternation");
+    const event = (toolName: string, input: object, isError: boolean) =>
+      ({ toolName, toolCallId: crypto.randomUUID(), input, isError, content: [{ type: "text", text: isError ? "regex parse error" : "file:1: match" }] }) as never;
+    const fixes = new LearnedFixes();
+    const key = callKey(dir, "grep", grep);
+    // A retry that also changed text arguments is a different call, not a switch correction.
+    fixes.failed(event("grep", grep, true), stats);
+    fixes.succeeded(event("grep", { ...literal, path: "another" }, false), dir, "test", "m", stats);
+    expect(stats.options("grep", key)).toBeUndefined();
+    fixes.failed(event("grep", grep, true), stats);
+    fixes.succeeded(event("grep", literal, false), dir, "test", "m", stats);
+    expect(stats.options("grep", key)).toEqual({ literal: true });
+    expect(stats.options("grep", callKey("other", "grep", grep))).toBeUndefined();
+    expect(stats.options("grep", callKey(dir, "grep", { ...grep, glob: "*.js" }))).toBeUndefined();
+    // Tools that can change state never get an automatic correction.
+    fixes.failed(event("powershell", { command: "PRIVATE_CMD", timeout: 1 }, true), stats);
+    fixes.succeeded(event("powershell", { command: "PRIVATE_CMD", timeout: 60 }, false), dir, "test", "m", stats);
+    expect(stats.options("powershell", callKey(dir, "powershell", { command: "PRIVATE_CMD", timeout: 1 }))).toBeUndefined();
     const edit = (oldText: string) => ({ path: grep.path, edits: [{ oldText, newText: "PRIVATE_NEW" }] });
     observe("edit", edit("PRIVATE_OLD"), "Could not find edits[0]", true);
     observe("read", { path: "other" }, "ok");
@@ -108,7 +100,7 @@ test("local experience respects recording and grant boundaries without a summary
     const beforeRevoke = time();
     stats.setMemoryAccess(false);
     stats.setMemoryAccess(true);
-    expect(stats.verifiedLiteral("test", "m", key)).toBe(false);
+    expect(stats.options("grep", key)).toBeUndefined();
     stats.confirmRepair("test", "m", "fresh-edit", beforeRevoke);
     expect(stats.advice("test", "m", "edit", "edit-mismatch", {})).toBeUndefined();
     new ToolCallRepo(db).start(run.id, "powershell", {}, "interrupted");

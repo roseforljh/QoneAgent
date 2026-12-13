@@ -1,10 +1,8 @@
 import { createToolSearchExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 /**
- * Deferred QoneAgent tools for Antigravity, mirroring Pi's on-demand exposure: agy's tool list only
- * carries the declared tools plus these two, and the deferred ones (MCP servers, built-in browser,
- * public web APIs, app media) are found with `tool_search` and run with `call_tool`.
- * agy cannot add tools to a running session, so `call_tool` replaces Pi's "declared on the next call".
+ * Fixed discovery protocol shared by Antigravity and Pi main chats. Search results belong in
+ * the transcript, not in the request's cached tool declarations.
  */
 export const BRIDGE_TOOL_SEARCH = "tool_search";
 export const BRIDGE_CALL_TOOL = "call_tool";
@@ -42,13 +40,15 @@ export const BRIDGE_DISCOVERY_TOOLS = [
   },
 ] as const;
 
+type Searchable = Pick<ToolDefinition, "name" | "description" | "parameters" | "namespace" | "exposure"> & { label?: string };
+
 /** Rank with Pi's own `tool_search` (BM25 over names, descriptions, schemas and namespaces). */
-async function rankDeferred(deferred: readonly ToolDefinition[], query: string, limit?: number): Promise<string[]> {
+async function rankDeferred(deferred: readonly Searchable[], query: string, limit?: number): Promise<string[]> {
   let search: ToolDefinition | undefined;
   createToolSearchExtension()({
     registerTool: (definition: ToolDefinition) => { search = definition; },
     getAllTools: () => deferred,
-    // Nothing stays loaded between calls: agy keeps no schema, so a repeated search must find the tool again.
+    // No promoted declarations: a later search must still find the same tool.
     getActiveTools: () => [],
     setActiveTools: () => {},
   } as never);
@@ -58,22 +58,22 @@ async function rankDeferred(deferred: readonly ToolDefinition[], query: string, 
   return Array.isArray(loaded) ? loaded.filter((name): name is string => typeof name === "string") : [];
 }
 
-export async function searchDeferredTools(
-  deferred: ReadonlyMap<string, ToolDefinition>,
+export async function searchDeferredTools<T extends Searchable>(
+  deferred: ReadonlyMap<string, T>,
   query: string,
   limit: number | undefined,
-  schemaOf: (tool: ToolDefinition) => unknown,
-): Promise<string> {
+  schemaOf: (tool: T) => unknown,
+): Promise<{ text: string; names: string[] }> {
   if (!query.trim()) throw new Error("query must not be empty");
   const names = await rankDeferred([...deferred.values()], query, limit);
-  const matches = names.map((name) => deferred.get(name)).filter((tool): tool is ToolDefinition => Boolean(tool));
-  if (!matches.length) return "No matching tools found. Try other words for the task.";
+  const matches = names.map((name) => deferred.get(name)).filter((tool): tool is T => Boolean(tool));
+  if (!matches.length) return { names, text: "No matching tools found. Try other words for the task." };
   const entries = matches.map((tool) => {
     const description = (tool.description || tool.label || tool.name).trim();
     const capped = description.length > MAX_DESCRIPTION_CHARS ? `${description.slice(0, MAX_DESCRIPTION_CHARS)}…` : description;
     return `## ${tool.name}\n${capped}\nparameters: ${JSON.stringify(schemaOf(tool))}`;
   });
-  return `Found ${matches.length} tool${matches.length === 1 ? "" : "s"}. Run one with call_tool { "name": "<tool name>", "arguments": { ... } }.\n\n${entries.join("\n\n")}`;
+  return { names, text: `Found ${matches.length} tool${matches.length === 1 ? "" : "s"}. Run one with call_tool { "name": "<tool name>", "arguments": { ... } }.\n\n${entries.join("\n\n")}` };
 }
 
 /** Namespace overview for the model, sent once per ACP session and again only when it changes. */

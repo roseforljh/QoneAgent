@@ -143,8 +143,8 @@ export class MemoryStore {
   }
 
   /** Includes blank summaries: they remember the source time so unchanged chats are not re-summarized. */
-  allSummaries(): Record<string, MemorySummaryInfo> {
-    return this.readCached<Record<string, MemorySummaryInfo>>(KEY.summaries) ?? {};
+  allSummaries() {
+    return this.readCached<Record<string, MemorySummaryInfo & { forgotten?: boolean }>>(KEY.summaries) ?? {};
   }
 
   summaries(): MemorySummaryInfo[] {
@@ -168,7 +168,8 @@ export class MemoryStore {
     const all = this.allSummaries();
     const old = all[id];
     if (!old) throw runtimeError("memory.deleted");
-    this.putSummaries({ ...all, [id]: { ...old, content: "", generatedAt: Math.max(Date.now(), old.generatedAt + 1) } });
+    const tombstone = { ...old, content: "", forgotten: true, generatedAt: Math.max(Date.now(), old.generatedAt + 1) };
+    this.putSummaries({ ...all, [id]: tombstone });
     const chunks = this.allChunks();
     if (id in chunks) {
       const { [id]: _removed, ...rest } = chunks;

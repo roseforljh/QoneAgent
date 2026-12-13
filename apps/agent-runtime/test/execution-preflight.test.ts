@@ -93,11 +93,11 @@ test("after restart only an identical, verified, authorized search is corrected 
     expect(first[1]).toContain("needle(found)");
     const next = await run("new-session", [{ ...bad }, { ...bad, literal: false }, { ...bad, pattern: "other(" }, { ...bad }], true);
     expect(next[0]).toContain("needle(found)");
-    expect(next[0]).toContain("verified literal");
+    expect(next[0]).toContain("verified earlier");
     expect(next[1]).toContain("unclosed group");
     expect(next[2]).toContain("unclosed group");
     expect(next[3]).toContain("needle(found)");
-    expect(next[3]).not.toContain("verified literal");
+    expect(next[3]).not.toContain("verified earlier");
     const revoked = await run("revoked", [{ ...bad }], false);
     expect(revoked[0]).toContain("unclosed group");
   } finally {

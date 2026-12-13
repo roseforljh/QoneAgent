@@ -63,8 +63,8 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   }, {
     name: "inspect_subagent",
     label: "Inspect subagent",
-    description: "Read a subagent's actual status, latest turn summary, generated images and child IDs by run ID. Returns a compact result, not the full transcript.",
-    promptSnippet: "Use inspect_subagent before following up with an existing agent. After reading, briefly tell the user what was actually returned and how you will use it before calling other tools. An active status or empty summary does not establish completion or verification; do not defer this acknowledgement to the end of the final answer.",
+    description: "Read a subagent's compact result: status, latest summary, images and child IDs.",
+    promptSnippet: "Inspect before follow-up. After reading, briefly tell the user what was actually returned and how you'll use it before other tools. Active or empty results don't verify completion.",
     parameters: Type.Object({ runId: Type.String({ minLength: 1, maxLength: 128 }) }),
     execute: async (_toolCallId, params) => {
       const runId = (params as { runId: string }).runId;
@@ -78,7 +78,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const workflowTool: ToolDefinition[] = canDelegate && controller && policy.backgroundEnabled ? [{
     name: "run_subagent_workflow",
     label: "Run subagent workflow",
-    description: 'Run dependent or independent subagent steps, such as scout → implement → review. Choose capability="temporary" for ordinary steps, a media capability for media steps, or subagentId for a saved profile. Independent steps run in parallel; dependent steps wait for their prerequisites.',
+    description: 'Run independent steps in parallel; dependsOn waits for prerequisites. Choose capability="temporary" for ordinary work, a matching media capability, or subagentId for a saved profile.',
     parameters: Type.Object({
       steps: Type.Array(Type.Object({
         id: Type.String({ minLength: 1, maxLength: 64 }),
@@ -104,7 +104,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
     name: "wait_subagent",
     label: "Wait for subagent",
     description: "Wait for a subagent to finish and return its current result.",
-    promptSnippet: "Use wait_subagent when you need a background child's final result. After it returns, briefly acknowledge the actual returned status and summary before continuing; a timeout or empty summary is not a completed result.",
+    promptSnippet: "Briefly report the returned status and summary before continuing. Timeouts and empty summaries are not completed results.",
     parameters: Type.Object({ runId: Type.String({ minLength: 1, maxLength: 128 }), timeoutMs: Type.Optional(Type.Number({ minimum: 1000, maximum: 86_400_000 })) }),
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {
@@ -118,7 +118,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
     name: "control_subagent",
     label: "Control subagent",
     description: policy.level === "off" ? "Stop an existing subagent. Delegation is disabled." : "Stop, resume, retry, steer or send a follow-up to an existing subagent session.",
-    promptSnippet: policy.level === "off" ? undefined : "For follow-up questions about the same task or media, reuse the existing runId with follow_up, including after completion and in later user turns. Use steer to correct an active task. This retains the child conversation; do not dispatch a new agent merely because the previous turn completed. If this call returns a finished turn's result, briefly acknowledge that result before continuing other tools; if the child remains active, only report that the control request was accepted, not that the task finished.",
+    promptSnippet: policy.level === "off" ? undefined : "Reuse the runId for the same task or media, even in later turns: steer active work, follow_up after completion. Before other tools, briefly report a finished result or just acceptance if still active.",
     parameters: Type.Object({
       runId: Type.String({ minLength: 1, maxLength: 128 }),
       action: policy.level === "off" ? Type.Literal("stop") : Type.Union([Type.Literal("stop"), Type.Literal("resume"), Type.Literal("retry"), Type.Literal("steer"), Type.Literal("follow_up")]),
@@ -139,7 +139,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const listTool: ToolDefinition[] = canDelegate && controller ? [{
     name: "list_subagents",
     label: "List subagents",
-    description: "List existing agent sessions and available delegation targets. The temporary target is the default for ordinary code review, file analysis, research, and other tasks without a special media ability. Capability targets are only for their named media ability.",
+    description: "List existing sessions and delegation targets. The temporary target is the default for ordinary work; media targets only handle their named capability.",
     parameters: Type.Object({}),
     execute: async () => {
       const result = { ...controller.catalog(), existing: controller.list(eventSessionId, subagentRunId) };
@@ -149,7 +149,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const delegateTool: ToolDefinition[] = canDelegate ? [{
     name: "dispatch_subagent",
     label: "Delegate to subagent",
-    description: `${delegationGuidance[policy.level]} Respect explicit user instructions for this turn. Assign distinct work, explain its benefit and specify a compact deliverable. For ordinary code review, file analysis, research, or read-only work, explicitly choose capability="temporary" to use the configured temporary general agent. Choose a media capability only for a task that explicitly needs that named media ability. To select a saved profile, supply subagentId and omit capability or set it to null. Do not combine targets. Omitted/null capability with no profile also uses the temporary agent for legacy calls. ${policy.backgroundEnabled ? "Ordinary tasks run in the background by default." : "Background is disabled; use background=false."} Process every child's result or failure before finalizing. Media tasks with a temporary attachment remain foreground. For follow-up questions and recoverable failures, reuse the existing runId with control_subagent follow_up. The user's original attachments are forwarded by reference; do not download them before delegation. Background children remain attached to this parent conversation: their completion or failure is delivered at the next assistant-turn boundary after the current generation and tool batch, and the persistent ledger is restored after compaction or on the next run. Do not assume a background child was forgotten; use list_subagents or inspect_subagent to process it. The configured maximum of ${policy.maxConcurrent} is a simultaneous running limit.`,
+    description: `${delegationGuidance[policy.level]} Respect this turn's user instructions. Assign distinct work with a reason and compact deliverable. For review, analysis, research or other ordinary tasks choose capability="temporary" (temporary general agent). Choose a media capability only for its named task. For a saved profile use subagentId with capability omitted/null. ${policy.backgroundEnabled ? "Ordinary tasks default to background." : "Use background=false."} Temporary media attachments require foreground. Originals are forwarded by reference; don't download first. Reuse runId for follow-ups and recoverable failures. Background results arrive after the current turn's tool batch; the ledger survives compaction and later turns. List or inspect children and process every result or failure before finalizing. Limit: ${policy.maxConcurrent} concurrent.`,
     parameters: Type.Object({
       title: Type.String({ minLength: 1, maxLength: 120 }),
       task: Type.String({ minLength: 1, maxLength: 32_000 }),

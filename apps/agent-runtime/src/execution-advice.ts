@@ -1,7 +1,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { FailureFeedback, type ExecutionAdvice } from "./execution-feedback.js";
-import { ExecutionRepairs, searchKey, type ExecutionExperience } from "./execution-repairs.js";
-import { unclosedGroup } from "./codemode-grep.js";
+import { ExecutionRepairs, type ExecutionExperience } from "./execution-repairs.js";
+import { LearnedFixes } from "./learned-fixes.js";
 
 /** Nested calls have no model-visible result of their own. Deliver their specific
  * diagnosis on the parent instead of adding another tip for the propagated error. */
@@ -9,37 +9,32 @@ export function executionAdviceExtension(find: ExecutionAdvice, learning?: () =>
   return (pi) => {
     let feedback = new FailureFeedback();
     let repairs: ExecutionRepairs | undefined;
+    let fixes = new LearnedFixes();
     const pending = new Map<string, Set<string>>();
-    let literalReported = false;
     pi.on("before_agent_start", () => {
-      feedback = new FailureFeedback(); pending.clear(); repairs = undefined; literalReported = false;
+      feedback = new FailureFeedback(); fixes = new LearnedFixes(); pending.clear(); repairs = undefined;
     });
     pi.on("tool_call", (event, { model, cwd }) => {
-      if (event.toolName !== "grep" && event.toolName !== "edit" && event.toolName !== "read") return;
-      repairs?.start(event.toolCallId);
-      if (!model || event.toolName !== "grep" || event.input.literal !== undefined) return;
-      const { pattern } = event.input;
-      if (typeof pattern !== "string" || pattern.includes("|") || !unclosedGroup(pattern)) return;
-      if (learning?.()?.verifiedLiteral(model.provider, model.id, searchKey(cwd, event.input))) {
-        event.input.literal = true;
-        if (!literalReported) pending.set(event.toolCallId, new Set(["Using verified literal search for an unclosed regex group."]));
-      }
+      if (event.toolName === "edit" || event.toolName === "read") repairs?.start(event.toolCallId);
+      const experience = model ? learning?.() : undefined;
+      const note = experience && fixes.prepare(event, cwd, experience);
+      if (note) pending.set(event.toolCallId, new Set([`Execution tip: ${note}`]));
     });
     pi.on("tool_result", (event, { model, cwd }) => {
-      if (model && (event.toolName === "edit" || event.toolName === "grep" || event.toolName === "read") &&
-        (repairs || event.isError)) {
-        const experience = learning?.();
-        if (experience) (repairs ??= new ExecutionRepairs(cwd)).observe(event, model.provider, model.id, experience);
+      const experience = model ? learning?.() : undefined;
+      let learned: string | undefined;
+      if (experience && model) {
+        if (event.isError) learned = fixes.failed(event, experience);
+        else fixes.succeeded(event, cwd, model.provider, model.id, experience);
+      }
+      if (model && (event.toolName === "edit" || event.toolName === "read") && (repairs || event.isError)) {
+        if (experience) (repairs ??= new ExecutionRepairs()).observe(event, model.provider, model.id, experience);
         else repairs = undefined;
       }
-      const nested = pending.get(event.toolCallId);
-      pending.delete(event.toolCallId);
-      if (nested && event.toolName === "grep") {
-        if (event.isError || literalReported) return;
-        literalReported = true;
-      }
-      const notes = nested ?? new Set<string>();
-      if (event.isError && !nested) {
+      const notes = pending.get(event.toolCallId) ?? new Set<string>();
+      const corrected = pending.delete(event.toolCallId);
+      if (learned) notes.add(`Execution tip: ${learned}`);
+      else if (event.isError && !corrected) {
         const note = feedback.failed(event.toolName, event.input, event,
           model ? (tool, reason, args) => find(model.provider, model.id, tool, reason, args) : undefined);
         if (note) notes.add(note);
