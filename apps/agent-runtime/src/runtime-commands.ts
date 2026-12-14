@@ -13,7 +13,7 @@ import { setBuiltinSkillEnabled, updateBuiltinSkill } from "./builtin-skills/man
 import { containsSecretConfig } from "./secrets.js";
 import { configurePodcast } from "./reach-podcast.js";
 import { normalizeSubagentConfig } from "./subagents.js";
-import { type SessionCompactionCheckpoint } from "./session-compaction.js";
+import { withDeterministicCompactionSnapshot, type SessionCompactionCheckpoint } from "./session-compaction.js";
 import { globalInstructionsDirectory, globalInstructionsPath, readGlobalInstructions, writeGlobalInstructions } from "./global-instructions.js";
 import type { runtimeCommandServices } from "./index.js";
 import { settleFailedGoalRun } from "./goal-policy.js";
@@ -534,7 +534,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         // undefined: Antigravity compacted its own context with /compact; Qone's transcript stays whole.
         if (context) try {
           const throughMessageId = history.at(-1)!.id;
-          services.settingsRepo.set(`compaction:${cmd.sessionId}`, { throughMessageId, context: context } satisfies SessionCompactionCheckpoint);
+          services.settingsRepo.set(`compaction:${cmd.sessionId}`, { throughMessageId, context: withDeterministicCompactionSnapshot(context, { toolCalls: services.toolCallRepo.listBySession(cmd.sessionId), messages: history }) } satisfies SessionCompactionCheckpoint);
           services.messageRepo.pruneCompactedRawMessages(cmd.sessionId, throughMessageId);
         } catch (error) {
           // The SQLite transcript is still intact; discard the unsaved Pi state.

@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   DEFAULT_MAX_BYTES, formatSize, truncateHead, type CodemodeToolDetails, type ExtensionFactory, type ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
+import { sharedOutputSpillIndex, SPILL_SEARCH_TOOL, type OutputSpillIndex } from "./output-spill-index.js";
 
 type Part = { type: string; text?: string };
 
@@ -69,7 +70,11 @@ function compactBunTest(event: ToolResultEvent, directory: string) {
  * shell tools, cap what enters the context and keep the full text in a file the model can
  * read. Calls made inside codemode scripts keep their full result for the script.
  */
-export function mcpOutputLimitExtension(maxBytes = DEFAULT_MAX_BYTES, directory = path.join(tmpdir(), "qone-tool-output")): ExtensionFactory {
+export function mcpOutputLimitExtension(
+  maxBytes = DEFAULT_MAX_BYTES,
+  directory = path.join(tmpdir(), "qone-tool-output"),
+  spillIndex: OutputSpillIndex = sharedOutputSpillIndex,
+): ExtensionFactory {
   return (pi) => {
     pi.on("tool_result", (event) => {
       if (event.parentToolCallId) return;
@@ -80,20 +85,28 @@ export function mcpOutputLimitExtension(maxBytes = DEFAULT_MAX_BYTES, directory 
       const text = parts.filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n");
       const total = Buffer.byteLength(text, "utf8");
       if (total <= maxBytes) return;
-      let file = path.join(directory, `${event.toolCallId.replace(/[^a-zA-Z0-9_-]/g, "_")}.txt`);
+      let spillId = event.toolCallId.replace(/[^a-zA-Z0-9_-]/g, "_");
+      let file = path.join(directory, `${spillId}.txt`);
       try {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
         writeFileSync(file, text, { flag: "wx", mode: 0o600 });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") return;
         // Some providers reuse tool call IDs across sessions. Never overwrite another saved result.
-        file = path.join(directory, `${randomUUID()}.txt`);
+        spillId = randomUUID();
+        file = path.join(directory, `${spillId}.txt`);
         try { writeFileSync(file, text, { flag: "wx", mode: 0o600 }); } catch { return; }
       }
+      const indexed = spillIndex.index(spillId, file, name, text);
       const shown = head(text, maxBytes);
-      const notice = `[Output truncated: showing the first ${formatSize(Buffer.byteLength(shown, "utf8"))} of ${formatSize(total)}. Full output: ${file} (read it with offset/limit or grep it).]`;
+      const baseNotice = `[Output truncated: showing the first ${formatSize(Buffer.byteLength(shown, "utf8"))} of ${formatSize(total)}. Full output: ${file} (read it with offset/limit or grep it).]`;
+      const sectionHint = indexed.tocLine
+        ? `\n[${indexed.tocLine} | Search indexed chunks with ${SPILL_SEARCH_TOOL} (spill_id="${spillId}")]`
+        : "";
+      const combined = `${shown}\n\n${baseNotice}${sectionHint}`;
+      const finalText = combined.length < text.length ? combined : `${shown}\n\n${baseNotice}`;
       return {
-        content: [{ type: "text", text: `${shown}\n\n${notice}` }, ...event.content.filter((part) => part.type !== "text")],
+        content: [{ type: "text", text: finalText }, ...event.content.filter((part) => part.type !== "text")],
         structuredContent: event.structuredContent,
       };
     });

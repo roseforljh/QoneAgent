@@ -90,6 +90,8 @@ export interface AntigravityRunOptions {
   extraContext?: string;
   /** On-demand tool namespaces (see deferred-tools.ts). */
   toolCatalog?: string;
+  /** Web access route memory (see web-access-memory.ts). */
+  webContext?: string;
   memoryAddition?: TurnInputOptions["memoryAddition"];
   tools?: ToolDefinition[];
   checkSubagents?: (signal: AbortSignal) => Promise<string | undefined>;
@@ -307,6 +309,7 @@ export class AntigravityAcpRuntime {
       history: opts.history,
       extraContext: opts.extraContext,
       toolCatalog: opts.toolCatalog,
+      webContext: opts.webContext,
       memoryAddition: opts.memoryAddition,
       hasAttachments: Boolean(opts.attachments?.length),
       contextless: Boolean(opts.freshContext || opts.isolated),
@@ -514,6 +517,7 @@ export class AntigravityAcpRuntime {
       syncedHistoryKeys: new Set(),
       syncedAt: record?.syncedAt ?? 0,
       catalogKey: record?.catalogKey,
+      webContextKey: record?.webContextKey,
       contextUsage: record?.contextUsage,
     };
     this.sessions.set(sessionId, slot);

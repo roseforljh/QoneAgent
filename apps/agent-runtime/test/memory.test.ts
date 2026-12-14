@@ -508,7 +508,7 @@ describe("memory", () => {
     expect(store.observations()).toEqual([]);
   });
 
-  test("topic pages support explicit updates, overview fallback projection, workspace isolation, and direct reads", async () => {
+  test("topic pages support explicit updates, overview fallback projection, cross-project visibility, and direct reads", async () => {
     const store = new MemoryStore(repo());
     store.setEnabled(true);
     const sessions = [
@@ -548,6 +548,7 @@ describe("memory", () => {
       now: () => NOW,
       source: { candidates: () => sessions, transcript: () => [] },
       workspaceOf: (id) => id === "cur-a" ? "ws-a" : id === "cur-b" ? "ws-b" : sessions.find((s) => s.id === id)?.workspaceId,
+      workspaceName: (id) => id === "ws-a" ? "Alpha" : id === "ws-b" ? "Beta" : id,
       searchConversations: () => [],
       complete: () => async () => { throw new Error("read_page/list_pages 不应触发 LLM 调用"); },
       onChange: () => {},
@@ -563,17 +564,93 @@ describe("memory", () => {
 
     const listA = await run("cur-a", { action: "list_pages" });
     expect(listA.ok).toBe(true);
-    expect(listA.pages.map((p: { slug: string }) => p.slug)).toContain("architecture");
-    expect(listA.pages.map((p: { slug: string }) => p.slug)).toContain("global-guide");
-    expect(listA.pages.map((p: { slug: string }) => p.slug)).not.toContain("beta-ops");
+    const slugsA = listA.pages.map((p: { slug: string }) => p.slug);
+    expect(slugsA).toContain("architecture");
+    expect(slugsA).toContain("global-guide");
+    expect(slugsA).toContain("beta-ops");
+    // 当前项目与全局主题页优先排在跨项目页面前面，跨项目页面附带 workspace 名称
+    expect(slugsA.indexOf("architecture")).toBeLessThan(slugsA.indexOf("beta-ops"));
+    expect(listA.pages.find((p: { slug: string }) => p.slug === "beta-ops")).toMatchObject({ workspace: "Beta" });
 
     const readA = await run("cur-a", { action: "read_page", slug: "architecture" });
-    expect(readA).toMatchObject({ ok: true, slug: "architecture", title: "架构约定" });
+    expect(readA).toMatchObject({ ok: true, slug: "architecture", title: "架构约定", workspace: "Alpha" });
     expect(readA.content).toContain("Bun Runtime");
 
-    // 跨工作区禁止读取其他工作区私有页面
-    const blocked = await run("cur-b", { action: "read_page", slug: "architecture" });
-    expect(blocked.ok).toBe(false);
+    // 跨工作区同样可直接读取其他项目的主题页，并清楚标注所属项目
+    const crossRead = await run("cur-b", { action: "read_page", slug: "architecture" });
+    expect(crossRead).toMatchObject({ ok: true, slug: "architecture", workspace: "Alpha" });
+    expect(crossRead.content).toContain("Bun Runtime");
+  });
+
+  test("cross-project memory search, summary reads, observation upgrades, and dense window excerpts", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    const sessions = [
+      { id: "s-a", title: "SimpleNet 部署", updatedAt: NOW - 2, workspaceId: "ws-a" },
+      { id: "s-b", title: "KunBox 调试", updatedAt: NOW - 1, workspaceId: "ws-b" },
+    ];
+    store.putSummaries({
+      "s-a": { id: "s-a", title: "SimpleNet 部署", content: `${"无关铺垫内容。".repeat(35)} 俄罗斯对 CF 有 16KB 限制，部署到 412-de 节点。`, sourceUpdatedAt: NOW - 2, generatedAt: NOW - 2 },
+      "s-b": { id: "s-b", title: "KunBox 调试", content: "KunBox 使用本地缓存配置。", sourceUpdatedAt: NOW - 1, generatedAt: NOW - 1 },
+    });
+
+    const consolidator = new MemoryConsolidator(store, {
+      candidates: () => sessions,
+      transcript: () => [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+    }, () => NOW);
+    // 先在项目 A 建立观察，再由项目 B 证据强化 -> 自动升级为跨项目全局观察（workspaceId 为 undefined）
+    await consolidator.runOnce(async () => ({
+      text: JSON.stringify({
+        overview: OVERVIEW,
+        preferences: [],
+        observations: [{ op: "add", topic: "network", content: "俄罗斯对 CF 有 16KB 限制", evidence: [{ id: "s-a", quote: "俄罗斯对 CF 有 16KB 限制" }] }],
+      }),
+      tokens: 10,
+    }), store.settings().version);
+    const obsId = store.observations()[0]!.id;
+    expect(store.observations()[0]!.workspaceId).toBe("ws-a");
+
+    store.saveNote("触发跨项目观察强化");
+    await consolidator.runOnce(async () => ({
+      text: JSON.stringify({
+        overview: OVERVIEW,
+        preferences: [],
+        observations: [{ op: "reinforce", id: obsId, topic: "network", content: "俄罗斯对 CF 有 16KB 限制", evidence: [{ id: "s-b", quote: "KunBox 同样受限" }] }],
+      }),
+      tokens: 10,
+    }), store.settings().version);
+    expect(store.observations()[0]!.workspaceId).toBeUndefined();
+    expect(store.observations()[0]!.proofCount).toBe(2);
+
+    const service = new MemoryService({
+      store,
+      now: () => NOW,
+      source: { candidates: () => sessions, transcript: () => [] },
+      workspaceOf: (id) => id === "cur-b" ? "ws-b" : sessions.find((s) => s.id === id)?.workspaceId,
+      workspaceName: (id) => id === "ws-a" ? "SimpleNet" : id === "ws-b" ? "KunBox" : id,
+      workspaceIndex: () => new Map([["s-a", "ws-a"], ["s-b", "ws-b"], ["cur-b", "ws-b"]]),
+      searchConversations: () => [],
+      complete: () => async () => ({ text: "", tokens: 0 }),
+      onChange: () => {},
+      onError: () => {},
+    });
+    service.context("cur-b", "查俄罗斯 CF 限制");
+    const run = async (args: Record<string, unknown>) => {
+      const tool = service.tools("cur-b").find((item) => item.name === MEMORY_TOOL);
+      const result = await tool!.execute("t", args as never, undefined, undefined, undefined as never);
+      return JSON.parse((result.content[0] as { text: string }).text);
+    };
+
+    // 在项目 B 中跨项目检索项目 A 的摘要，且中文无空格查询能精准截取包含关键内容的窗口
+    const searchRes = await run({ action: "search", query: "俄罗斯CF限制" });
+    expect(searchRes.ok).toBe(true);
+    expect(searchRes.conversation_summaries[0]).toMatchObject({ conversation_id: "s-a", workspace: "SimpleNet" });
+    expect(searchRes.conversation_summaries[0].excerpt).toContain("16KB");
+
+    // 在项目 B 中跨项目直读项目 A 的会话摘要
+    const readRes = await run({ action: "read_summary", conversation_id: "s-a" });
+    expect(readRes).toMatchObject({ ok: true, conversation_id: "s-a", workspace: "SimpleNet" });
+    expect(readRes.summary).toContain("412-de");
   });
 
   test("frozen append reuses sealed chunk summaries on follow-up turns and falls back on history edits", async () => {

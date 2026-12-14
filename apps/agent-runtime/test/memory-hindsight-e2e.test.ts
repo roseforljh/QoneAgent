@@ -334,6 +334,13 @@ test("hindsight upgrades work end-to-end: incremental observations, topic pages,
     messages2.add(recentSession.id, "assistant", "已确认 SQLite WAL 性能稳定");
     db2.$client.prepare("UPDATE sessions SET updated_at = ?, last_user_message_at = ? WHERE id = ?")
       .run(now - 2 * DAY, now - 2 * DAY, recentSession.id);
+    // 将上次总览巩固时间拨回 2 天前，使重启后满足每日巩固节流并触发第二轮增量巩固
+    const overviewRow = db2.$client.prepare("SELECT value FROM settings WHERE key = ?").get("memory.overview") as { value?: string } | undefined;
+    if (overviewRow?.value) {
+      const parsedOverview = JSON.parse(overviewRow.value) as Record<string, unknown>;
+      parsedOverview.generatedAt = now - 2 * DAY;
+      db2.$client.prepare("UPDATE settings SET value = ? WHERE key = ?").run(JSON.stringify(parsedOverview), "memory.overview");
+    }
     closeDb(db2);
 
     // 重启 runtime：自动恢复持久化状态并增量巩固
@@ -371,7 +378,8 @@ test("hindsight upgrades work end-to-end: incremental observations, topic pages,
     expect(initialDeclaredTools).not.toContain("qone_memory_explore");
     expect(toolResultsSeen.toolSearch).toContain("qone_memory_explore");
     expect(toolResultsSeen.listPages).toContain("storage-architecture");
-    expect(toolResultsSeen.listPages).not.toContain("beta-private");
+    expect(toolResultsSeen.listPages).toContain("beta-private");
+    expect(toolResultsSeen.listPages.indexOf("storage-architecture")).toBeLessThan(toolResultsSeen.listPages.indexOf("beta-private"));
     expect(toolResultsSeen.readPage).toContain("零外部数据库依赖");
 
     await ask("CHECK_HYBRID_SEARCH");
@@ -385,8 +393,8 @@ test("hindsight upgrades work end-to-end: incremental observations, topic pages,
     expect(toolResultsSeen.convSearch).not.toContain("BETA_ONLY_SECRET_PAGE");
 
     await ask("CHECK_BETA_ISOLATION");
-    expect(toolResultsSeen.betaBlocked).toContain('"ok":false');
-    expect(toolResultsSeen.betaBlocked).not.toContain("BETA_ONLY_SECRET_PAGE");
+    expect(toolResultsSeen.betaBlocked).toContain('"ok":true');
+    expect(toolResultsSeen.betaBlocked).toContain("BETA_ONLY_SECRET_PAGE");
   } finally {
     await runtime.close();
     server.stop(true);

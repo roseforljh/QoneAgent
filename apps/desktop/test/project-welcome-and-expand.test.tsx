@@ -190,3 +190,54 @@ test("首页项目欢迎标题支持弹出对话框切换已导入项目或导�
     useSidebarPreferences.setState(previousPrefs, true);
   }
 });
+
+test("侧边栏会话区位于最近与项目之间，按项目内规则显示免项目会话", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { useStore } = await import("../src/store");
+  const { useSidebarPreferences, parseSidebarPreferences } = await import("../src/lib/sidebar-preferences");
+  const { ProjectSection } = await import("../src/components/assistant-ui/project-section");
+  const { translateCurrent } = await import("../src/localization");
+
+  const previousStore = useStore.getState();
+  const previousPrefs = useSidebarPreferences.getState();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const createdFor: string[] = [];
+  const chatSessions = Array.from({ length: 7 }, (_, index) => ({ id: `c-${index}`, title: `闲聊${index}`, workspaceId: "ws-chats", createdAt: index, updatedAt: 100 - index }));
+
+  try {
+    useSidebarPreferences.setState(parseSidebarPreferences(null));
+    useStore.setState({
+      workspaces: [
+        { id: "ws-chats", name: "会话", path: "C:/Users/me/.qone/chats", createdAt: 1, updatedAt: 1, kind: "chats" },
+        { id: "ws-a", name: "SimpleNet", path: "C:/work/SimpleNet", createdAt: 1, updatedAt: 1 },
+      ],
+      sessions: chatSessions,
+      pinnedWorkspaceIds: [],
+      currentWorkspaceId: "ws-a",
+      currentSessionId: undefined,
+      newSessionInWorkspace: (workspaceId: string) => { createdFor.push(workspaceId); },
+    });
+
+    await act(async () => root.render(<ProjectSection />));
+
+    const labels = [...host.querySelectorAll(".q-sidebar-section-label")].map((label) => label.textContent);
+    expect(labels).toEqual([translateCurrent("sidebar.recentSection"), translateCurrent("sidebar.chats"), translateCurrent("sidebar.projects")]);
+    // 内置会话工作区不作为项目显示
+    expect(host.querySelector('[data-sidebar-drag-id="ws-chats"]')).toBeNull();
+    const chatsSection = host.querySelectorAll(".q-sidebar-section-row")[1]!.parentElement!;
+    // 与项目内一致：前 5 条 + 淡出的第 6 条，其余收起
+    expect(chatsSection.querySelectorAll(".q-sidebar-session-row")).toHaveLength(6);
+    await act(async () => chatsSection.querySelector<HTMLButtonElement>(".q-sidebar-session-toggle")!.click());
+    expect(chatsSection.querySelectorAll(".q-sidebar-session-row")).toHaveLength(7);
+
+    await act(async () => chatsSection.querySelector<HTMLButtonElement>(`button[aria-label="${translateCurrent("sidebar.newChat")}"]`)!.click());
+    expect(createdFor).toEqual(["ws-chats"]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useStore.setState(previousStore, true);
+    useSidebarPreferences.setState(previousPrefs, true);
+  }
+});

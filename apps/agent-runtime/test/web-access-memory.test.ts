@@ -111,4 +111,103 @@ describe("WebAccessMemory", () => {
     expect(context).toContain('reason="HTTP 502"');
     expect(context).not.toContain('reason="login required"');
   });
+
+  test("distinguishes direct web fetch tools and classifies crawler error tags", () => {
+    const memory = new WebAccessMemory(store());
+    memory.recordToolResult("session-x", "mcp:claude-exa:web_fetch_exa", {
+      urls: ["https://x.com/alice/status/1"],
+    }, { isError: true, content: [{ type: "text", text: "Error fetching URL(s): https://x.com/alice/status/1: SOURCE_NOT_AVAILABLE" }] });
+    memory.recordToolResult("session-x", "mcp:claude-fc:firecrawl_scrape", {
+      url: "https://x.com/alice/status/1",
+    }, { content: [{ type: "text", text: "tweet body" }] });
+    memory.recordToolResult("session-x", "mcp:claude-exa:web_fetch_exa", {
+      urls: ["https://raw.githubusercontent.com/org/repo/v1/file.go"],
+    }, { isError: true, content: [{ type: "text", text: "Error fetching URL(s): https://raw.githubusercontent.com/org/repo/v1/file.go: CRAWL_NOT_FOUND" }] });
+
+    const context = memory.context("session-x", "读 https://x.com/alice/status/2");
+    expect(context).toContain('name="x.com" preferred-route="direct_web" preferred-tool="firecrawl_scrape"');
+    expect(context).toContain('route="Direct web fetch" status="failed" reason="blocked or unavailable" tool="web_fetch_exa"');
+    expect(context).toContain('route="Direct web fetch" status="ok" tool="firecrawl_scrape"');
+    expect(context).toContain('name="raw.githubusercontent.com"');
+    expect(context).toContain('reason="not found"');
+  });
+
+  test("recalls cross-session host routes only when the current task names that host", () => {
+    const saved = store();
+    const memory = new WebAccessMemory(saved);
+    memory.recordToolResult("session-1", "mcp:claude-exa:web_fetch_exa", {
+      urls: ["https://x.com/alice/status/1"],
+    }, { isError: true, content: [{ type: "text", text: "Error fetching URL(s): https://x.com/alice/status/1: SOURCE_NOT_AVAILABLE" }] });
+    memory.recordToolResult("session-1", "mcp:claude-fc:firecrawl_scrape", {
+      url: "https://x.com/alice/status/1",
+    }, { content: [{ type: "text", text: "ok" }] });
+    memory.recordToolResult("session-1", "mcp:claude-exa:web_fetch_exa", {
+      urls: ["https://docs.example.com/guide"],
+    }, { content: [{ type: "text", text: "ok" }] });
+
+    // 无关新会话不能泄漏旧会话域名
+    expect(memory.context("session-2", "写一个排序函数")).toBe("");
+    // 普通始终成功的域名不跨会话重复注入
+    expect(memory.context("session-2", "看 https://docs.example.com/api")).toBe("");
+    // 当前任务提到已知受阻域名时，精确召回跨会话工具级经验
+    const recalled = memory.context("session-2", "读 https://x.com/bob/status/99");
+    expect(recalled).toContain('name="x.com" preferred-route="direct_web" preferred-tool="firecrawl_scrape"');
+    expect(recalled).toContain('tool="web_fetch_exa"');
+    expect(recalled).toContain('tool="firecrawl_scrape"');
+  });
+
+  test("seeds cross-session memory once from historical observations", () => {
+    const saved = store();
+    const memory = new WebAccessMemory(saved);
+    expect(memory.hasGlobalMemory()).toBe(false);
+    memory.seedGlobal([
+      {
+        toolName: "mcp:claude-exa:web_fetch_exa",
+        args: { urls: ["https://www.reddit.com/r/test/comments/1/a/"] },
+        result: { isError: true, content: [{ type: "text", text: "SOURCE_NOT_AVAILABLE" }] },
+        at: 10,
+      },
+      {
+        toolName: "qone_browser_open",
+        args: { url: "https://www.reddit.com/r/test/comments/1/a/" },
+        result: { content: [] },
+        at: 20,
+      },
+    ]);
+    expect(memory.hasGlobalMemory()).toBe(true);
+    const context = memory.context("fresh-session", "查看 https://www.reddit.com/r/test/comments/2/b/");
+    expect(context).toContain('name="www.reddit.com" preferred-route="opencli_browser_bridge"');
+    expect(context).toContain('reason="blocked or unavailable" tool="web_fetch_exa"');
+  });
+
+  test("marks partial-failure URLs inside a batch fetch as failed and demotes a newly failing preferred tool", () => {
+    const memory = new WebAccessMemory(store());
+    memory.recordToolResult("session-batch", "mcp:claude-fc:firecrawl_scrape", {
+      url: "https://x.com/alice/status/1",
+    }, { content: [{ type: "text", text: "tweet body" }] });
+    memory.recordToolResult("session-batch", "mcp:claude-exa:web_fetch_exa", {
+      urls: ["https://x.com/alice/status/1", "https://help.openai.com/"],
+    }, {
+      isError: false,
+      content: [{
+        type: "text",
+        text: "# OpenAI Help\nURL: https://help.openai.com/\n\nBody\n\nError fetching https://x.com/alice/status/1: SOURCE_NOT_AVAILABLE",
+      }],
+    });
+
+    const xContext = memory.context("session-batch", "读 https://x.com/alice/status/2");
+    expect(xContext).toContain('name="x.com" preferred-route="direct_web" preferred-tool="firecrawl_scrape"');
+    expect(xContext).toContain('route="Direct web fetch" status="failed" reason="blocked or unavailable" tool="web_fetch_exa"');
+    expect(xContext).not.toContain('status="ok" tool="web_fetch_exa"');
+    // 同批次中成功的域名仍然记录为 ok
+    const helpContext = memory.context("session-batch", "看 https://help.openai.com/docs");
+    expect(helpContext).toContain('name="help.openai.com" preferred-route="direct_web" preferred-tool="web_fetch_exa"');
+
+    // 当原本的 preferred-tool 后来失败时，不再推荐该失效工具
+    memory.recordToolResult("session-batch", "mcp:claude-fc:firecrawl_scrape", {
+      url: "https://x.com/alice/status/3",
+    }, { isError: true, content: [{ type: "text", text: "currently not supported" }] });
+    const demoted = memory.context("session-batch", "读 https://x.com/alice/status/4");
+    expect(demoted).not.toContain('preferred-tool="firecrawl_scrape"');
+  });
 });

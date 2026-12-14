@@ -1,7 +1,8 @@
-import { runtimeError, runtimeErrorInfo } from "./runtime-localization";
+import { runtimeError, runtimeErrorInfo, runtimeText } from "./runtime-localization";
 import { composerRuntimePrompt, type RuntimeCommand, type RuntimeEvent, type WorkspaceInfo } from "@qone/protocol";
 import path from "node:path";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { qoneChatsDir } from "@qone/shared";
 import { listWorkspaceFiles, readWorkspaceFile, workspaceGit, workspaceDiff } from "./workspace.js";
 import { readFilePreview } from "./file-preview.js";
 import { subagentInfo } from "./subagent-runner.js";
@@ -10,6 +11,10 @@ import { artifactInfo } from "./file-delivery.js";
 import { sessionBusyError, sessionHasActiveRun, truncateSessionFromMessage } from "./runtime-commands.js";
 import type { runtimeCommandServices } from "./index.js";
 import { goalContinuationPrompt } from "./goal-policy.js";
+
+// The built-in chats workspace is named in the requesting client's language.
+const workspaceInfo = (workspace: WorkspaceInfo): WorkspaceInfo =>
+  workspace.path === qoneChatsDir() ? { ...workspace, kind: "chats", name: runtimeText("workspace.chats") } : workspace;
 
 export async function handleSessionCommand(cmd: RuntimeCommand, services: ReturnType<typeof runtimeCommandServices>): Promise<boolean> {
   switch (cmd.type) {
@@ -460,9 +465,16 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       }
       return true;
 
-    case "workspace.list":
-      services.send({ type: "workspace.list", workspaces: services.workspaceRepo.list() as WorkspaceInfo[] });
+    case "workspace.list": {
+      // Chats without an imported project run in a built-in workspace that is created on demand.
+      const chatsPath = qoneChatsDir();
+      if (!services.workspaceRepo.list().some((workspace) => workspace.path === chatsPath)) {
+        mkdirSync(chatsPath, { recursive: true });
+        services.projectResources.project(services.workspaceRepo.upsert("Chats", chatsPath) as WorkspaceInfo);
+      }
+      services.send({ type: "workspace.list", workspaces: services.workspaceRepo.list().map(workspaceInfo) });
       return true;
+    }
 
     case "workspace.upsert": {
       const workspacePath = path.resolve(cmd.path);
@@ -470,7 +482,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "error", requestId: cmd.requestId, message: `workspace directory does not exist: ${cmd.path}` });
         return true;
       }
-      const workspace = services.workspaceRepo.upsert(cmd.name, workspacePath) as WorkspaceInfo;
+      const workspace = workspaceInfo(services.workspaceRepo.upsert(cmd.name, workspacePath));
       services.projectResources.project(workspace);
       services.send({ type: "workspace.updated", workspace });
       return true;
@@ -478,7 +490,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
 
     case "workspace.rename": {
       try {
-        const workspace = services.workspaceRepo.rename(cmd.workspaceId, cmd.name) as WorkspaceInfo;
+        const workspace = workspaceInfo(services.workspaceRepo.rename(cmd.workspaceId, cmd.name));
         services.projectResources.project(workspace);
         services.send({ type: "workspace.renamed", workspace });
       } catch (error) {

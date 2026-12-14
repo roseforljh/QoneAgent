@@ -558,6 +558,7 @@ export interface WorkspaceInfo {
   path: string;
   createdAt: number;
   updatedAt: number;
+  kind?: "chats"; // Built-in workspace for chats without an imported project.
 }
 
 export interface WorkspaceFileInfo {

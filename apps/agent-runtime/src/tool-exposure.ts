@@ -6,6 +6,7 @@ const REACH_TOOLS = new Set(["qone_bilibili_search", "qone_youtube_search", "qon
 const REACH: Namespace = { name: "reach", description: "Public web data without a browser: GitHub API, V2EX, Bilibili and YouTube search, RSS feeds, podcast transcription" };
 const APP_MEDIA: Namespace = { name: "app_media", description: "Download, inspect and list videos from Douyin, Bilibili, YouTube and other video apps" };
 const MEMORY_EXPLORE: Namespace = { name: "memory_explore", description: "Browse living topic pages (list_pages, read_page) and run time-bounded or token-budgeted memory search (since, until, max_tokens)" };
+const OUTPUT_SEARCH: Namespace = { name: "output_search", description: "Search indexed oversized tool outputs by keyword (qone_spill_search) using SQLite FTS5 + BM25" };
 const BROWSER: Namespace = { name: "browser", description: "Qone built-in browser and OpenCLI site adapters — use only when web search, direct URL fetch, or service MCPs cannot cover login, anti-bot, or interactive rendering" };
 // 已连接的通用网页搜索/抓取 MCP 核心工具直接声明，避免模型因搜不到工具而默认打开浏览器。
 // 数组顺序即优先级：搜索、抓取各只直接声明一个，其余同类工具延迟加载，避免每次请求重复携带多套大 schema。
@@ -85,6 +86,7 @@ export function namespaceFor(tool: ToolDefinition, servers?: Namespace, directWe
   if (isBuiltInBrowserToolName(tool.name)) return BROWSER;
   if (REACH_TOOLS.has(tool.name)) return REACH;
   if (tool.name === "qone_memory_explore") return MEMORY_EXPLORE;
+  if (tool.name === "qone_spill_search") return OUTPUT_SEARCH;
   if (tool.name.startsWith("qone_douyin_") || tool.name.startsWith("qone_app_")) return APP_MEDIA;
   if (tool.name.startsWith("server_") && servers) return servers;
   return undefined;

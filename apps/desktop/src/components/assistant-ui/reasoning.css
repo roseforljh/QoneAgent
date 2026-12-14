@@ -1,7 +1,7 @@
 .q-reasoning { min-width: 0; padding-block: .125rem; color: var(--muted-foreground); }
 .q-reasoning-trigger,
 .q-reasoning-static {
-  max-inline-size: min(100%, 42rem);
+  max-inline-size: 100%;
   display: inline-flex; align-items: center; gap: .375rem; padding: .125rem 0;
   font-size: 13px; font-weight: 500; background: transparent; text-align: start;
 }

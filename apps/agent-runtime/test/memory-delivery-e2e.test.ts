@@ -149,8 +149,11 @@ test("scoped preference deltas and explicit continuation preserve serialized req
     expect(JSON.stringify(other)).not.toContain("A_UPDATED_PREFERENCE");
     expect(JSON.stringify(other)).not.toContain("EDITED_PREFERENCE");
     expect(JSON.stringify(other)).not.toContain("AUTOMATIC_PREFERENCE");
-    const wrong = await runtime.request({ type: "session.create", requestId: "wrong", workspaceId: b!.id, resumeFrom: oldA.id }, "error", (event) => event.requestId === "wrong");
-    expect(wrong).toMatchObject({ type: "error" });
+    const missing = await runtime.request({ type: "session.create", requestId: "missing", workspaceId: b!.id, resumeFrom: "non-existent-session" }, "error", (event) => event.requestId === "missing");
+    expect(missing).toMatchObject({ type: "error" });
+    // 允许跨项目显式续接历史会话摘要
+    const crossResume = await runtime.request({ type: "session.create", requestId: "cross-resume", workspaceId: b!.id, resumeFrom: oldA.id }, "session.created");
+    expect(crossResume.session.workspaceId).toBe(b!.id);
     const resume = await runtime.request({ type: "session.create", requestId: "resume", workspaceId: a!.id, resumeFrom: oldA.id }, "session.created");
     await runtime.close(); runtime = start(directory, database);
     await runtime.request({ type: "secret.set", requestId: "restarted-key", key: "model.apiKey:local", value: "local-fixture" }, "secret.saved");
@@ -171,7 +174,10 @@ test("scoped preference deltas and explicit continuation preserve serialized req
     expect(lookup).toHaveLength(2);
     assertPrefix(lookup[1]!, lookup[0]!);
     expect(JSON.stringify(lookup[1]!.messages.at(-1))).toContain("EVIDENCE_ONLY_A");
-    expect(JSON.stringify(lookup[1]!.messages.at(-1))).not.toContain("EVIDENCE_ONLY_B");
+    // 跨项目历史搜索也能召回其他项目的匹配会话，同时同项目会话排在前面
+    const lookupText = JSON.stringify(lookup[1]!.messages.at(-1));
+    expect(lookupText).toContain("EVIDENCE_ONLY_B");
+    expect(lookupText.indexOf("EVIDENCE_ONLY_A")).toBeLessThan(lookupText.indexOf("EVIDENCE_ONLY_B"));
     await runtime.request({ type: "session.compact", requestId: "compact", sessionId: resume.session.id, model: "local/m" }, "session.compacted");
     const afterCompaction = await turn(resume.session.id, "Continue after compaction");
     expect(latest(afterCompaction)).toContain("A_UPDATED_PREFERENCE");

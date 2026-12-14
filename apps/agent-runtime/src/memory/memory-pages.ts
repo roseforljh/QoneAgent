@@ -68,7 +68,8 @@ export function applyPageUpdates(
     const validIds = [...new Set(rawSources.filter((id): id is string => typeof id === "string" && sources.has(id)))];
     const workspaces = new Set(validIds.map((id) => sources.get(id)?.workspaceId).filter(Boolean));
     const scope = typeof item.scope === "string" ? item.scope : undefined;
-    const workspaceId = scope === "global"
+    // 一旦主题页融合了多个项目来源或显式标为 global，自动升级为跨项目主题页。
+    const workspaceId = scope === "global" || workspaces.size > 1
       ? undefined
       : workspaces.size === 1 ? [...workspaces][0] : bySlug.get(slug)?.workspaceId;
 

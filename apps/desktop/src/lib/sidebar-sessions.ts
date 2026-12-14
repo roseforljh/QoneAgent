@@ -8,6 +8,9 @@ export function isSidebarSessionRunning(state: Pick<AgentState, "runningSessionI
 }
 
 /** The latest chats by user activity across every project, newest first. */
+/** Chats listed under "Recent" in the expanded sidebar and the collapsed rail. */
+export const RECENT_SIDEBAR_SESSION_LIMIT = 5;
+
 export function recentSidebarSessions<T extends Pick<SessionInfo, "updatedAt" | "lastUserMessageAt" | "createdAt">>(sessions: readonly T[], limit: number): T[] {
   return [...sessions].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a) || b.createdAt - a.createdAt).slice(0, limit);
 }

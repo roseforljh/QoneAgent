@@ -9,7 +9,7 @@ import sidebarIcon from "../../assets/codex-icons/sidebar-light-16.svg";
 import gearIcon from "../../assets/codex-icons/gear-light-16.svg";
 import { ThreadListNew } from "./thread-list";
 import { TooltipIconButton } from "./tooltip-icon-button";
-import { SidebarProjectsPopover } from "./sidebar-projects-popover";
+import { SidebarChatsPopover, SidebarProjectsPopover, SidebarRecentPopover } from "./sidebar-projects-popover";
 import "./collapsed-sidebar.css";
 
 export function CollapsedSidebar({ collapsed, onOpenSidebar, onOpenSettings }: {
@@ -52,7 +52,11 @@ export function CollapsedSidebar({ collapsed, onOpenSidebar, onOpenSettings }: {
         >
           <AnimatedSidebarIcon kind="schedule" />
         </Link>
-        {collapsed && <SidebarProjectsPopover />}
+        {collapsed && <>
+          <SidebarRecentPopover />
+          <SidebarChatsPopover />
+          <SidebarProjectsPopover />
+        </>}
       </nav>
       <div className="mt-auto flex justify-center py-2">
         <TooltipIconButton tooltip={t("common.settings")} onClick={onOpenSettings} className="q-sidebar-rail-action">

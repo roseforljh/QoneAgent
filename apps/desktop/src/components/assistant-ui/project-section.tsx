@@ -9,7 +9,7 @@ import folderIcon from "../../assets/codex-icons/folder-light-16.svg";
 import folderOpenIcon from "../../assets/codex-icons/folder-open-light-16.svg";
 import plusIcon from "../../assets/codex-icons/plus-md-light-16.svg";
 import { memo, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
-import { createSidebarSessionsSelector, isSidebarSessionRunning, recentSidebarSessions } from "../../lib/sidebar-sessions";
+import { createSidebarSessionsSelector, isSidebarSessionRunning, RECENT_SIDEBAR_SESSION_LIMIT, recentSidebarSessions } from "../../lib/sidebar-sessions";
 import { SidebarContextMenu, SidebarEntityMenu, SidebarMenu } from "./sidebar-menu";
 import { useLocale } from "../../localization";
 import { groupProjectSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences } from "../../lib/sidebar-preferences";
@@ -231,7 +231,6 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = me
   );
 });
 
-const RECENT_SESSION_LIMIT = 5;
 const DEFAULT_EXPANDED_SECTIONS = ["pinned", "recent", "projects", "chats"];
 
 interface ProjectGroupProps {
@@ -243,9 +242,11 @@ interface ProjectGroupProps {
   emptyText: string;
   leadingSessions?: SessionInfo[];
   actions?: ReactNode;
+  /** Replaces the default session and project rows. */
+  children?: ReactNode;
 }
 
-const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = [], actions }) => {
+const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = [], actions, children }) => {
   const expandedSectionIds = useSidebarPreferences((s) => s.expandedSectionIds);
   const expandedStateInitialized = useSidebarPreferences((s) => s.sectionExpandedStateInitialized);
   const setSectionExpanded = useSidebarPreferences((s) => s.setSectionExpanded);
@@ -264,6 +265,7 @@ const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId
         {open && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="flex flex-col gap-0.5 pb-1">
+              {children ?? <>
               <AnimatePresence initial={false} mode="popLayout">
                 {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} />)}
                 {workspaces.map((workspace) => (
@@ -271,6 +273,7 @@ const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId
                 ))}
               </AnimatePresence>
               {workspaces.length === 0 && leadingSessions.length === 0 && <p className="q-sidebar-empty text-muted-foreground px-2.5 py-1 text-xs">{emptyText}</p>}
+              </>}
             </div>
           </motion.div>
         )}
@@ -286,18 +289,23 @@ export const ProjectSection: FC = () => {
   const sessions = useStore((s) => selectSidebarSessions(s.sessions));
   const pinnedWorkspaceIds = useStore((s) => s.pinnedWorkspaceIds);
   const chooseWorkspace = useStore((s) => s.chooseWorkspace);
+  const newSessionInWorkspace = useStore((s) => s.newSessionInWorkspace);
   const [sectionMenuOpen, setSectionMenuOpen] = useState(false);
+  const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
   const sidebarPreferences = useSidebarPreferences();
-  const { pinned, regular, sessionGroups } = useMemo(() => {
+  const { chats, pinned, regular, sessionGroups } = useMemo(() => {
     const pinnedWorkspaceSet = new Set(pinnedWorkspaceIds);
-    const orderedWorkspaces = sortSidebarWorkspaces(workspaces, sidebarPreferences.workspaceOrder);
+    // The built-in chats workspace has its own section; its chats group with unassigned ones.
+    const projects = workspaces.filter((workspace) => workspace.kind !== "chats");
+    const orderedWorkspaces = sortSidebarWorkspaces(projects, sidebarPreferences.workspaceOrder);
     return {
+      chats: workspaces.find((workspace) => workspace.kind === "chats"),
       pinned: orderedWorkspaces.filter((workspace) => pinnedWorkspaceSet.has(workspace.id)),
       regular: orderedWorkspaces.filter((workspace) => !pinnedWorkspaceSet.has(workspace.id)),
-      sessionGroups: groupProjectSidebarSessions(sessions, workspaces.map((workspace) => workspace.id), sidebarPreferences),
+      sessionGroups: groupProjectSidebarSessions(sessions, projects.map((workspace) => workspace.id), sidebarPreferences),
     };
   }, [workspaces, sessions, pinnedWorkspaceIds, sidebarPreferences]);
-  const recent = useMemo(() => recentSidebarSessions(sessions, RECENT_SESSION_LIMIT), [sessions]);
+  const recent = useMemo(() => recentSidebarSessions(sessions, RECENT_SIDEBAR_SESSION_LIMIT), [sessions]);
   return (
     <div className="flex flex-col gap-4">
       {(pinned.length > 0 || sessionGroups.pinned.length > 0) && (
@@ -307,6 +315,20 @@ export const ProjectSection: FC = () => {
       {recent.length > 0 && (
         <ProjectGroup sectionId="recent" label={t("sidebar.recentSection")} workspaces={[]}
           sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={recent} emptyText="" />
+      )}
+      {(chats || sessionGroups.unassigned.length > 0) && (
+        <ProjectGroup sectionId="chats" label={t("sidebar.chats")} workspaces={[]} sessionsByWorkspace={sessionGroups.byWorkspace} emptyText=""
+          actions={chats && (
+            <div className={cn("q-sidebar-section-actions flex shrink-0 items-center gap-1 pr-1", chatsMenuOpen && "is-open")}>
+              <SidebarMenu trigger="more" onOpenChange={setChatsMenuOpen} />
+              <button type="button" className="text-muted-foreground hover:text-foreground grid size-6 place-items-center rounded-md"
+                aria-label={t("sidebar.newChat")} title={t("sidebar.newChat")} onClick={() => newSessionInWorkspace(chats.id)}>
+                <CodexIcon src={plusIcon} className="size-3.5" />
+              </button>
+            </div>
+          )}>
+          <ProjectSessions workspaceId={chats?.id ?? "unassigned"} sessions={sessionGroups.unassigned} />
+        </ProjectGroup>
       )}
       <ProjectGroup sectionId="projects" dragGroup="session:projects" label={t("sidebar.projects")} workspaces={regular}
         sessionsByWorkspace={sessionGroups.byWorkspace} emptyText={t("sidebar.noProjects")}
@@ -319,10 +341,6 @@ export const ProjectSection: FC = () => {
             </button>
           </div>
         } />
-      {sessionGroups.unassigned.length > 0 && (
-        <ProjectGroup sectionId="chats" dragGroup="session:unassigned" label={t("sidebar.chats")} workspaces={[]}
-          sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={sessionGroups.unassigned} emptyText="" />
-      )}
     </div>
   );
 };

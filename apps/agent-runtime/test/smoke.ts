@@ -109,8 +109,10 @@ try {
   const sessions = db.query("SELECT title, workspace_id AS workspaceId FROM sessions").all() as { title: string; workspaceId: string | null }[];
   const workspaces = db.query("SELECT id, path FROM workspaces").all() as { id: string; path: string }[];
   if (sessions.length !== 3 || !sessions.some((session) => session.title === "legacy-unassigned") || !sessions.some((session) => session.title === "legacy-orphan")) throw new Error("legacy sessions were deleted or invalid sessions were inserted");
-  if (sessions.find((session) => session.title === "smoke")?.workspaceId !== workspaces[0]?.id) throw new Error("new session was not bound to the workspace");
-  if (workspaces.length !== 1 || workspaces[0]?.path !== sandbox) throw new Error("smoke workspace was not isolated");
+  const smokeWorkspace = workspaces.find((workspace) => workspace.path === sandbox);
+  if (sessions.find((session) => session.title === "smoke")?.workspaceId !== smokeWorkspace?.id) throw new Error("new session was not bound to the workspace");
+  // workspace.list adds the built-in chats workspace inside the isolated data directory.
+  if (workspaces.length !== 2 || !workspaces.some((workspace) => workspace.path === path.join(sandbox, "chats"))) throw new Error("smoke workspace was not isolated");
 } finally {
   db.close();
 }

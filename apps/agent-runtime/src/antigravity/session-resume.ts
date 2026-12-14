@@ -16,6 +16,8 @@ export interface AcpSessionRecord {
   syncedAt: number;
   /** Hash of the on-demand tool catalog this ACP session last received. */
   catalogKey?: string;
+  /** Hash of the web access route memory this ACP session last received. */
+  webContextKey?: string;
   /** agy's last reported context window usage, shown until the resumed session reports again. */
   contextUsage?: { tokens: number; contextWindow: number };
 }
@@ -34,6 +36,7 @@ export function toSessionRecord(slot: {
   ownRunIds: Set<string>;
   syncedAt: number;
   catalogKey?: string;
+  webContextKey?: string;
   contextUsage?: AcpSessionRecord["contextUsage"];
 }): AcpSessionRecord {
   return {
@@ -42,6 +45,7 @@ export function toSessionRecord(slot: {
     ownRunIds: [...slot.ownRunIds].slice(-MAX_REMEMBERED_RUN_IDS),
     syncedAt: slot.syncedAt,
     ...(slot.catalogKey ? { catalogKey: slot.catalogKey } : {}),
+    ...(slot.webContextKey ? { webContextKey: slot.webContextKey } : {}),
     ...(slot.contextUsage ? { contextUsage: slot.contextUsage } : {}),
   };
 }

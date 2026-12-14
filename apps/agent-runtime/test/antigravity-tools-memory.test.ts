@@ -86,7 +86,9 @@ test("catalog, Qone.md and memory reach agy once and only again when they change
     const sent = retained.some((raw) => (raw as { qoneMemoryPreferences?: object }).qoneMemoryPreferences);
     return sent ? undefined : { text: "<qone-memory>\npreferences: {\"p1\":\"reply briefly\"}\n</qone-memory>", preferences: { p1: { scope: "global" as const, text: "reply briefly" } } };
   };
-  const base = { model: "antigravity/m", cwd: os.tmpdir(), eventSessionId: "s", permissionMode: "full" as const, toolCatalog: catalog, memoryAddition };
+  const webV1 = '<qone-web-access-memory><host name="x.com"><attempt route="Direct web fetch" status="failed" tool="web_fetch_exa" /></host></qone-web-access-memory>';
+  const webV2 = '<qone-web-access-memory><host name="x.com" preferred-route="direct_web" preferred-tool="firecrawl_scrape"><attempt route="Direct web fetch" status="ok" tool="firecrawl_scrape" /></host></qone-web-access-memory>';
+  const base = { model: "antigravity/m", cwd: os.tmpdir(), eventSessionId: "s", permissionMode: "full" as const, toolCatalog: catalog, webContext: webV1, memoryAddition };
   try {
     await runtime.run("s", "first", { ...base, runId: "r1" });
     const userRaw = pushed.find((event) => event.type === "message.completed" && event.payload.message?.role === "user")?.payload.message;
@@ -96,16 +98,19 @@ test("catalog, Qone.md and memory reach agy once and only again when they change
     const history = [{ id: "u1", role: "user", content: "first", runId: "r1", createdAt: 1, rawMessage: userRaw }] as never;
     await runtime.run("s", "second", { ...base, runId: "r2", history });
     qoneMd = "## Qone.md\n\nrule two";
-    await runtime.run("s", "third", { ...base, runId: "r3", history, toolCatalog: formatDeferredToolCatalog("- mcp_notes: MCP server notes") });
+    await runtime.run("s", "third", { ...base, runId: "r3", history, toolCatalog: formatDeferredToolCatalog("- mcp_notes: MCP server notes"), webContext: webV2 });
   } finally { await runtime.disposeAll(); }
 
   const log = await calls();
   const prompts = log.filter((call) => call.method === "session/prompt").map(promptText);
   expect(prompts[0]).toContain("mcp_qone_tool_search");
+  expect(prompts[0]).toContain("<qone-web-access-memory>");
   expect(prompts[0]).toContain("<qone-memory>");
   expect(prompts[1]).not.toContain("<on-demand-tools>");
+  expect(prompts[1]).not.toContain("<qone-web-access-memory>");
   expect(prompts[1]).not.toContain("<qone-memory>");
   expect(prompts[2]).toContain("mcp_notes");
+  expect(prompts[2]).toContain("firecrawl_scrape");
   expect(retainedSeen[0]).toEqual([]);
   expect(retainedSeen[1]).toHaveLength(1);
   // Qone.md travels in agy's own system prompt; editing it resumes the same ACP session with the new text.

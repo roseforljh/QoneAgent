@@ -41,7 +41,7 @@ import { WebAccessMemory, type WebAccessObservation } from "./web-access-memory.
 
 
 import { normalizeSubagentConfig } from "./subagents.js";
-import { automaticCompactionBoundary, restoreCompactedContext, type SessionCompactionCheckpoint } from "./session-compaction.js";
+import { automaticCompactionBoundary, restoreCompactedContext, withDeterministicCompactionSnapshot, type SessionCompactionCheckpoint } from "./session-compaction.js";
 import { registerSubagentDispatcher, subagentInfo } from "./subagent-runner.js";
 import { createSubagentPublisher } from "./subagent-publisher.js";
 import { SubagentNotificationCoordinator } from "./subagent-notifications.js";
@@ -413,13 +413,17 @@ const adapter = new PiAdapter((event) => eventBus.emit({
       if (!value) return undefined;
       try { return JSON.parse(value); } catch { return undefined; }
     };
-    const history: WebAccessObservation[] = toolCallRepo.listWebAccessBySession(sessionId)
-      .map((call) => ({
+    const toObservations = (rows: ReturnType<typeof toolCallRepo.listWebAccessBySession>): WebAccessObservation[] =>
+      rows.map((call) => ({
         toolName: call.toolName,
         args: parse(call.arguments),
         result: parse(call.resultSummary),
         at: call.completedAt ?? call.startedAt ?? undefined,
       }));
+    if (task && /https?:\/\//i.test(task) && !webAccessMemory.hasGlobalMemory()) {
+      webAccessMemory.seedGlobal(toObservations(toolCallRepo.listRecentWebAccess()));
+    }
+    const history = toObservations(toolCallRepo.listWebAccessBySession(sessionId));
     return webAccessMemory.context(sessionId, task, history);
   },
   memoryContext: (sessionId, message, modelName) => memory.context(sessionId, message, modelName),
@@ -482,7 +486,8 @@ const adapter = new PiAdapter((event) => eventBus.emit({
     }));
     const boundary = automaticCompactionBoundary(history, runId, initialUserMessageSeen.has(runId), assistantRawMessagesByRun.get(runId)?.length ?? 0);
     if (!boundary) throw new Error("Could not locate the compacted session's history boundary");
-    settingsRepo.set(`compaction:${sessionId}`, { ...boundary, context } satisfies SessionCompactionCheckpoint);
+    const enriched = withDeterministicCompactionSnapshot(context, { toolCalls: toolCallRepo.listBySession(sessionId), messages: history });
+    settingsRepo.set(`compaction:${sessionId}`, { ...boundary, context: enriched } satisfies SessionCompactionCheckpoint);
     messageRepo.pruneCompactedRawMessages(sessionId, boundary.throughMessageId);
   },
   onCustomEntry: (sessionId, entry) => {

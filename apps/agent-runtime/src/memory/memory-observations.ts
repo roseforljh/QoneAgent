@@ -115,13 +115,23 @@ export function applyObservationUpdates(
       }
       const nextTopic = typeof item.topic === "string" && item.topic.trim() ? normalizeTopic(item.topic) : prev.topic;
       const merged = mergeEvidence(prev.evidence, evidence);
-      const nextWorkspace = prev.workspaceId
-        ?? (workspaces.size === 1 ? [...workspaces][0] : undefined);
+      const scope = typeof item.scope === "string" ? item.scope : undefined;
+      // 合并既有证据与新证据的项目归属：一旦横跨多个项目或显式标为 global，自动升级为跨项目观察。
+      const allWorkspaces = new Set<string>();
+      if (prev.workspaceId) allWorkspaces.add(prev.workspaceId);
+      for (const ev of merged.evidence) {
+        const ws = sources.get(ev.id)?.workspaceId;
+        if (ws) allWorkspaces.add(ws);
+      }
+      for (const ws of workspaces) if (ws) allWorkspaces.add(ws);
+      const nextWorkspace = scope === "global" || allWorkspaces.size > 1
+        ? undefined
+        : allWorkspaces.size === 1 ? [...allWorkspaces][0] : prev.workspaceId;
       byId.set(prev.id, {
         ...prev,
         topic: nextTopic,
         content: nextContent,
-        workspaceId: nextWorkspace,
+        ...(nextWorkspace ? { workspaceId: nextWorkspace } : { workspaceId: undefined }),
         evidence: merged.evidence,
         proofCount: Math.max(prev.proofCount + merged.added, merged.evidence.length),
         updatedAt: Math.max(prev.updatedAt, now),

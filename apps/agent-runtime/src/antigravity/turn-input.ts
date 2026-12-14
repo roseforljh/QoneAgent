@@ -11,6 +11,7 @@ export interface TurnDeliveryState {
   syncedHistoryKeys: Set<string>;
   syncedAt: number;
   catalogKey?: string;
+  webContextKey?: string;
 }
 
 export interface TurnInputOptions {
@@ -19,6 +20,8 @@ export interface TurnInputOptions {
   extraContext?: string;
   /** On-demand tool namespaces; sent when the ACP session has not seen this exact catalog. */
   toolCatalog?: string;
+  /** Web access route memory; sent when the ACP session has not seen this exact snapshot. */
+  webContext?: string;
   /** Qone memory preferences/continuation, given what this ACP session already received. */
   memoryAddition?: (retained: readonly unknown[]) => MemoryAddition | undefined;
   hasAttachments: boolean;
@@ -45,6 +48,13 @@ export function buildTurnInput(state: TurnDeliveryState, opts: TurnInputOptions,
     state.catalogKey = key;
   }
 
+  let webContext = "";
+  if (opts.webContext) {
+    const key = keyOf(opts.webContext);
+    if (isNew || state.webContextKey !== key) webContext = opts.webContext;
+    state.webContextKey = key;
+  }
+
   // A new ACP session has seen no memory block; a continuing one saw those of its own runs.
   const retained = isNew ? [] : (opts.history ?? [])
     .filter((msg) => {
@@ -59,7 +69,7 @@ export function buildTurnInput(state: TurnDeliveryState, opts: TurnInputOptions,
   const userMessage = addition && !opts.hasAttachments
     ? { role: "user", content: userText, timestamp: Date.now(), ...(addition.preferences && { qoneMemoryPreferences: addition.preferences }) }
     : undefined;
-  return { text: [opts.extraContext?.trim(), catalog, historyBlock, userText].filter(Boolean).join("\n\n"), userMessage };
+  return { text: [opts.extraContext?.trim(), catalog, webContext, historyBlock, userText].filter(Boolean).join("\n\n"), userMessage };
 }
 
 /** ACP prompt blocks: the turn text, inline images when agy accepts them, otherwise attachment paths. */

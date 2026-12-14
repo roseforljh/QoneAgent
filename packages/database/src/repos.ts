@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { sessions, messages, runs, subagentRuns, subagentNotifications, subagentMessages, turns, toolCalls, workspaces, events, artifacts, plugins, skills, goals, goalEvents } from "./schema.js";
 import type { Db } from "./index.js";
-import { loadSearchableSessions, notifyMessageInserted, searchSessionMessages } from "./search-index.js";
+import { loadSearchableSessions, notifyMessageInserted, searchConversationsRanked, searchSessionMessages, type MemoryConversationSearchOptions } from "./search-index.js";
 import { persistedToolResult, type AgentCommunicationInfo, type CompactionMarkerInfo, type AssistantMessagePart, type GoalInfo, type GoalStatus, type MessageAttachmentInfo, type QueueItemInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentNotificationInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
 
 export { TeamRepo } from "./team-repo.js";
@@ -32,7 +32,7 @@ export class SessionRepo {
   }
 
   /** Stream only search text; retain Unicode folding without loading transcripts. */
-  search(query: string, limit = 50, scope?: { workspaceId: string; excludeId: string; since?: number; until?: number }) {
+  search(query: string, limit = 50, scope?: { workspaceId?: string; excludeId: string; since?: number; until?: number }) {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle || limit <= 0) return [];
     const tokens = [...new Set(needle.split(/\s+/u).filter((token) => token.length > 0))];
@@ -58,6 +58,11 @@ export class SessionRepo {
     }
     searchSessionMessages(this.db.$client, rows, ranks, results, matched, tokens, matchesText, limit, scope);
     return results.map(({ score: _score, ...item }) => item);
+  }
+
+  /** 面向 AI 记忆的跨项目关键词检索：按中英文分词覆盖度与 IDF 全量排选候选会话并提取最佳消息片段。 */
+  searchForMemory(query: string, options: MemoryConversationSearchOptions) {
+    return searchConversationsRanked(this.db.$client, query, options);
   }
 
   touch(id: string) {
@@ -764,6 +769,26 @@ export class ToolCallRepo {
         sql`(${toolCalls.toolName} LIKE 'qone_douyin_%' OR ${toolCalls.toolName} IN ('qone_browser_open', 'qone_browser_extract', 'qone_browser_screenshot', 'qone_browser_click', 'qone_browser_get', 'qone_opencli_run') OR (${toolCalls.toolName} LIKE 'mcp:%' AND ${toolCalls.arguments} LIKE '%http%'))`,
       ))
       .orderBy(toolCalls.startedAt).all();
+  }
+
+  /** 查询近期自带 URL 的网页访问工具记录，用于首次初始化跨会话域名路由记忆（不含依赖会话状态的无参浏览器操作）。 */
+  listRecentWebAccess(limit = 400) {
+    return this.db.select({
+      toolName: toolCalls.toolName,
+      arguments: toolCalls.arguments,
+      resultSummary: toolCalls.resultSummary,
+      status: toolCalls.status,
+      startedAt: toolCalls.startedAt,
+      completedAt: toolCalls.completedAt,
+    }).from(toolCalls)
+      .where(and(
+        inArray(toolCalls.status, ["success", "failed"]),
+        sql`(${toolCalls.toolName} LIKE 'qone_douyin_%' OR ${toolCalls.toolName} IN ('qone_browser_open', 'qone_opencli_run') OR (${toolCalls.toolName} LIKE 'mcp:%' AND ${toolCalls.arguments} LIKE '%http%'))`,
+      ))
+      .orderBy(desc(toolCalls.startedAt), desc(sql`rowid`))
+      .limit(limit)
+      .all()
+      .reverse();
   }
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { closeDb, ConfigFile, EventRepo, MessageRepo, openDb, PreferencesRepo, RunRepo, SessionRepo, SettingsRepo, ToolCallRepo } from "../src/index";
+import { closeDb, ConfigFile, EventRepo, MessageRepo, openDb, PreferencesRepo, RunRepo, SessionRepo, SettingsRepo, ToolCallRepo, WorkspaceRepo } from "../src/index";
 import { persistedToolResult, toolFileChanges } from "@qone/protocol";
 
 describe("disk I/O hygiene", () => {
@@ -78,8 +78,12 @@ describe("disk I/O hygiene", () => {
       toolCalls.finish(t3.id, "success", { ok: true });
       const t4 = toolCalls.start(run.id, "mcp:db:query_rows", { table: "users" }, "c4");
       toolCalls.finish(t4.id, "success", { rows: [] });
+      const t5 = toolCalls.start(run.id, "qone_browser_extract", {}, "c5");
+      toolCalls.finish(t5.id, "success", { text: "body" });
       const web = toolCalls.listWebAccessBySession(session.id);
-      expect(web.map((t) => t.toolName)).toEqual(["qone_browser_open", "mcp:exa:web_fetch_exa"]);
+      expect(web.map((t) => t.toolName)).toEqual(["qone_browser_open", "mcp:exa:web_fetch_exa", "qone_browser_extract"]);
+      const recent = toolCalls.listRecentWebAccess();
+      expect(recent.map((t) => t.toolName)).toEqual(["qone_browser_open", "mcp:exa:web_fetch_exa"]);
     } finally {
       closeDb(db);
     }
@@ -149,6 +153,50 @@ describe("disk I/O hygiene", () => {
         closeDb(reopened);
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("searchForMemory matches cross-project sessions across messages, handles CJK queries without spaces, and ranks older relevant chats ahead of newer noise", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "qone-search-mem-"));
+    const db = openDb(path.join(dir, "qone.db"));
+    try {
+      const workspaces = new WorkspaceRepo(db);
+      const sessions = new SessionRepo(db);
+      const messages = new MessageRepo(db);
+      const wsA = workspaces.upsert("SimpleNet", path.join(dir, "simplenet"));
+      const wsB = workspaces.upsert("QoneAgent", path.join(dir, "qoneagent"));
+
+      // 老会话：关键词分散在不同消息中，且中英文混写带空格
+      const oldRelevant = sessions.create("俄罗斯节点排查", wsA.id);
+      messages.add(oldRelevant.id, "user", "先检查一下俄罗斯对 CF 的 16KB 限制问题");
+      messages.add(oldRelevant.id, "assistant", "已确认问题，稍后整理部署方案");
+      messages.add(oldRelevant.id, "user", "机器人部署到哪台机器？");
+      messages.add(oldRelevant.id, "assistant", "最终结论：机器人已部署到 412-de 服务器的 /opt/simplenet-bot 目录");
+      db.$client.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(Date.now() - 10 * 86_400_000, oldRelevant.id);
+
+      // 制造 25 个更新的弱相关会话（只顺带提过“限制”），验证老高相关会话不会被按 updated_at 盲截挤掉
+      for (let i = 0; i < 25; i++) {
+        const noise = sessions.create(`日常讨论 ${i}`, wsB.id);
+        messages.add(noise.id, "user", `这个接口有频率限制吗 ${i}`);
+      }
+
+      const active = sessions.create("当前会话", wsB.id);
+      messages.add(active.id, "user", "俄罗斯对 CF 的 16KB 限制 412-de");
+
+      // 1. 中文无空格 + 多余词也能跨项目命中，且排除当前会话
+      const cjkHits = sessions.searchForMemory("俄罗斯CF限制规则", { excludeId: active.id, preferredWorkspaceId: wsB.id, limit: 10 });
+      expect(cjkHits.map((h) => h.session.id)).not.toContain(active.id);
+      expect(cjkHits[0]?.session.id).toBe(oldRelevant.id);
+      expect(cjkHits[0]?.content).toContain("16KB");
+
+      // 2. 跨消息关键词（"16KB" 在第 1 条，"412-de" 在第 4 条）能联合命中并抽出互补片段
+      const crossMsgHits = sessions.searchForMemory("16 KB 412-de 机器人", { excludeId: active.id, preferredWorkspaceId: wsB.id, limit: 10 });
+      expect(crossMsgHits[0]?.session.id).toBe(oldRelevant.id);
+      expect(crossMsgHits[0]?.content).toContain("16KB");
+      expect(crossMsgHits[0]?.content).toContain("412-de");
+    } finally {
+      closeDb(db);
       rmSync(dir, { recursive: true, force: true });
     }
   });

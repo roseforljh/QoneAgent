@@ -319,7 +319,7 @@ const EmptyState: FC<{ canChat: boolean; creatingSession: boolean }> = ({ canCha
     >
       <div className="mx-auto flex w-full q-composer-content flex-col items-stretch gap-5">
         {canChat ? <>
-          {activeWorkspace ? (
+          {activeWorkspace && activeWorkspace.kind !== "chats" ? (
             <WelcomeProjectHeading workspace={activeWorkspace} interactive={!session?.sideChat} />
           ) : (
             <p className="text-center text-xl leading-7 font-normal text-foreground">{t("chat.welcome")}</p>

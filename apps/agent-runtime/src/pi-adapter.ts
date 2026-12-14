@@ -47,6 +47,7 @@ import type { EmbeddedOpenCliRunner } from "./browser-sync.js";
 import { promptPiRun } from "./pi-run-prompt.js";
 import { executionContextExtension, formatAntigravityExecutionEnvironment, stabilizeServerTargets, type ServerExecutionTarget } from "./execution-context.js";
 import { captureCompactedContext } from "./session-compaction.js";
+import { createSpillSearchTool } from "./output-spill-index.js";
 import { failStalledOutput } from "./stream-stall.js";
 import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
@@ -863,7 +864,7 @@ export class PiAdapter {
       ...this.hooks.deliveryTools?.(eventSessionId, workspacePath, () => this.activeRunIds.get(sessionId)) ?? [],
       ...this.hooks.secrets ? [this.hooks.secrets.tool(eventSessionId, workspacePath, scope)] : [],
     ];
-    const internalTools = [...createInternalTools(this.goalBridge, eventSessionId, goalId, goalEpoch, goalRunId), ...memoryTools, ...deliveryTools, ...(backgroundShell ? [backgroundShell.tool(eventSessionId)] : []), ...(isolated?.tools ?? [])];
+    const internalTools = [...createInternalTools(this.goalBridge, eventSessionId, goalId, goalEpoch, goalRunId), ...memoryTools, ...deliveryTools, createSpillSearchTool(), ...(backgroundShell ? [backgroundShell.tool(eventSessionId)] : []), ...(isolated?.tools ?? [])];
     const internalToolNames = new Set(internalTools.map((tool) => tool.name));
     internalToolNames.add("finalize_response");
     const serverTools = mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? [];
@@ -1116,7 +1117,7 @@ export class PiAdapter {
     ];
     const goalTools = createInternalTools(this.goalBridge, eventSessionId, opts.goalId, opts.goalEpoch, runId)
       .filter((tool) => tool.name !== "qone_set_activity_title");
-    const internalTools = [...goalTools, ...memoryTools, ...deliveryTools, ...(isolated?.tools ?? [])];
+    const internalTools = [...goalTools, ...memoryTools, ...deliveryTools, createSpillSearchTool(), ...(isolated?.tools ?? [])];
     const internalToolNames = new Set(internalTools.map((tool) => tool.name));
     const serverTools = opts.mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? [];
 
@@ -1289,6 +1290,7 @@ export class PiAdapter {
         // agy 看不到 Qone 的系统提示词，必须单独下发执行环境，否则模型拿着服务器 IP 自己在本机 ssh/paramiko 直连。
         const serverTargets = serverToolNames.length ? this.hooks.serverTargets?.(opts.serverIds ?? []) ?? [] : [];
         const environment = formatAntigravityExecutionEnvironment({ cwd: workspacePath, serverTools: serverToolNames, servers: serverTargets });
+        const webContext = isolated ? "" : this.hooks.webAccessContext?.(opts.eventSessionId ?? sessionId, message) ?? "";
         const extraContext = [environment, memoryContext].filter(Boolean).join("\n\n") || undefined;
         await this.antigravityRuntime.run(sessionId, message, {
           model: configuredAntigravityModel.id,
@@ -1303,6 +1305,7 @@ export class PiAdapter {
           history,
           extraContext,
           toolCatalog,
+          webContext,
           // Same memory block Pi appends to the user message; `retained` is what this ACP session already saw.
           memoryAddition: memoryAllowed && opts.memoryUserMessage !== undefined && this.hooks.memoryAddition
             ? (retained) => mediaController.signal.aborted ? undefined : this.hooks.memoryAddition!(sessionId, runId, { retained, rules: [readGlobalInstructions()] })

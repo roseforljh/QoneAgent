@@ -87,6 +87,16 @@ export function clampTokenBudget(value?: number): number {
   return Math.max(MIN_SEARCH_TOKEN_BUDGET, Math.min(MAX_SEARCH_TOKEN_BUDGET, Math.floor(value)));
 }
 
+function pushAsciiToken(tokens: string[], token: string): void {
+  tokens.push(token);
+  // 拆分字母与数字粘连词（如 "16kb" -> 补出 "16"、"kb"），避免中英混写与空格写法互搜不到。
+  if (token.length >= 4 && /[a-z]/.test(token) && /\d/.test(token)) {
+    for (const part of token.match(/[a-z]+|\d+/g) ?? []) {
+      if (part.length >= 2) tokens.push(part);
+    }
+  }
+}
+
 function tokenizeFallback(text: string): string[] {
   const tokens: string[] = [];
   const normalized = text.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLocaleLowerCase();
@@ -94,7 +104,7 @@ function tokenizeFallback(text: string): string[] {
   if (!segments) return tokens;
   for (const seg of segments) {
     if (ASCII_TOKEN_RE.test(seg)) {
-      tokens.push(seg);
+      pushAsciiToken(tokens, seg);
       continue;
     }
     const chars = Array.from(seg);
@@ -146,7 +156,7 @@ export function tokenize(text: string): string[] {
         }
       }
       const raw = text.slice(start, i);
-      tokens.push(hasUpper ? raw.toLowerCase() : raw);
+      pushAsciiToken(tokens, hasUpper ? raw.toLowerCase() : raw);
       continue;
     }
     if (isCjkCode(c)) {
