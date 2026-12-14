@@ -1,3 +1,4 @@
+import { sessionById, workspaceById } from "./store-indexes";
 import type { AgentState } from "../store";
 
 // These fields belong to a conversation, never to the selected sidebar item.
@@ -9,7 +10,7 @@ export function emptySessionState() {
     activeRunId: undefined, stoppingRunId: undefined, modelRequest: undefined, executionPhase: undefined, chatRunError: undefined,
     goal: undefined, queueItems: [], queueLoadedSessionId: undefined,
     editingQueueItem: undefined, contextUsage: undefined, contextUsageRequestId: undefined,
-    messagesLoadingSessionId: undefined,
+    messagesLoadingSessionId: undefined, historyBefore: undefined, historyRequestId: undefined,
   } satisfies Partial<AgentState>;
 }
 
@@ -85,7 +86,11 @@ export function switchSessionState(state: AgentState, sessionId?: string): Parti
 type Store = Pick<typeof import("../store").useStore, "getState" | "setState">;
 
 export function conversationSession(state: AgentState, sessionId = state.currentSessionId) {
-  return state.sessions.find((session) => session.id === sessionId) ?? (sessionId ? state.sideChats[sessionId] : undefined);
+  return sessionById(state.sessions, sessionId) ?? (sessionId ? state.sideChats[sessionId] : undefined);
+}
+
+export function conversationWorkspace(state: AgentState) {
+  return workspaceById(state.workspaces, conversationSession(state)?.workspaceId);
 }
 
 export function selectSessionState(state: AgentState, sessionId?: string): AgentState {

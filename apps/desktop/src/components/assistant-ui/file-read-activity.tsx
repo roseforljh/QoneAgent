@@ -1,7 +1,7 @@
 import type { PartState } from "@assistant-ui/react";
 import { useState } from "react";
 import { attachmentFileKind } from "../../lib/attachment-file-kind";
-import { conversationSession } from "../../lib/session-execution-state";
+import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
 import { fileTypeIconInfo } from "../../lib/markdown-file-icon";
 import { openWorkspaceFile, resolveFileReferencePath } from "../../lib/workspace-file-navigation";
@@ -117,10 +117,7 @@ export function FileReadActivityRow({
   const { locale, t } = useLocale();
   const [errorOpen, setErrorOpen] = useState(false);
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const workspace = useConversationStore((state) => {
-    const workspaceId = conversationSession(state)?.workspaceId;
-    return state.workspaces.find((item) => item.id === workspaceId);
-  });
+  const workspace = useConversationStore(conversationWorkspace);
 
   const status = toolActivity(part, call, prepared, messageRunning);
   const running = status === "running" || status === "generating";

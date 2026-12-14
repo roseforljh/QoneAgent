@@ -43,6 +43,7 @@ import { inlineAgentMessages } from "../../lib/agent-communication";
 import { RunFileChangesSummary } from "./run-file-changes-summary";
 import { ComposerLoadingSkeleton, ConversationLoadingSkeleton } from "./loading-skeleton";
 import { useDelayedFlag } from "../../lib/session-prefetch";
+import { ThreadHistory } from "./thread-history";
 import { SessionThreadViewport, ThreadScrollFollower } from "./thread-scroll-follower";
 import { ThreadScrollToBottom } from "./thread-scroll-to-bottom";
 import "./thread-viewport.css";
@@ -51,9 +52,8 @@ import { ComposerQueue } from "./composer-queue";
 import { ComposerGoalBar } from "./composer-goal-bar";
 import { ElicitationPanel } from "../mcp/ElicitationPanel";
 import { useStore } from "../../store";
-import { messageById } from "../../lib/store-indexes";
+import { messageById, workspaceById } from "../../lib/store-indexes";
 import { activeThreadAnchorId, createMessageStructureSelector } from "../../lib/thread-message-structure";
-import { pruneThreadScrollStates } from "../../lib/thread-scroll-state";
 import { useLocale } from "../../localization";
 import { pickNativeAttachmentFiles, pickNativeAttachmentFolder } from "../../lib/native-file-drop";
 import { hasDesktopBridge } from "../../store";
@@ -83,8 +83,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 
 export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const { locale, t } = useLocale();
-  const sessions = useConversationStore((state) => state.sessions);
-  const sideChats = useConversationStore((state) => state.sideChats);
   const session = useConversationStore(conversationSession);
   const workspaces = useConversationStore((state) => state.workspaces);
   const currentSessionId = useConversationStore((state) => state.currentSessionId);
@@ -93,9 +91,6 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const sessionsLoaded = useConversationStore((state) => state.sessionsLoaded);
   const workspacesLoaded = useConversationStore((state) => state.workspacesLoaded);
   const messagesLoadingSessionId = useConversationStore((state) => state.messagesLoadingSessionId);
-  useEffect(() => {
-    if (sessionsLoaded) pruneThreadScrollStates([...sessions.map((session) => session.id), ...Object.keys(sideChats)]);
-  }, [sessions, sideChats, sessionsLoaded]);
   const messageStructure = useMemo(createMessageStructureSelector, []);
   const threadMessages = useAuiState((state) => messageStructure(state.thread.messages));
   const chatRunError = useConversationStore((state) => state.chatRunError);
@@ -196,8 +191,8 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   }, [t, messageRenderState]);
   const canChat = (() => {
     return Boolean(
-      (session?.workspaceId && workspaces.some((workspace) => workspace.id === session.workspaceId)) ||
-      (draftWorkspaceId && workspaces.some((workspace) => workspace.id === draftWorkspaceId)),
+      (session?.workspaceId && workspaceById(workspaces, session.workspaceId)) ||
+      (draftWorkspaceId && workspaceById(workspaces, draftWorkspaceId)),
     );
   })();
   // Project file loading must not unmount the selected conversation's viewport.
@@ -252,6 +247,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
           <ConversationMapAui />
           <div ref={messageListRef} className="q-message-list relative flex w-full min-w-0 shrink-0 flex-col gap-5 pb-7">
             <div data-conversation-rail-content aria-hidden="true" className="pointer-events-none invisible absolute inset-x-0 top-0 mx-auto h-0 w-full q-thread-content" />
+            <ThreadHistory messages={threadMessages} />
             <ThreadPrimitive.Messages>
               {renderMessage}
             </ThreadPrimitive.Messages>
@@ -308,7 +304,7 @@ const EmptyState: FC<{ canChat: boolean; creatingSession: boolean }> = ({ canCha
   const draftWorkspaceId = useConversationStore((state) => state.draftWorkspaceId);
   const currentWorkspaceId = useConversationStore((state) => state.currentWorkspaceId);
   const activeWorkspaceId = session?.workspaceId ?? draftWorkspaceId ?? currentWorkspaceId;
-  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId);
+  const activeWorkspace = workspaceById(workspaces, activeWorkspaceId);
   if (creatingSession) return <SessionCreatingState />;
   return (
     <motion.div

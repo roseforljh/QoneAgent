@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { closeDb, MessageRepo, openDb, QueueRepo, RunRepo, SessionRepo, SettingsRepo, WorkspaceRepo } from "@qone/database";
+import { closeDb, MessageRepo, openDb, QueueRepo, RunRepo, SessionRepo, SettingsRepo, SubagentRunRepo, WorkspaceRepo } from "@qone/database";
+import { createRuntimeMemory } from "../src/memory/runtime-memory";
 import { decodeCommand, type QueueItemInfo, type RuntimeCommand } from "@qone/protocol";
 import { SideConversationService, SIDE_CHAT_BOUNDARY, SIDE_CHAT_INSTRUCTIONS } from "../src/side-conversation";
 
@@ -18,6 +19,32 @@ function fixture() {
   queue.replace(parent.id, [input, next]);
   return { db, settings, queue, parent, input, next, service: new SideConversationService(db) };
 }
+
+test("bulk memory indexing skips side chats and execution sessions without per-chat lookups", () => {
+  const { db, settings, parent, service } = fixture();
+  try {
+    const sessions = new SessionRepo(db);
+    const runs = new RunRepo(db);
+    const agents = new SubagentRunRepo(db);
+    const side = service.create(creation(parent.id));
+    const execution = sessions.create("worker", parent.workspaceId);
+    const orphan = sessions.create("orphan", "removed");
+    const legacy = sessions.create("no workspace");
+    agents.create({ runId: runs.create(execution.id).id, parentSessionId: parent.id, parentRunId: runs.create(parent.id).id,
+      toolCallId: "tool", executionSessionId: execution.id, title: "worker", task: "test" });
+    expect(new WorkspaceRepo(db).ids()).toEqual(new Set([parent.workspaceId!]));
+    expect(sessions.listNonExecution()).toEqual(sessions.list().filter((s) => s.id !== execution.id));
+    expect(sessions.listNonExecution(parent.workspaceId)).toEqual(sessions.list(parent.workspaceId).filter((s) => s.id !== execution.id));
+    const { memory } = createRuntimeMemory({ db, settingsRepo: settings, sessionRepo: sessions, messageRepo: new MessageRepo(db),
+      runRepo: runs, workspaceRepo: new WorkspaceRepo(db), subagentRunRepo: agents, sideConversations: service,
+      complete: () => { throw Error("unexpected model request"); }, onChange() {}, onError(error) { throw error; } });
+    memory.store.putSummaries(Object.fromEntries([parent, side, execution, orphan, legacy].map(({ id, title }) =>
+      [id, { id, title, content: title, sourceUpdatedAt: 1, generatedAt: 1 }])));
+    agents.getByExecutionSession = () => { throw Error("per-session query"); };
+    const indexed = memory.state().summaries.filter((item) => item.workspaceId);
+    expect(indexed.map((item) => item.id)).toEqual([parent.id]);
+  } finally { closeDb(db); }
+});
 
 test("side chat inherits a snapshot with an authorization boundary and owns the complete transferred input", () => {
   const f = fixture();

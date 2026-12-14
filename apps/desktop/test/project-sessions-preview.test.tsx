@@ -21,6 +21,17 @@ test("a project shows five chats plus one faded but real row hosting the toggle,
   expect(html).not.toContain("chat-6");
 });
 
+test("a collapsed preview does not enumerate hidden history to create discarded rows", () => {
+  const history = sessions(10000);
+  let reads = 0;
+  const tracked = new Proxy(history, { get(target, key, receiver) {
+    if (typeof key === "string" && Number(key) >= 6) reads++;
+    return Reflect.get(target, key, receiver);
+  } });
+  expect(rows(renderToStaticMarkup(<ProjectSessions workspaceId="project" sessions={tracked} />))).toBe(6);
+  expect(reads).toBe(0);
+});
+
 test("a project with five or fewer chats shows them all without a toggle", () => {
   const html = renderToStaticMarkup(<ProjectSessions workspaceId="project" sessions={sessions(5)} />);
   expect(rows(html)).toBe(5);

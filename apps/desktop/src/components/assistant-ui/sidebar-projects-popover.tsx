@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import type { SessionInfo, WorkspaceInfo } from "@qone/protocol";
 import { useStore } from "../../store";
 import { useLocale } from "../../localization";
-import { filterSidebarSessions, sortSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences } from "../../lib/sidebar-preferences";
+import { filterSidebarSessions, sortSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences, useSidebarSort } from "../../lib/sidebar-preferences";
 import { RECENT_SIDEBAR_SESSION_LIMIT, recentSidebarSessions } from "../../lib/sidebar-sessions";
 import { CodexIcon } from "../ui/CodexIcon";
 import folderIcon from "../../assets/codex-icons/folder-light-16.svg";
@@ -16,6 +16,7 @@ import plusIcon from "../../assets/codex-icons/plus-md-light-16.svg";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { SidebarLoadingSkeleton } from "./loading-skeleton";
 import { MorphingSpinner } from "./morphing-spinner";
+import { SidebarWindow, SIDEBAR_WINDOW_THRESHOLD } from "./sidebar-window";
 import "./collapsed-sidebar.css";
 
 export function ProjectSessionList({ sessions, currentSessionId, runningIds, onSelect }: {
@@ -26,13 +27,18 @@ export function ProjectSessionList({ sessions, currentSessionId, runningIds, onS
 }) {
   const { t } = useLocale();
   const running = new Set(runningIds);
-  return sessions.length ? sessions.map((session) => <button key={session.id} type="button"
+  const itemKey = useCallback((index: number) => sessions[index].id, [sessions]);
+  const row = (session: SessionInfo) => <button key={session.id} type="button"
     className="q-project-popover-row" aria-current={session.id === currentSessionId ? "page" : undefined}
     onClick={() => onSelect(session.id)} title={session.title || t("sidebar.newChat")}>
     <CodexIcon src={chatIcon} className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1 truncate">{session.title || t("sidebar.newChat")}</span>
     {running.has(session.id) && <MorphingSpinner className="size-3.5 shrink-0" />}
-  </button>) : <p className="q-project-popover-empty">{t("sidebar.noChatsInProject")}</p>;
+  </button>;
+  if (!sessions.length) return <p className="q-project-popover-empty">{t("sidebar.noChatsInProject")}</p>;
+  return sessions.length > SIDEBAR_WINDOW_THRESHOLD
+    ? <SidebarWindow popover count={sessions.length} itemKey={itemKey}>{(index) => row(sessions[index])}</SidebarWindow>
+    : sessions.map(row);
 }
 
 /** Card body shared by the project, chats and recent popovers. */
@@ -59,7 +65,7 @@ function SessionCard({ title, hint, sessions, newChatLabel, onNewChat, onClose }
       </TooltipIconButton>}
     </div>
     <div className="q-project-popover-list">
-      {loaded ? <ProjectSessionList sessions={sessions} currentSessionId={currentSessionId}
+      {loaded || sessions.length > 0 ? <ProjectSessionList sessions={sessions} currentSessionId={currentSessionId}
         runningIds={[...runningIds, ...subagentRunningIds, ...Object.keys(compactionStatuses), ...Object.keys(autoCompactionStatuses)]} onSelect={(id) => { selectSession(id); onClose(); }} />
         : <SidebarLoadingSkeleton layout="list" />}
     </div>
@@ -68,7 +74,7 @@ function SessionCard({ title, hint, sessions, newChatLabel, onNewChat, onClose }
 
 function useWorkspaceSessions(workspaceId: string | undefined) {
   const sessions = useStore((state) => state.sessions);
-  const preferences = useSidebarPreferences();
+  const preferences = useSidebarSort();
   // The expanded sidebar moves pinned chats into their own section. These cards
   // must retain every chat belonging to the workspace, including pins.
   return useMemo(() => workspaceId ? sortSidebarSessions(filterSidebarSessions(sessions, workspaceId, []), preferences) : [],
@@ -136,7 +142,20 @@ export function SidebarProjectsPopover() {
     return sortSidebarWorkspaces(workspaces.filter((workspace) => workspace.kind !== "chats"), order)
       .sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
   }, [workspaces, order, pinnedIds]);
-  const project = projects.find((workspace) => workspace.id === projectId);
+  const project = projectId ? projects.find((workspace) => workspace.id === projectId) : undefined;
+  const itemKey = useCallback((index: number) => projects[index].id, [projects]);
+  const row = (workspace: WorkspaceInfo) => {
+    const selected = workspace.id === projectId;
+    const button = <button key={workspace.id} type="button" className="q-project-popover-row" title={workspace.path}
+      aria-expanded={selected} data-state={selected ? "open" : "closed"}
+      onClick={() => setProjectId((current) => current === workspace.id ? undefined : workspace.id)}>
+      <CodexIcon src={folderIcon} className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+      {pinnedIds.includes(workspace.id) && <CodexIcon src={pinIcon} className="size-3 shrink-0 text-muted-foreground" />}
+      <CodexIcon src={chevronIcon} className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>;
+    return selected ? <Popover.Anchor key={workspace.id} asChild>{button}</Popover.Anchor> : button;
+  };
   const changeOpen = (next: boolean) => { setOpen(next); setProjectId(undefined); };
   const close = () => changeOpen(false);
   return <Popover.Root open={open} onOpenChange={changeOpen}>
@@ -160,18 +179,11 @@ export function SidebarProjectsPopover() {
         {/* One card follows the selected row, so switching projects never closes and reopens a popover. */}
         <Popover.Root open={Boolean(project)} onOpenChange={(next) => { if (!next) setProjectId(undefined); }}>
           <div ref={list} className="q-project-popover-list">
-            {!loaded ? <SidebarLoadingSkeleton layout="project" /> : projects.length ? projects.map((workspace) => {
-              const selected = workspace.id === projectId;
-              const row = <button key={workspace.id} type="button" className="q-project-popover-row" title={workspace.path}
-                aria-expanded={selected} data-state={selected ? "open" : "closed"}
-                onClick={() => setProjectId((current) => current === workspace.id ? undefined : workspace.id)}>
-                <CodexIcon src={folderIcon} className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
-                {pinnedIds.includes(workspace.id) && <CodexIcon src={pinIcon} className="size-3 shrink-0 text-muted-foreground" />}
-                <CodexIcon src={chevronIcon} className="size-3.5 shrink-0 text-muted-foreground" />
-              </button>;
-              return selected ? <Popover.Anchor key={workspace.id} asChild>{row}</Popover.Anchor> : row;
-            }) : <p className="q-project-popover-empty">{t("sidebar.noProjects")}</p>}
+            {!loaded ? <SidebarLoadingSkeleton layout="project" /> : !projects.length
+              ? <p className="q-project-popover-empty">{t("sidebar.noProjects")}</p>
+              : projects.length > SIDEBAR_WINDOW_THRESHOLD
+                ? <SidebarWindow popover count={projects.length} itemKey={itemKey}>{(index) => row(projects[index])}</SidebarWindow>
+                : projects.map(row)}
           </div>
           <Popover.Portal>
             <Popover.Content ref={sessionsCard} className="q-project-popover q-project-sessions-popover"

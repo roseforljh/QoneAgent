@@ -32,7 +32,7 @@ test("legacy persisted manual order migrates to recent without losing layout, pi
     expect(ids(sortSidebarSessions(sessions, preferences))).toEqual(["latest", "middle", "old"]);
     expect(ids(groupProjectSidebarSessions(sessions, ["project"], preferences).byWorkspace.get("project")!))
       .toEqual(["latest", "middle", "old"]);
-    expect(JSON.parse(saved.get(SIDEBAR_STORAGE_KEY)!).version).toBe(1);
+    expect(JSON.parse(saved.get(SIDEBAR_STORAGE_KEY)!).version).toBe(store.persist.getOptions().version);
   }
 });
 

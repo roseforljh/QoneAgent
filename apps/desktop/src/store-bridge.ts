@@ -1,3 +1,5 @@
+import { displayCall, displayMessage, finishHistoryError, prependHistory, refreshHistory } from "./store/message-pages";
+import { createSessionPager } from "./store/session-pages";
 import { useMcpIcons } from "./lib/mcp-icons";
 import { dispatchClaudeSync, dispatchClaudeSyncError, disconnectClaudeSync } from "./lib/claude-code-sync";
 import { handleAgentEvent } from "./store/agent-events";
@@ -5,9 +7,12 @@ import { lastUserTurn } from "./lib/agent-communication";
 import { translateCurrent as t } from "./localization";
 import { localizeError } from "./lib/error-localization";
 import { invoke, listen, openUrl } from "./lib/desktop-bridge";
-import { mcpAvailable, assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, type AssistantMessagePart, type ArtifactInfo, type CompactionMarkerInfo, type MessageInfo, type RunInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
+import { mcpAvailable, assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, type AssistantMessagePart, type ArtifactInfo, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
 import { DEFAULT_RUN_PERMISSION_MODE, saveNewSessionRunOptions, saveRunOptions, saveWorkspaceServerIds, withoutServers, withRunOptionDefaults } from "./lib/run-options";
 import { reconcileServerOptions } from "./store/server-options";
+import { sessionById } from "./lib/store-indexes";
+import { composerDrafts } from "./lib/composer-drafts";
+import { pruneThreadScrollStates } from "./lib/thread-scroll-state";
 import { getQoneMessageQueue, prunePausedQueues } from "./lib/qone-message-queue";
 import { queueEditsOnDisconnect, sessionStore, switchSessionState } from "./lib/session-execution-state";
 import { dispatchFilePreview, dispatchFilePreviewError, disconnectFilePreviews } from "./lib/file-preview-state";
@@ -23,10 +28,9 @@ import {
   dispatchWorkspaceGit,
   dispatchWorkspaceGitDiff,
 } from "./lib/workspace-view-state";
-import type { ToolCall } from "./store";
+import type { AgentState } from "./store";
 import { handleSideConversationEvent, retrySideConversationTransfers } from "./lib/side-conversation";
 import { applySubagentPatch, applySubagentStreaming, mergeSubagentSnapshots, subagentActivity, updateSubagent } from "./lib/subagent-state";
-import type { AgentState } from "./store";
 import { runtimeEvents } from "./lib/runtime-event-payload";
 import { douyinRequests, releaseAllAppOpenCliRequests, releaseAppOpenCliRequest, serveDouyinBridgeRequest, serveAppOpenCliRequest } from "./store/app-bridge";
 import { restoreProviderProfilesFromModelConfigs } from "./lib/model-picker-data";
@@ -63,9 +67,11 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
   setTeamTransport({ send: (command) => useStore.getState().send({ ...command, requestId: rid() } as RuntimeCommand) });
   registerSessionPrefetcher((sessionId) => requestSessionMessages(sessionId, true));
 
+  const pager = createSessionPager();
   const receive = (payload: RuntimeEvent | RuntimeEvent[] | string) => {
     for (const raw of runtimeEvents(payload)) {
       if (raw.type === "runtime.exited") {
+      pager.reset();
       cancelDeferredHandshakeCommands();
       clearSessionPrefetchState();
       for (const controller of douyinRequests.values()) controller.abort();
@@ -115,7 +121,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           streamingParts: [],
           activeMessageSequence: undefined,
           preparedToolCallIds: [],
-          messagesLoadingSessionId: undefined,
+          messagesLoadingSessionId: undefined, historyRequestId: undefined,
           contextUsageRequestId: undefined,
           queueItems: [],
           queueLoadedSessionId: undefined,
@@ -151,6 +157,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       useTeamStore.getState().dispatchRuntimeEvent(msg);
       continue;
     }
+    if (pager.observe(msg, useStore.getState())) continue;
     if (handleSideConversationEvent(msg) || handleFeatureEvent(msg)) continue;
     if (msg.type === "agent.event" && msg.event.scope === "subagent" && !msg.event.sourceSubagentId) {
       lastSequence = Math.max(lastSequence, msg.event.sequence);
@@ -197,14 +204,14 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           // A pong only acknowledges that runtime_send accepted the command;
           // it does not confirm that the user turn is durable yet.
           requestSessionMessages(sessionId);
-          void s.send({ type: "session.runs", requestId: rid(), sessionId });
+          if (!s.runtimeCapabilities.includes("session.pages")) void s.send({ type: "session.runs", requestId: rid(), sessionId });
           break;
         }
         if (!handshakeRequests.delete(msg.requestId)) break;
         setMetadataLookupSupported(Boolean(msg.capabilities?.includes("model.resolve-metadata") && msg.capabilities?.includes("model.metadata-sources")));
         eventStore.setState({ connected: true, runtimeCapabilities: msg.capabilities ?? [], ...(msg.compaction ?? {}) });
         retrySideConversationTransfers();
-        s.send({ type: "session.list", requestId: rid() });
+        pager.start(useStore.getState());
         s.send({ type: "workspace.list", requestId: rid() });
         s.send({ type: "model.list", requestId: rid() });
         scheduleDeferredHandshakeCommands({
@@ -307,14 +314,17 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       case "session.deleted":
       case "session.list": {
         const state = eventStore.getState();
+        const page = msg.type === "session.list" ? pager.accept(msg, state) : undefined;
+        if (msg.type === "session.list" && !page) break;
         const cur = state.currentSessionId;
         const deletedId = msg.type === "session.deleted" ? msg.sessionId : undefined;
-        const sessions = msg.type === "session.list" ? msg.sessions
+        const sessions = msg.type === "session.list" ? page!.sessions
           : state.sideChats[msg.sessionId] ? state.sessions : state.sessions.filter((session) => session.id !== msg.sessionId);
-        const sideChats = msg.type === "session.list" ? msg.sideChats
+        const sideChats = msg.type === "session.list" ? page!.sideChats
           : state.sideChats[msg.sessionId] ? Object.values(state.sideChats).filter((session) => session.id !== msg.sessionId) : undefined;
-        const reload = msg.type === "session.list" || deletedId === cur;
-        const selected = reload ? sessions.find((session) => session.id === cur) ?? sessions[0] : undefined;
+        const reload = page ? page.first || (!cur && !state.draftWorkspaceId && !state.creatingSession && !!sessions.length)
+          || (!!cur && !page.partial && !sessionById(sessions, cur)) : deletedId === cur;
+        const selected = reload ? sessionById(sessions, cur) ?? sessions[0] : undefined;
         const selectionChanged = reload && selected?.id !== cur;
         if (deletedId) {
           clearDelta(deletedId);
@@ -330,26 +340,21 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           ? { ...state.runOptionsBySession, [selected.id]: selectedOptions }
           : state.runOptionsBySession;
         // Prune after computing the switch, so a deleted selection isn't cached again.
-        const liveIds = deletedId ? undefined : new Set([
-          ...sessions.map((session) => session.id),
-          ...(sideChats ?? Object.values(state.sideChats)).map((session) => session.id),
-        ]);
-        const isLive = (id: string) => liveIds ? liveIds.has(id) : id !== deletedId;
-        prunePausedQueues(isLive);
+        const sideById = sideChats ? Object.fromEntries(sideChats.map((session) => [session.id, session])) : state.sideChats;
+        const isLive = (id: string) => deletedId ? id !== deletedId : page?.partial || Object.hasOwn(sideById, id) || Boolean(sessionById(sessions, id));
+        if (!page?.partial) prunePausedQueues(isLive);
         const switchState = selectionChanged ? switchSessionState(state, selected?.id) : undefined;
-        const cachedIds = Object.keys(switchState?.backgroundSessions ?? state.backgroundSessions);
-        const staleIds = cachedIds.filter((id) => !isLive(id));
-        const backgroundSessions = staleIds.length === 0 ? undefined
-          : Object.fromEntries(Object.entries((switchState?.backgroundSessions ?? state.backgroundSessions))
-              .filter(([id]) => isLive(id)));
-        const staleOptions = Object.keys(runOptionsBySession).filter((id) => !isLive(id));
+        const cached = switchState?.backgroundSessions ?? state.backgroundSessions;
+        const backgroundSessions = Object.keys(cached).every(isLive) ? undefined
+          : Object.fromEntries(Object.entries(cached).filter(([id]) => isLive(id)));
+        const staleOptions = page?.partial ? [] : Object.keys(runOptionsBySession).filter((id) => !isLive(id));
         const prunedRunOptions = staleOptions.length === 0 ? runOptionsBySession
           : Object.fromEntries(Object.entries(runOptionsBySession).filter(([id]) => isLive(id)));
         eventStore.setState({
           sessions,
           ...(state.subagentRunningSessionIds.some((id) => !isLive(id))
             ? { subagentRunningSessionIds: state.subagentRunningSessionIds.filter(isLive) } : {}),
-          ...(sideChats ? { sideChats: Object.fromEntries(sideChats.map((session) => [session.id, session])) } : {}),
+          sideChats: sideById,
           ...(deletedId ? {
             ...(state.runningSessionIds.includes(deletedId) ? { runningSessionIds: state.runningSessionIds.filter(isLive) } : {}),
             ...(state.completedSessionIds.includes(deletedId) ? { completedSessionIds: state.completedSessionIds.filter(isLive) } : {}),
@@ -383,6 +388,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           } : {}),
           ...(backgroundSessions ? { backgroundSessions } : {}),
         });
+        if (!page?.partial) { composerDrafts.prune(isLive); pruneThreadScrollStates(isLive); }
         if (needsDefaults || staleOptions.length) saveRunOptions(prunedRunOptions);
         if (selected) {
           requestSessionMessages(selected.id, true);
@@ -404,7 +410,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       case "session.updated":
         eventStore.setState((st) => msg.session.sideChat
           ? { sideChats: { ...st.sideChats, [msg.session.id]: msg.session } }
-          : { sessions: st.sessions.map((session) => session.id === msg.session.id
+          : { sessions: msg.added && !sessionById(st.sessions, msg.session.id) ? [msg.session, ...st.sessions] : st.sessions.map((session) => session.id === msg.session.id
               ? mergeSessionActivity(session, msg.session) : session) });
         break;
       case "session.search":
@@ -421,6 +427,10 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         }));
         break;
       case "session.messages": {
+        if (msg.page?.beforeMessageId) {
+          if (s.historyRequestId === msg.requestId) eventStore.setState(st => prependHistory(st, msg));
+          break;
+        }
         const pendingRequest = msg.requestId ? pendingSessionMessageRequests.get(msg.requestId) : undefined;
         const requestSessionId = pendingRequest?.sessionId ?? msg.sessionId;
         const isLatestRequest = !msg.requestId || latestSessionMessageRequest.get(requestSessionId) === msg.requestId;
@@ -442,7 +452,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           const wasUnbound = !pending.runId;
           pending.runId = saved.runId;
           if (pending.queueItemId) getQoneMessageQueue(msg.sessionId)?.settleSend(pending.queueItemId, true);
-          if (wasUnbound) void s.send({ type: "session.runs", requestId: rid(), sessionId: msg.sessionId });
+          if (wasUnbound && !msg.page) void s.send({ type: "session.runs", requestId: rid(), sessionId: msg.sessionId });
         }
         for (const [requestId, pending] of pendingAgentRuns) {
           // A run may produce an up-to-date snapshot before an older in-flight
@@ -461,19 +471,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           }
           if (replacedMessageId) pendingMessageReplacements.delete(msg.sessionId);
           clearSessionMessageRequests(msg.sessionId);
-          const messages = msg.messages.map((m: MessageInfo) => ({
-            id: m.id,
-            role: m.role,
-            content: m.content,
-            quote: m.quote,
-            persisted: true,
-            parts: m.parts,
-            attachments: m.attachments,
-            runId: m.runId,
-            createdAt: m.createdAt,
-            goalId: m.goalId,
-            communication: m.communication,
-          }));
+          const messages = msg.messages.map(displayMessage);
           const queue = getQoneMessageQueue(msg.sessionId);
           const deliveredSteer = messages.some((message) => message.role === "user"
             && message.runId === eventStore.getState().activeRunId
@@ -513,7 +511,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
             const merged = rawMerged.length === st.messages.length && rawMerged.every((item, index) => item === st.messages[index])
               ? st.messages
               : rawMerged;
-            return { messagesLoadingSessionId: undefined, messages: merged, compactions: msg.compactions ?? [], toolCalls: alignToolCallIds(st.toolCalls, merged),
+            return { messagesLoadingSessionId: undefined, ...refreshHistory(st, msg, merged),
               ...(live ? {
                 streaming: live.content,
                 streamingParts: live.parts,
@@ -525,6 +523,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
               ...(deliveredSteer ? { streaming: "", streamingParts: [], activeMessageSequence: undefined, preparedToolCallIds: [] } : {}),
             };
           });
+          if (msg.page) receive({ type: "session.runs", sessionId: msg.sessionId, runs: eventStore.getState().runs });
         }
         break;
       }
@@ -543,18 +542,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       case "session.toolCalls":
         if (msg.sessionId === eventStore.getState().currentSessionId) {
           eventStore.setState((st) => {
-            const calls = msg.toolCalls.map((t) => ({
-                toolCallId: t.id.startsWith(`${t.runId}:`) ? t.id.slice(t.runId.length + 1) : t.id,
-                runId: t.runId, toolName: t.toolName, parentToolCallId: t.parentToolCallId, serverOperation: t.serverOperation, sourceSubagentId: t.sourceSubagentId,
-                status: t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : t.status === "running" ? "running" : t.status === "waiting_approval" ? "waiting" : "success",
-                args: (() => { try { return t.arguments ? JSON.parse(t.arguments) : undefined; } catch { return undefined; } })(),
-                argsText: t.arguments ?? undefined,
-                result: (() => { try { return t.resultSummary ? JSON.parse(t.resultSummary) : undefined; } catch { return t.resultSummary; } })(),
-                summary: t.resultSummary,
-                startedAt: t.startedAt,
-                completedAt: t.completedAt,
-                durationMs: t.durationMs,
-              } satisfies ToolCall));
+            const calls = msg.toolCalls.map(displayCall);
             const live = new Map(st.toolCalls.filter((call) => call.runId === st.activeRunId || Boolean(call.sourceSubagentId) && (call.status === "running" || call.status === "waiting")).map((call) => [call.toolCallId, call]));
             const merged = calls.map((call) => live.get(call.toolCallId) ?? call);
             const mergedIds = new Set(merged.map((call) => call.toolCallId));
@@ -673,7 +661,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           };
         });
         if (eventStore.getState().currentWorkspaceId) eventStore.getState().refreshWorkspace();
-        s.send({ type: "session.list", requestId: rid() });
+        pager.start(useStore.getState());
         break;
       case "workspace.files": {
         if (msg.requestId) workspaceRequests.delete(msg.requestId);
@@ -865,6 +853,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         // gap into a visible red error; the next handshake will advertise the
         // capability when the runtime supports it.
         if (msg.message === "invalid or unsupported command: session.subagentNotifications") break;
+        if (msg.requestId && finishHistoryError(useStore, msg.requestId)) break;
         if (msg.requestId && pendingSessionMessageRequests.has(msg.requestId)) {
           const pending = pendingSessionMessageRequests.get(msg.requestId)!;
           const sessionId = pending.sessionId;

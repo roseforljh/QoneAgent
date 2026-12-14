@@ -1,4 +1,5 @@
-import type { Db, MessageRepo, RunRepo, SessionRepo, SettingsRepo, WorkspaceRepo } from "@qone/database";
+import type { Db, MessageRepo, RunRepo, SessionRepo, SettingsRepo, SubagentRunRepo, WorkspaceRepo } from "@qone/database";
+import type { SideConversationService } from "../side-conversation.js";
 import type { AgentEvent } from "@qone/protocol";
 import { MemoryService, type MemoryServiceOptions } from "./memory-service.js";
 import { MemoryStore } from "./memory-store.js";
@@ -14,9 +15,13 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
   messageRepo: MessageRepo;
   runRepo: RunRepo;
   workspaceRepo: WorkspaceRepo;
-  isMemorySource(id: string): boolean;
+  sideConversations: SideConversationService;
+  subagentRunRepo: SubagentRunRepo;
 }) {
-  const { db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, isMemorySource, modelId, complete, onChange, onError } = input;
+  const { db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo, modelId, complete, onChange, onError } = input;
+  const isMemorySource = (id: string) => !sideConversations.metadata(id) && !subagentRunRepo.getByExecutionSession(id);
+  // Filter execution sessions inside the indexed query, not one SQL call per chat.
+  const memorySessions = (workspaceId?: string) => sessionRepo.listNonExecution(workspaceId).filter(({ id }) => !sideConversations.metadata(id));
   const workspaceOf = (id: string) => {
     const workspace = sessionRepo.get(id)?.workspaceId;
     return workspace && workspaceRepo.get(workspace) && isMemorySource(id) ? workspace : undefined;
@@ -30,8 +35,8 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
     source: {
       candidates: () => {
         const active = runRepo.activeSessionIds();
-        const workspaces = new Set(workspaceRepo.list().map(({ id }) => id));
-        return sessionRepo.list().filter(session => isMemorySource(session.id))
+        const workspaces = workspaceRepo.ids();
+        return memorySessions()
           .map(({ id, title, updatedAt, lastUserMessageAt, workspaceId }) => ({ id, title, updatedAt, lastUserMessageAt, active: active.has(id),
             workspaceId: workspaceId && workspaces.has(workspaceId) ? workspaceId : undefined }));
       },
@@ -41,8 +46,8 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
     workspaceOf,
     workspaceName: (id) => workspaceRepo.get(id)?.name,
     workspaceIndex: (id) => {
-      const live = new Set(workspaceRepo.list().map(({ id }) => id));
-      return new Map(sessionRepo.list(id).flatMap(session => session.workspaceId && live.has(session.workspaceId) && isMemorySource(session.id)
+      const live = workspaceRepo.ids();
+      return new Map(memorySessions(id).flatMap(session => session.workspaceId && live.has(session.workspaceId)
         ? [[session.id, session.workspaceId] as const] : []));
     },
     searchConversations: (query, excludeId, range) => {

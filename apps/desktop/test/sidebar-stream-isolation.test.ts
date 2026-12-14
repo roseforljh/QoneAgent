@@ -2,12 +2,49 @@ import { expect, test } from "bun:test";
 import type { SessionInfo, SubagentRunInfo } from "@qone/protocol";
 import { createSidebarSessionsSelector, isSidebarSessionRunning, recentSidebarSessions } from "../src/lib/sidebar-sessions";
 import { createSubagentImagesSelector } from "../src/lib/subagent-images";
+import { useSidebarRows } from "../src/lib/sidebar-rows";
+import { useStore } from "../src/store";
+import { conversationSession, conversationWorkspace } from "../src/lib/session-execution-state";
 import { createSubagentMediaSelector, subagentImageGenerations } from "../src/lib/subagent-image-generations";
 
 test("recent section lists the ten latest chats across projects, newest first", () => {
   const sessions: SessionInfo[] = Array.from({ length: 12 }, (_, i) => ({ id: `s${i}`, title: `s${i}`, workspaceId: i % 2 ? "a" : undefined, createdAt: 1, updatedAt: 100 + i }));
   sessions[0] = { ...sessions[0]!, lastUserMessageAt: 999 };
   expect(recentSidebarSessions(sessions, 10).map((item) => item.id)).toEqual(["s0", "s11", "s10", "s9", "s8", "s7", "s6", "s5", "s4", "s3"]);
+});
+
+test("recent preview matches a stable sort across equal dates, manual activity, and empty limits", () => {
+  const sessions = Array.from({ length: 10000 }, (_, i) => ({ id: i, title: String(i), createdAt: i % 3,
+    updatedAt: (i * 7919) % 123, lastUserMessageAt: i % 2 ? i % 127 : undefined }));
+  const sorted = [...sessions].sort((a, b) => (b.lastUserMessageAt ?? b.updatedAt) - (a.lastUserMessageAt ?? a.updatedAt) || b.createdAt - a.createdAt);
+  for (const limit of [0, 1, 5, 10]) expect(recentSidebarSessions(sessions, limit)).toEqual(sorted.slice(0, limit));
+});
+
+test("streaming does not wake sidebar rows, but switching, running and completion do", () => {
+  const previous = useStore.getState();
+  let notifications = 0;
+  const unsubscribe = useSidebarRows.subscribe(() => notifications++);
+  try {
+    for (let i = 0; i < 100; i++) useStore.setState({ streaming: String(i), toolCalls: [] });
+    expect(notifications).toBe(0);
+    useStore.setState({ currentSessionId: "other-chat" });
+    useStore.setState({ runningSessionIds: ["other-chat"] });
+    useStore.setState({ runningSessionIds: [], completedSessionIds: ["other-chat"] });
+    expect(notifications).toBe(3);
+    expect(useSidebarRows.getState().completedSessionIds).toEqual(["other-chat"]);
+  } finally { unsubscribe(); useStore.setState(previous, true); }
+});
+
+test("repeated session and workspace lookups reuse indexes until their source changes", () => {
+  let reads = 0;
+  const sessions = Array.from({ length: 10000 }, (_, i) => ({ get id() { reads++; return `s${i}`; }, title: String(i), workspaceId: "w", createdAt: i, updatedAt: i }));
+  const workspaces = [{ get id() { reads++; return "w"; }, path: "/w", name: "w", createdAt: 1, updatedAt: 1 }];
+  const state = { ...useStore.getState(), sessions, workspaces, currentSessionId: "s9999" };
+  for (let i = 0; i < 100; i++) expect(conversationWorkspace(state)).toBe(workspaces[0]);
+  expect(reads).toBe(sessions.length + workspaces.length);
+  expect(conversationWorkspace({ ...state, workspaces: [] })).toBeUndefined();
+  expect(conversationSession({ ...state, sessions: [] })).toBeUndefined();
+  expect(conversationSession({ ...state, sessions: [], sideChats: { s9999: sessions[0]! } })).toBe(sessions[0]);
 });
 
 test("sidebar spins while a chat compacts its context after the run ended", () => {

@@ -1,10 +1,11 @@
 import { runtimeError, runtimeErrorInfo, runtimeText } from "./runtime-localization";
-import { composerRuntimePrompt, type RuntimeCommand, type RuntimeEvent, type WorkspaceInfo } from "@qone/protocol";
+import { composerRuntimePrompt, type RuntimeCommand, type RuntimeEvent, type SessionInfo, type WorkspaceInfo } from "@qone/protocol";
 import path from "node:path";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { qoneChatsDir } from "@qone/shared";
 import { listWorkspaceFiles, readWorkspaceFile, workspaceGit, workspaceDiff } from "./workspace.js";
 import { readFilePreview } from "./file-preview.js";
+import { historyRelated } from "./session-history-related.js";
 import { subagentInfo } from "./subagent-runner.js";
 import { generatedSessionTitle, provisionalSessionTitle } from "./session-title.js";
 import { artifactInfo } from "./file-delivery.js";
@@ -21,49 +22,16 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "session.snapshot": {
       const events: RuntimeEvent[] = [];
       const snapshotServices = { ...services, send: (event: RuntimeEvent) => { events.push(event); } };
-      // 预取一次子代理列表并共享给 runs/toolCalls/subagents，消除切换会话时的 N+1 SQLite 查询。
-      const subagentRows = services.subagentRunRepo.listBySession(cmd.sessionId);
-      const subagentIds = new Set(subagentRows.map((row) => row.runId));
-      const allRuns = services.runRepo.listBySession(cmd.sessionId);
-
-      services.sendMessages(cmd.sessionId, cmd.requestId, snapshotServices.send);
+      const sessionRuns = services.sendMessages(cmd.sessionId, cmd.requestId, snapshotServices.send, cmd);
       await handleSessionCommand({ type: "goal.get", requestId: cmd.requestId, sessionId: cmd.sessionId }, snapshotServices);
       services.sendQueue(cmd.sessionId, snapshotServices.send);
-      events.push({
-        type: "session.toolCalls",
-        sessionId: cmd.sessionId,
-        toolCalls: services.toolCallRepo.listBySession(cmd.sessionId)
-          .filter((call) => !subagentIds.has(call.runId) || call.toolName.startsWith("server_"))
-          .map((t) => ({
-            parentToolCallId: t.parentToolCallId ?? undefined,
-            serverOperation: t.serverOperation ? JSON.parse(t.serverOperation) : undefined,
-            sourceSubagentId: subagentIds.has(t.runId) ? t.runId : undefined,
-            id: t.id, runId: t.runId, toolName: t.toolName,
-            arguments: t.arguments ?? undefined, resultSummary: t.resultSummary ?? undefined,
-            status: t.status, startedAt: t.startedAt ?? undefined, completedAt: t.completedAt ?? undefined,
-            durationMs: t.durationMs ?? undefined,
-          })),
-      });
-      events.push({
-        type: "session.runs",
-        sessionId: cmd.sessionId,
-        runs: allRuns.filter((run) => !subagentIds.has(run.id)).map((r) => ({
-          id: r.id,
-          sessionId: r.sessionId,
-          status: r.status as never,
-          startedAt: r.startedAt ?? undefined,
-          completedAt: r.completedAt ?? undefined,
-          error: r.error ?? undefined,
-        })),
-      });
-      events.push({
-        type: "session.subagents",
-        sessionId: cmd.sessionId,
-        subagents: subagentRows.flatMap((row) => {
-          const info = subagentInfo(row.runId, services.subagentRunRepo, services.runRepo, services.subagentStreams, services.assistantPartsByRun.get(row.runId));
-          return info ? [services.subagentPublisher.snapshot(info)] : [];
-        }),
-      });
+      if (!cmd.pageSize) {
+        // Legacy snapshots use separate events; paged clients receive them with the message window.
+        const related = historyRelated(services, cmd.sessionId, sessionRuns);
+        events.push({ type: "session.toolCalls", sessionId: cmd.sessionId, toolCalls: related.toolCalls },
+          { type: "session.runs", sessionId: cmd.sessionId, runs: related.runs },
+          { type: "session.subagents", sessionId: cmd.sessionId, subagents: related.subagents });
+      }
       services.sendSubagentNotifications(cmd.sessionId, snapshotServices.send);
       events.push({ type: "artifact.list", sessionId: cmd.sessionId, artifacts: services.artifactRepo.listBySession(cmd.sessionId).map(artifactInfo) });
       events.push({ type: "background-shell.jobs", sessionId: cmd.sessionId, jobs: services.backgroundShell.list(cmd.sessionId) });
@@ -89,7 +57,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
           "reach.podcast.configure",
           "subagents.v1",
           "subagent.notifications",
-          "session.snapshot",
+          "session.snapshot", "session.pages",
           "session.truncate",
         ],
       });
@@ -167,13 +135,26 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     }
 
     case "session.list": {
-      const workspaceIds = new Set(services.workspaceRepo.list().map((workspace) => workspace.id));
-      const all = services.sessionRepo.list().filter((session) => session.workspaceId && workspaceIds.has(session.workspaceId)).map(services.toInfo);
-      services.send({
-        type: "session.list",
-        sessions: all.filter((session) => !session.sideChat),
-        sideChats: all.filter((session) => session.sideChat),
-      });
+      if (cmd.pageSize) {
+        const rows = services.sessionRepo.listPage(cmd.pageSize + 1, cmd.before);
+        const more = rows.length > cmd.pageSize;
+        if (more) rows.pop();
+        const last = rows.at(-1);
+        const next = more && last ? { rowid: last.rowid, updatedAt: last.session.updatedAt } : undefined;
+        const infos = rows.map(row => services.toInfo(row.session));
+        services.send({ type: "session.list", sessions: infos.filter(info => !info.sideChat),
+          sideChats: infos.filter(info => info.sideChat), page: { requestId: cmd.requestId, next } });
+        return true;
+      }
+      const workspaceIds = services.workspaceRepo.ids();
+      const sessions: SessionInfo[] = [];
+      const sideChats: SessionInfo[] = [];
+      for (const row of services.sessionRepo.list()) {
+        if (!row.workspaceId || !workspaceIds.has(row.workspaceId)) continue;
+        const session = services.toInfo(row);
+        (session.sideChat ? sideChats : sessions).push(session);
+      }
+      services.send({ type: "session.list", sessions, sideChats });
       return true;
     }
 
@@ -251,15 +232,18 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         }
         const events: RuntimeEvent[] = [];
         const batchServices = { ...services, send: (event: RuntimeEvent) => { events.push(event); } };
-        services.sendMessages(cmd.sessionId, undefined, batchServices.send);
+        services.sendMessages(cmd.sessionId, undefined, batchServices.send, { reset: true });
         if (clearedGoal) events.push({ type: "goal.cleared", sessionId: cmd.sessionId, goalId: clearedGoal.id });
-        const refreshes: RuntimeCommand[] = [
+        const refreshes: RuntimeCommand[] = [];
+        if (!services.historyPageSize) refreshes.push(
           { type: "session.runs", requestId: cmd.requestId, sessionId: cmd.sessionId },
           { type: "session.toolCalls", requestId: cmd.requestId, sessionId: cmd.sessionId },
           { type: "session.subagents", requestId: cmd.requestId, sessionId: cmd.sessionId },
+        );
+        refreshes.push(
           { type: "session.subagentNotifications", requestId: cmd.requestId, sessionId: cmd.sessionId },
           { type: "artifact.list", requestId: cmd.requestId, sessionId: cmd.sessionId },
-        ];
+        );
         await Promise.all(refreshes.map((request) => handleSessionCommand(request, batchServices)));
         events.push({ type: "pong", requestId: cmd.requestId });
         services.sendBatch(events);
@@ -272,7 +256,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     }
 
     case "session.messages":
-      services.sendMessages(cmd.sessionId, cmd.requestId, services.send);
+      services.sendMessages(cmd.sessionId, cmd.requestId, services.send, cmd);
       return true;
 
     case "goal.get": {
@@ -468,11 +452,13 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "workspace.list": {
       // Chats without an imported project run in a built-in workspace that is created on demand.
       const chatsPath = qoneChatsDir();
-      if (!services.workspaceRepo.list().some((workspace) => workspace.path === chatsPath)) {
+      let workspaces = services.workspaceRepo.list();
+      if (!workspaces.some((workspace) => workspace.path === chatsPath)) {
         mkdirSync(chatsPath, { recursive: true });
-        services.projectResources.project(services.workspaceRepo.upsert("Chats", chatsPath) as WorkspaceInfo);
+        services.projectResources.project(services.workspaceRepo.upsert("Chats", chatsPath));
+        workspaces = services.workspaceRepo.list();
       }
-      services.send({ type: "workspace.list", workspaces: services.workspaceRepo.list().map(workspaceInfo) });
+      services.send({ type: "workspace.list", workspaces: workspaces.map(workspaceInfo) });
       return true;
     }
 

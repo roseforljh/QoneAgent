@@ -1,4 +1,5 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { CODEMODE_HELPERS, repairStoredHelper } from "./codemode-helpers.js";
 
 const CODEMODE_LITERAL_GUIDANCE = "Use `/` in Windows drive paths (e.g. `C:/work/file`), or `String.raw` tagged templates for literal backslashes in paths and shell commands.";
 
@@ -12,10 +13,17 @@ export const toolPromptContextExtension: ExtensionFactory = (pi) => {
       return snippet ? [`- ${name}: ${snippet}`] : [];
     });
     const guidelines = [...new Set(options.selectedTools.flatMap((name) => options.toolGuidelines[name] ?? []))];
+    if (options.selectedTools.includes("codemode")) guidelines.push(CODEMODE_HELPERS);
     options.sections.tool_guidance = [
       ...snippets,
       ...guidelines.map((rule) => `- ${rule}`),
     ].join("\n");
+  });
+
+  pi.on("tool_call", (event) => {
+    if (event.toolName === "codemode" && typeof event.input.code === "string") {
+      event.input.code = repairStoredHelper(event.input.code);
+    }
   });
 
   pi.on("tool_result", (event) => {

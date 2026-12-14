@@ -5,13 +5,19 @@ import path from "node:path";
 import { closeDb, MessageRepo, openDb, RunRepo, SessionRepo, SubagentRunRepo, ToolCallRepo } from "@qone/database";
 import { decodeCommand, type RuntimeEvent } from "@qone/protocol";
 
-test("a real sidecar returns all conversation state in one ordered stdout batch and restores child history across restart", async () => {
+test.each([false, true])("a real sidecar restores ordered conversation and child history (paged: %p)", async (paged) => {
   const directory = mkdtempSync(path.join(tmpdir(), "qone-snapshot-test-"));
   const dbPath = path.join(directory, "test.db");
   const db = openDb(dbPath);
   const session = new SessionRepo(db).create("snapshot");
   const other = new SessionRepo(db).create("other");
   const runs = new RunRepo(db), messages = new MessageRepo(db), children = new SubagentRunRepo(db);
+  if (paged) {
+    const old = runs.create(session.id);
+    messages.add(session.id, "user", "older input", old.id);
+    new ToolCallRepo(db).start(old.id, "read");
+    runs.finish(old.id, "completed");
+  }
   const parent = runs.create(session.id), child = runs.create(session.id);
   messages.add(session.id, "user", "parent input", parent.id);
   messages.add(other.id, "user", "other input");
@@ -30,7 +36,7 @@ test("a real sidecar returns all conversation state in one ordered stdout batch 
   tools.finish(mainTool.id, "success", { content: [{ type: "text", text: "config" }], details: { serverOperation: operation } });
   tools.finish(nestedTool.id, "cancelled", { content: [{ type: "text", text: "partial output" }], details: { serverOperation: operation, cancelled: true } });
   closeDb(db);
-  const command = { type: "session.snapshot" as const, requestId: "snapshot-request", sessionId: session.id };
+  const command = { type: "session.snapshot" as const, requestId: "snapshot-request", sessionId: session.id, ...(paged ? { pageSize: 1 } : {}) };
   expect(decodeCommand(JSON.stringify(command))).toEqual(command);
   expect(decodeCommand(JSON.stringify({ ...command, sessionId: "" }))).toBeNull();
   const process = Bun.spawn([Bun.which("bun")!, path.resolve(import.meta.dir, "../src/index.ts")], {
@@ -63,23 +69,23 @@ test("a real sidecar returns all conversation state in one ordered stdout batch 
       })(),
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("Sidecar snapshot timed out")), 10_000); }),
     ]);
-    expect(batch.map((event) => event.type)).toEqual(["session.messages", "goal.current", "session.queue", "session.toolCalls", "session.runs", "session.subagents", "session.subagentNotifications", "artifact.list", "background-shell.jobs"]);
+    expect(batch.map((event) => event.type)).toEqual(["session.messages", "goal.current", "session.queue", ...paged ? [] : ["session.toolCalls", "session.runs", "session.subagents"], "session.subagentNotifications", "artifact.list", "background-shell.jobs"]);
     const history = batch.find((event) => event.type === "session.messages")!;
     expect(history.type).toBe("session.messages");
     if (history.type !== "session.messages") throw new Error("Missing history");
     expect(history.requestId).toBe(command.requestId); expect(history.sessionId).toBe(session.id);
     expect(history.messages.map((message) => message.content)).toEqual(["parent input"]);
-    const subagents = batch.find((event) => event.type === "session.subagents")!;
-    if (subagents.type !== "session.subagents") throw new Error("Missing children");
-    expect(subagents.subagents).toHaveLength(1);
+    if (paged) {
+      expect(history.page?.hasMore).toBe(true);
+      expect(history.page?.runs.map(run => run.id)).toEqual([parent.id]);
+    }
+    const subagents = history.page ?? batch.find((event) => event.type === "session.subagents")!;    expect(subagents.subagents).toHaveLength(1);
     expect(subagents.subagents[0]!.messages!.map((message) => message.content)).toEqual(["child task", "child answer"]);
     expect(subagents.subagents[0]!.parts).toEqual(parts);
     expect(subagents.subagents[0]!.status).toBe("completed");
     expect(subagents.subagents[0]!.revision).toBe(1);
     expect(typeof subagents.subagents[0]!.revisionEpoch).toBe("string");
-    const toolHistory = batch.find(event => event.type === "session.toolCalls")!;
-    if (toolHistory.type !== "session.toolCalls") throw new Error("Missing tool history");
-    expect(toolHistory.toolCalls).toHaveLength(3);
+    const toolHistory = history.page ?? batch.find(event => event.type === "session.toolCalls")!;    expect(toolHistory.toolCalls).toHaveLength(3);
     expect(toolHistory.toolCalls.find(tool => tool.id === mainTool.id)).toMatchObject({ status: "success", serverOperation: operation });
     expect(toolHistory.toolCalls.find(tool => tool.id === nestedTool.id)).toMatchObject({ status: "cancelled", parentToolCallId: "script", sourceSubagentId: child.id, serverOperation: operation });
     expect(toolHistory.toolCalls.find(tool => tool.id === nestedTool.id)!.resultSummary).toContain("partial output");

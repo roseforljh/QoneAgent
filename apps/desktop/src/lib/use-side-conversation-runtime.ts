@@ -8,6 +8,7 @@ import { useEffect, useMemo } from "react";
 import { useExternalStoreRuntime, type AppendMessage } from "@assistant-ui/react";
 import { sameUserInput } from "@qone/protocol";
 import { useStore } from "../store";
+import { workspaceById } from "./store-indexes";
 import { sessionStore } from "./session-execution-state";
 import { createQoneMessageQueue, getQoneMessageQueue, messageServerIds } from "./qone-message-queue";
 import { bindSessionQueue, hydrateSessionQueue } from "./session-queue-lifecycle";
@@ -41,7 +42,7 @@ export function useSideConversationRuntime(sessionId: string) {
   const connected = useStore((global) => global.connected);
   const workspaceReady = useStore((global) => {
     const workspaceId = global.sideChats[sessionId]?.workspaceId;
-    return Boolean(workspaceId && global.workspaces.some((workspace) => workspace.id === workspaceId));
+    return Boolean(workspaceId && workspaceById(global.workspaces, workspaceId));
   });
   const ready = connected && workspaceReady && state.queueLoadedSessionId === sessionId;
   const owner = useMemo(() => sessionStore(useStore, sessionId), [sessionId]);

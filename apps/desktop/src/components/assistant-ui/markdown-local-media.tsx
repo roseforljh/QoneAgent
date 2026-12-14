@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import { mediaMimeTypeFromName } from "@qone/protocol";
 import { useConversationStore } from "../../lib/conversation-context";
-import { conversationSession } from "../../lib/session-execution-state";
+import { conversationWorkspace } from "../../lib/session-execution-state";
 import { parseMarkdownFileReference, type MarkdownFileReference } from "../../lib/markdown-file-reference";
 import { resolveFileReferencePath } from "../../lib/workspace-file-navigation";
 import { useLocalFilePreview } from "../../lib/local-file-preview";
@@ -10,10 +10,7 @@ import { Image } from "./elements/image";
 
 /** `![…](local path)` plays images, video and audio straight from disk. */
 function LocalMarkdownMedia({ reference, alt }: { reference: MarkdownFileReference; alt?: string }) {
-  const workspacePath = useConversationStore((state) => {
-    const workspaceId = conversationSession(state)?.workspaceId;
-    return state.workspaces.find((item) => item.id === workspaceId)?.path;
-  });
+  const workspacePath = useConversationStore((state) => conversationWorkspace(state)?.path);
   const path = resolveFileReferencePath(reference.path, workspacePath);
   const preview = useLocalFilePreview(path);
   const name = alt || reference.path.split("/").at(-1) || reference.path;

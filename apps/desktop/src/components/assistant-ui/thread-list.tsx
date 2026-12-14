@@ -14,8 +14,9 @@ import pinIcon from "../../assets/codex-icons/pin-light-16.svg";
 import pinOffIcon from "../../assets/codex-icons/pin-slash-light-16.svg";
 import pencilIcon from "../../assets/codex-icons/pencil-light-16.svg";
 import trashIcon from "../../assets/codex-icons/trash-light-16.svg";
-import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type FC } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type FC } from "react";
 import { useStore } from "../../store";
+import { useSidebarRows } from "../../lib/sidebar-rows";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
 import { useSidebarPreferences } from "../../lib/sidebar-preferences";
 import { useLocale, type MessageKey } from "../../localization";
@@ -25,9 +26,9 @@ import { SidebarSessionTitle } from "./sidebar-session-title";
 import { SidebarSessionActions } from "./sidebar-session-pin-action";
 import { SidebarContextMenu } from "./sidebar-menu";
 import { useSidebarDrag } from "../../hooks/use-sidebar-drag";
-import { sessionById } from "../../lib/store-indexes";
 import { isSidebarSessionRunning } from "../../lib/sidebar-sessions";
 import { cancelSessionPrefetch, prefetchSessionSnapshot } from "../../lib/session-prefetch";
+import { SidebarWindow, SIDEBAR_WINDOW_THRESHOLD } from "./sidebar-window";
 import "./sidebar-drag.css";
 
 export const ThreadListRoot: FC<ComponentPropsWithoutRef<typeof ThreadListPrimitive.Root>> = ({ className, ...props }) => {
@@ -66,44 +67,43 @@ const ThreadListItemGroups: FC = () => {
     return { pinnedIndices, regularIndices };
   }, [threadIds, priorityIds]);
 
-  const groups = useMemo(() => {
-    // Date headings would split a manually ordered list into repeated date groups.
-    if (sort === "manual") return null;
+  // Keep assistant-ui's original indices. Headings occupy their own slots, so
+  // switching to manual order mid-drag doesn't move items between React parents.
+  const rows = useMemo(() => {
+    const result: (number | MessageKey)[] = pinnedIndices.length ? ["sidebar.pinnedProjects", ...pinnedIndices] : [];
+    if (sort === "manual") return result.concat(regularIndices);
     const itemsById = new Map(threadItems.map((item) => [item.id, item]));
     const dates = threadIds.map((id) => itemsById.get(id)?.lastMessageAt);
-    if (!regularIndices.some((index) => dates[index])) return null;
+    if (!regularIndices.some((index) => dates[index])) return result.concat(regularIndices);
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const time = (index: number) => dates[index]?.getTime() ?? Number.MAX_SAFE_INTEGER;
     const sorted = sort === "recent"
       ? [...regularIndices].sort((a, b) => time(b) - time(a))
       : regularIndices;
-    const result: { label: MessageKey; indices: number[] }[] = [];
+    let previous: MessageKey | undefined;
     for (const index of sorted) {
       const label = dateGroupLabel(dates[index], startOfToday);
-      const lastGroup = result[result.length - 1];
-      if (lastGroup?.label === label) lastGroup.indices.push(index);
-      else result.push({ label, indices: [index] });
+      if (previous !== label) result.push(label);
+      result.push(index);
+      previous = label;
     }
     return result;
-  }, [threadIds, threadItems, sort, regularIndices]);
+  }, [threadIds, threadItems, sort, pinnedIndices, regularIndices]);
 
-  return <>
-    {pinnedIndices.length > 0 && <div className="q-sidebar-section-label px-1.5 pt-2 pb-1 text-sm font-semibold">{t("sidebar.pinnedProjects")}</div>}
-    {pinnedIndices.map((index) => <ThreadListPrimitive.ItemByIndex key={threadIds[index]} index={index} components={{ ThreadListItem }} />)}
-    {groups ? groups.map((group) => (
-      <Fragment key={`${group.label}:${threadIds[group.indices[0]]}`}>
-        <div data-slot="aui_thread-list-group-label" className="text-muted-foreground px-2.5 pt-3 pb-1 text-xs font-medium">
-          {t(group.label)}
-        </div>
-        {group.indices.map((index) => (
-          <ThreadListPrimitive.ItemByIndex key={threadIds[index]} index={index} components={{ ThreadListItem }} />
-        ))}
-      </Fragment>
-    )) : regularIndices.map((index) => (
-      <ThreadListPrimitive.ItemByIndex key={threadIds[index]} index={index} components={{ ThreadListItem }} />
-    ))}
-  </>;
+  const itemKey = useCallback((i: number) => {
+    const row = rows[i];
+    return typeof row === "number" ? threadIds[row] : `${row}:${i}`;
+  }, [rows, threadIds]);
+  const renderRow = (row: number | MessageKey, i: number) => {
+    if (typeof row === "number") return <ThreadListPrimitive.ItemByIndex key={threadIds[row]} index={row} components={{ ThreadListItem }} />;
+    return row === "sidebar.pinnedProjects"
+      ? <div key={itemKey(i)} className="q-sidebar-section-label px-1.5 pt-2 pb-1 text-sm font-semibold">{t(row)}</div>
+      : <div key={itemKey(i)} data-slot="aui_thread-list-group-label" className="text-muted-foreground px-2.5 pt-3 pb-1 text-xs font-medium">{t(row)}</div>;
+  };
+  return threadIds.length > SIDEBAR_WINDOW_THRESHOLD
+    ? <SidebarWindow measure count={rows.length} itemKey={itemKey}>{(i) => renderRow(rows[i], i)}</SidebarWindow>
+    : rows.map(renderRow);
 };
 
 export const ThreadListNew = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef<typeof Button> & { labelClassName?: string }>(
@@ -133,22 +133,22 @@ ThreadListNew.displayName = "ThreadListNew";
 
 export const ThreadListItem: FC = () => {
   const id = useAuiState((s) => s.threadListItem.id);
-  const isRunning = useStore((s) => isSidebarSessionRunning(s, id));
-  const isCompleted = useStore((s) => s.completedSessionIds.includes(id));
-  const renameSession = useStore((s) => s.renameSession);
-  const deleteSession = useStore((s) => s.deleteSession);
+  const isRunning = useSidebarRows((s) => isSidebarSessionRunning(s, id));
+  const isCompleted = useSidebarRows((s) => s.completedSessionIds.includes(id));
+  const renameSession = useSidebarRows((s) => s.renameSession);
+  const deleteSession = useSidebarRows((s) => s.deleteSession);
   const { t } = useLocale();
-  const session = useStore((s) => sessionById(s.sessions, id));
+  const sessionTitle = useAuiState((s) => s.threadListItem.title);
   const pinned = useSidebarPreferences((s) => s.priorityIds.includes(id));
   const togglePriority = useSidebarPreferences((s) => s.togglePriority);
   const [renaming, setRenaming] = useState(false);
-  const [title, setTitle] = useState(session?.title ?? "");
+  const [title, setTitle] = useState(sessionTitle ?? "");
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (renaming) inputRef.current?.select(); }, [renaming]);
-  useEffect(() => { if (!renaming && session) setTitle(session.title); }, [session?.title, renaming]);
-  const submitRename = () => { const next = title.trim(); if (next && next !== session?.title) renameSession(id, next); setRenaming(false); };
+  useEffect(() => { if (!renaming) setTitle(sessionTitle ?? ""); }, [sessionTitle, renaming]);
+  const submitRename = () => { const next = title.trim(); if (next && next !== sessionTitle) renameSession(id, next); setRenaming(false); };
   const deleteChat = async () => {
-    if (await confirmDestructiveAction(t("session.deleteConfirm", { title: session?.title ?? t("sidebar.newChat") }))) deleteSession(id);
+    if (await confirmDestructiveAction(t("session.deleteConfirm", { title: sessionTitle ?? t("sidebar.newChat") }))) deleteSession(id);
   };
 
   return (
@@ -166,7 +166,7 @@ export const ThreadListItem: FC = () => {
       data-sidebar-drag-kind="session"
       data-sidebar-drag-group={pinned ? "session:pinned" : "session:list"}
     >
-      {renaming ? <input ref={inputRef} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={submitRename} onKeyDown={(event) => { if (event.key === "Enter") submitRename(); if (event.key === "Escape") { setTitle(session?.title ?? ""); setRenaming(false); } }} className="border-input bg-background focus:border-ring mx-1 h-6 min-w-0 flex-1 rounded-md border px-2 text-xs outline-none" aria-label={t("sidebar.renameSession")} /> : <ThreadListItemPrimitive.Trigger
+      {renaming ? <input ref={inputRef} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={submitRename} onKeyDown={(event) => { if (event.key === "Enter") submitRename(); if (event.key === "Escape") { setTitle(sessionTitle ?? ""); setRenaming(false); } }} className="border-input bg-background focus:border-ring mx-1 h-6 min-w-0 flex-1 rounded-md border px-2 text-xs outline-none" aria-label={t("sidebar.renameSession")} /> : <ThreadListItemPrimitive.Trigger
         data-slot="aui_thread-list-item-trigger"
         data-sidebar-drag-handle=""
         onPointerEnter={() => prefetchSessionSnapshot(id, useStore.getState)}
@@ -176,7 +176,7 @@ export const ThreadListItem: FC = () => {
         className="q-sidebar-session-trigger text-foreground/95 group-hover:text-foreground group-data-active:text-foreground flex h-full min-w-0 flex-1 items-center rounded-[10px] px-2 text-start outline-none"
       >
         <span data-slot="aui_thread-list-item-title" className="flex min-w-0 flex-1">
-          <SidebarSessionTitle title={session?.title || t("sidebar.newChat")}>
+          <SidebarSessionTitle title={sessionTitle || t("sidebar.newChat")}>
             <ThreadListItemPrimitive.Title fallback={t("sidebar.newChat")} />
           </SidebarSessionTitle>
         </span>

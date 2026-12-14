@@ -1,5 +1,6 @@
 import { connectMcp, registerMcp, mcpServerList, restoreMcpCredentials, requestStoredSecrets } from "./mcp-connections";
 import { installDesktopSystemProxy } from "./system-proxy";
+import { sendHistory, type HistoryWindow } from "./session-history.js";
 import { handleSessionCommand } from "./session-commands.js";
 import { handleRuntimeCommand, sessionHasActiveRun } from "./runtime-commands.js";
 import { claudeMcpToken } from "./claude-code/mcp-auth";
@@ -133,7 +134,6 @@ const stateRepo = new PreferencesRepo(stateFile, "cache");
 configureBuiltinSkills(preferencesRepo);
 const queueRepo = new QueueRepo(settingsRepo);
 const sideConversations = new SideConversationService(db);
-const isMemorySource = (sessionId: string) => !sideConversations.metadata(sessionId) && !subagentRunRepo.getByExecutionSession(sessionId);
 // Late-bound adapter: server changes rebuild idle agent sessions so tool lists stay current.
 const servers: ServerService = new ServerService(preferencesRepo, (event) => send(event), () => adapter.invalidateSessions());
 // Execution statistics record locally; only the global memory grant permits analysis.
@@ -151,7 +151,7 @@ const executionStats: ExecutionStats = new ExecutionStats({
   onError: (error) => log.warn("execution statistics failed", { err: String(error) }),
 });
 const runtimeMemory: ReturnType<typeof createRuntimeMemory> = createRuntimeMemory({
-  db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, isMemorySource,
+  db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo,
   modelId: () => preferencesRepo.get<string | null>("memory.model") ?? undefined,
   complete: (modelId, signal, preferredModel) => (system, user, maxTokens) => adapter.completeText(modelId, preferredModel, system, user, maxTokens, signal),
   onChange: (state) => send({ type: "memory.state", state }),
@@ -312,7 +312,11 @@ const schedules: ScheduleService = new ScheduleService({
   settings: settingsRepo, sessions: sessionRepo, workspaces: workspaceRepo, runs: runRepo, send,
   run: runInternal,
   busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId),
-  sessionsChanged: () => void handle({ type: "session.list", requestId: crypto.randomUUID() }),
+  sessionsChanged: (id) => {
+    if (!historyPageSize) return void handle({ type: "session.list", requestId: crypto.randomUUID() });
+    const session = sessionRepo.get(id);
+    if (session) send({ type: "session.updated", session: toInfo(session), added: true });
+  },
   warn: (message, meta) => log.warn(message, meta),
 });
 // A subagent's question belongs to the conversation that started it.
@@ -835,7 +839,7 @@ const toInfo = (s: {
 };
 
 // 历史工作区与会话的磁盘投影延后至事件循环空闲时分片执行，避免阻塞冷启动握手与首屏会话列表。
-projectResources.scheduleBootstrap(workspaceRepo.list(), sessionRepo.list().map(toInfo));
+projectResources.scheduleBootstrap(workspaceRepo, sessionRepo, toInfo);
 
 function touchSession(sessionId: string, userMessageAt?: number) {
   if (userMessageAt === undefined) sessionRepo.touch(sessionId);
@@ -855,37 +859,10 @@ function sendSubagentNotifications(sessionId: string, sendEvent: typeof send = s
   sendEvent({ type: "session.subagentNotifications", sessionId, notifications: subagentNotificationRepo.listUnacknowledged(sessionId) });
 }
 
-function sendMessages(sessionId: string, requestId?: string, sendEvent: typeof send = send) {
-  const history = messageRepo.listForDisplay(sessionId);
-  const messageIds = new Set(history.map((message) => message.id));
-  const compactions = eventRepo.listCompactions(sessionId).filter((marker) => messageIds.has(marker.throughMessageId));
-  const sessionRuns = runRepo.listBySession(sessionId);
-  const activeRun = sessionRuns.find((run) => ["created", "running", "waiting_approval", "paused"].includes(run.status));
-  const runModelById = new Map(sessionRuns.flatMap((run) => run.model ? [[run.id, run.model] as const] : []));
-  for (const row of history) {
-    if (row.runId && row.model && !runModelById.has(row.runId)) runModelById.set(row.runId, row.model);
-  }
-  const live = activeRun ? liveAssistantByRun.get(activeRun.id) : undefined;
-  sendEvent({
-    type: "session.messages", requestId, sessionId,
-    messages: history.map((m) => {
-      const parsed = m.communication ? JSON.parse(m.communication) as AgentCommunicationInfo : undefined;
-      const fallbackModel = parsed?.fromId.startsWith("schedule:") && !parsed.model
-        ? m.model ?? (m.runId ? runModelById.get(m.runId) : undefined)
-        : undefined;
-      return {
-        id: m.id, sessionId: m.sessionId, runId: m.runId ?? undefined,
-        role: m.role, content: m.content,
-        quote: m.quote ? JSON.parse(m.quote) as MessageQuoteInfo : undefined,
-        communication: parsed ? (fallbackModel ? { ...parsed, model: fallbackModel } : parsed) : undefined,
-        parts: m.parts ? JSON.parse(m.parts) as AssistantMessagePart[] : undefined,
-        attachments: m.attachments ? JSON.parse(m.attachments) : undefined,
-        model: m.model ?? undefined, goalId: m.goalId ?? undefined, createdAt: m.createdAt,
-      };
-    }),
-    compactions,
-    ...(activeRun && live ? { streaming: { runId: activeRun.id, content: live.content, parts: live.parts, messageSequence: live.messageSequence, sequence: live.sequence } } : {}),
-  });
+// A sidecar has one desktop client. Unsolicited updates use its negotiated display window.
+let historyPageSize: number | undefined;
+function sendMessages(sessionId: string, requestId?: string, sendEvent: typeof send = send, window?: HistoryWindow): ReturnType<RunRepo["listBySession"]> {
+  return sendHistory(runtimeCommandServices(), sessionId, requestId, sendEvent, requestId ? window : { pageSize: historyPageSize, reset: window?.reset });
 }
 
 function searchSessions(query: string): SessionSearchResult[] {
@@ -968,6 +945,7 @@ function sendSubagentConfig(requestId?: string) {
 
 export function runtimeCommandServices() {
   return {
+    db, historyPageSize,
     adapter,
     antigravity,
     backgroundShell,
@@ -1064,6 +1042,7 @@ export function runtimeCommandServices() {
 }
 
 async function handle(cmd: RuntimeCommand): Promise<void> {
+  if (cmd.type === "ping") historyPageSize = cmd.historyPageSize;
   const services = runtimeCommandServices();
   if (await handleSessionCommand(cmd, services) || await handleRuntimeCommand(cmd, services)) return;
   send({ type: "error", requestId: cmd.requestId, message: `unhandled command ${cmd.type}` });

@@ -427,8 +427,10 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
           if (sessionId) {
             const state = eventStore.getState();
             requestSessionMessages(sessionId);
-            state.send({ type: "session.toolCalls", requestId: rid(), sessionId });
-            state.send({ type: "session.runs", requestId: rid(), sessionId });
+            if (!state.runtimeCapabilities.includes("session.pages")) {
+              state.send({ type: "session.toolCalls", requestId: rid(), sessionId });
+              state.send({ type: "session.runs", requestId: rid(), sessionId });
+            }
             state.send({ type: "artifact.list", requestId: rid(), sessionId });
           }
         }

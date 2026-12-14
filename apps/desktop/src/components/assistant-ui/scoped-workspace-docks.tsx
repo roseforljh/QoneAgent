@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useStore } from "../../store";
+import { sessionById } from "../../lib/store-indexes";
 import { dockScopeKey } from "../../lib/dock-state";
 
 // Terminal, diff, shiki and file readers stay out of the startup bundle.
@@ -22,9 +23,8 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
 
   useEffect(() => {
     if (!sessionsLoaded) return;
-    const sessionIds = new Set(sessions.map((session) => session.id));
     setRetained((owners) => owners.filter((owner) => owner.key === current.key || (
-      owner.hasTabs && !!owner.sessionId && sessionIds.has(owner.sessionId)
+      owner.hasTabs && !!owner.sessionId && sessionById(sessions, owner.sessionId)
     )));
   }, [sessions, sessionsLoaded, current.key]);
 
@@ -33,7 +33,7 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
   return <Suspense fallback={null}>{owners.map((owner) => {
     const active = owner.key === current.key;
     const ownerWorkspaceId = owner.sessionId
-      ? sessions.find((session) => session.id === owner.sessionId)?.workspaceId ?? owner.workspaceId
+      ? sessionById(sessions, owner.sessionId)?.workspaceId ?? owner.workspaceId
       : owner.workspaceId;
     return <WorkspaceDock
       key={owner.key}

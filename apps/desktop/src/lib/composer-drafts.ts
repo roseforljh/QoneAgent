@@ -1,3 +1,4 @@
+import { sessionMembership } from "./store-indexes";
 import type { Attachment, ComposerState } from "@assistant-ui/react";
 
 export type ComposerDraft = Pick<ComposerState, "text" | "attachments" | "quote">;
@@ -82,10 +83,10 @@ export class ComposerDraftStore {
     };
   }
 
-  prune(sessionIds: readonly string[]) {
-    const existing = new Set(sessionIds);
+  prune(sessionIds: readonly string[] | ((id: string) => boolean)) {
+    const isLive = sessionMembership(sessionIds);
     for (const id of this.drafts.keys()) {
-      if (id !== undefined && !existing.has(id)) {
+      if (id !== undefined && !isLive(id)) {
         this.drafts.delete(id);
         this.notify(id);
       }

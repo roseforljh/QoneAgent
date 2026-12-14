@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
+import { MODEL_OUTPUT_STALL_MS } from "../src/stream-stall.js";
 import { normalizeContext, type Model } from "@earendil-works/pi-ai";
 import { closeOpenAICodexWebSocketSessions } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -133,6 +134,43 @@ function prompt(api: string, body: Record<string, any>) {
   if (api === "claude") return { head: strip({ system: body.system, tools: body.tools }), items: strip(body.messages) as unknown[] };
   return { head: strip({ systemInstruction: body.systemInstruction, tools: body.tools }), items: strip(body.contents) as unknown[] };
 }
+
+test("a heartbeat-only Responses stream retries the same cached request without replaying its tool", async () => {
+  const requests: Record<string, any>[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (!new URL(request.url).pathname.endsWith("/responses")) return Response.json({ data: [] });
+    requests.push(await request.json());
+    if (requests.length === 1) return toolCallReply("codex", "tool_search", { query: "read file" });
+    if (requests.length === 2) return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(": keep-alive\n\n")); },
+    }), { headers: { "Content-Type": "text/event-stream" } });
+    return reply("codex", "recovered");
+  } });
+  let tools = 0, retries = 0, answer = "";
+  const adapter = new PiAdapter(({ type, payload }) => {
+    const event = payload as { message?: { role: string }; attempt?: number; delta?: string };
+    if (type === "tool.completed") { tools++; jest.useFakeTimers(); }
+    if (requests.length === 2 && type === "message.started" && event.message?.role === "assistant") {
+      jest.advanceTimersByTime(MODEL_OUTPUT_STALL_MS);
+      jest.useRealTimers();
+    }
+    if (type === "model.request.retry" && event.attempt) retries++;
+    if (type === "message.delta" && event.delta) answer += event.delta;
+  });
+  try {
+    await adapter.setSecret("model.apiKey:stall-test", "local-test-only");
+    await adapter.configureModels([{ id: "stall-test/m", provider: "stall-test", model: "m", enabled: true, updatedAt: 1,
+      config: { apiType: "codex", baseUrl: `${server.url.origin}/v1`, autoMetadata: false, modelMetadata } }]);
+    await adapter.run("stall-session", "test", { model: "stall-test/m", runId: "stall-run" }, () => {});
+    expect({ tools, retries, answer, requests: requests.length }).toEqual({ tools: 1, retries: 1, answer: "recovered", requests: 3 });
+    expect(requests[2]!.prompt_cache_key).toBe("stall-session");
+    expect(prompt("codex", requests[2]!)).toEqual(prompt("codex", requests[1]!));
+  } finally {
+    jest.useRealTimers();
+    await adapter.disposeSession("stall-session");
+    await server.stop(true);
+  }
+}, 10_000);
 
 test("all four provider formats keep a byte-stable cached prefix and cache identity across turns and restart", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "qone-cache-e2e-"));

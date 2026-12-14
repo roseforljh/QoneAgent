@@ -28,6 +28,7 @@ class ResizeStub {
 let createRoot: typeof import("react-dom/client").createRoot;
 let aui: typeof import("@assistant-ui/react");
 let follower: typeof import("../src/components/assistant-ui/thread-scroll-follower");
+let history: typeof import("../src/components/assistant-ui/thread-history");
 let useStore: typeof import("../src/store").useStore;
 let root: ReturnType<typeof import("react-dom/client").createRoot> | undefined;
 let originalSessionId: string | undefined;
@@ -62,6 +63,7 @@ beforeAll(async () => {
   ({ createRoot } = await import("react-dom/client"));
   aui = await import("@assistant-ui/react");
   follower = await import("../src/components/assistant-ui/thread-scroll-follower");
+  history = await import("../src/components/assistant-ui/thread-history");
   ({ useStore } = await import("../src/store"));
   originalSessionId = useStore.getState().currentSessionId;
 });
@@ -81,6 +83,30 @@ afterAll(() => {
   dom.window.close();
 });
 
+test("prepending variable-height history preserves the row being read at commit time", async () => {
+  const { HistoryAnchor } = history;
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  root = createRoot(viewport);
+  const draw = (ids: string[]) => act(async () => {
+    root!.render(<><HistoryAnchor viewport={viewport} more messages={ids.map(id => ({ id }))} />
+      {ids.map(id => <div key={id} data-message-block="" data-turn-id={id} />)}</>);
+  });
+  await draw(["a", "b", "c"]);
+  viewport.scrollTop = 145;
+  let offset = 0;
+  for (const row of viewport.querySelectorAll<HTMLElement>("[data-message-block]")) {
+    const y = offset;
+    row.getBoundingClientRect = () => new view.DOMRect(0, y + (viewport.childElementCount > 3 ? 330 : 0) - viewport.scrollTop, 600, 120);
+    offset += 120;
+  }
+  const visible = viewport.children[1]!;
+  expect(visible.getBoundingClientRect().top).toBe(-25);
+  await draw(["old-1", "old-2", "a", "b", "c"]);
+  expect(viewport.scrollTop).toBe(475);
+  expect(visible.getBoundingClientRect().top).toBe(-25);
+});
+
 function BottomButton() {
   const control = follower.useThreadBottomControl();
   return <button data-test-bottom data-visible={control.show} onClick={control.scrollToBottom}>Bottom</button>;
@@ -98,6 +124,7 @@ function Fixture({ sessionId = "mount-order", running = true, messageRoots = fal
     <follower.SessionThreadViewport sessionId={sessionId} data-test-viewport turnAnchor="top"
       scrollToBottomOnInitialize={false} scrollToBottomOnRunStart={false} scrollToBottomOnThreadSwitch={false}>
       <follower.ThreadScrollFollower contentRef={contentRef}>
+        <history.ThreadHistory messages={[]} />
         <div ref={contentRef} data-test-content>{messageRoots
           ? <aui.ThreadPrimitive.Messages>{({ message }) => <aui.MessagePrimitive.Root className={readingRoots ? "q-message-root" : undefined}>{message.id}</aui.MessagePrimitive.Root>}</aui.ThreadPrimitive.Messages>
           : "tool output"}</div>
@@ -125,6 +152,20 @@ async function mount(strict = false) {
   await flush();
   return document.querySelector<HTMLElement>("[data-test-viewport]")!;
 }
+
+test("only upward movement near the top requests an earlier page, with a single request in flight", async () => {
+  const original = useStore.getState();
+  const sent: unknown[] = [];
+  useStore.setState({ connected: true, historyBefore: "oldest", send: async command => { sent.push(command); return true; } });
+  try {
+    const viewport = await mount(true);
+    expect(sent).toHaveLength(0);
+    await act(async () => { viewport.scrollTo({ top: 600 }); });
+    expect(sent).toHaveLength(0);
+    await act(async () => { viewport.scrollTo({ top: 230 }); viewport.scrollTo({ top: 100 }); });
+    expect(sent).toEqual([expect.objectContaining({ type: "session.messages", sessionId: "mount-order", beforeMessageId: "oldest" })]);
+  } finally { await act(async () => { useStore.setState(original, true); }); }
+});
 
 test("first mount connects the follower after the parent viewport registers, then follows overflow", async () => {
   const viewport = await mount();

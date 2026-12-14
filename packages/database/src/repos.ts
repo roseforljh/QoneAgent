@@ -1,9 +1,10 @@
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, notExists, sql } from "drizzle-orm";
 import { sessions, messages, runs, subagentRuns, subagentNotifications, subagentMessages, turns, toolCalls, workspaces, events, artifacts, plugins, skills, goals, goalEvents } from "./schema.js";
 import type { Db } from "./index.js";
 import { loadSearchableSessions, notifyMessageInserted, searchConversationsRanked, searchSessionMessages, type MemoryConversationSearchOptions } from "./search-index.js";
 import { persistedToolResult, type AgentCommunicationInfo, type CompactionMarkerInfo, type AssistantMessagePart, type GoalInfo, type GoalStatus, type MessageAttachmentInfo, type QueueItemInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentNotificationInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
 
+import { listCompactions } from "./compaction-markers.js";
 export { TeamRepo } from "./team-repo.js";
 
 export class SessionRepo {
@@ -29,6 +30,26 @@ export class SessionRepo {
 
   list(workspaceId?: string) {
     return this.db.select().from(sessions).where(workspaceId ? eq(sessions.workspaceId, workspaceId) : undefined).orderBy(desc(sessions.updatedAt)).all();
+  }
+
+  listPage(limit: number, before?: { updatedAt: number; rowid: number }) {
+    const rowid = sql<number>`sessions.rowid`;
+    return this.db.select({ session: sessions, rowid }).from(sessions).innerJoin(workspaces, eq(workspaces.id, sessions.workspaceId))
+      .where(before && sql`(${sessions.updatedAt}, ${rowid}) < (${before.updatedAt}, ${before.rowid})`)
+      .orderBy(desc(sessions.updatedAt), desc(rowid)).limit(limit).all();
+  }
+
+  listNonExecution(workspaceId?: string) {
+    return this.db.select().from(sessions).where(and(
+      workspaceId ? eq(sessions.workspaceId, workspaceId) : undefined,
+      notExists(this.db.select({ id: subagentRuns.executionSessionId }).from(subagentRuns)
+        .where(eq(subagentRuns.executionSessionId, sessions.id))),
+    )).orderBy(desc(sessions.updatedAt)).all();
+  }
+
+  pageById(after: string | undefined, limit: number) {
+    return this.db.select().from(sessions).where(after === undefined ? undefined : gt(sessions.id, after))
+      .orderBy(sessions.id).limit(limit).all();
   }
 
   /** Stream only search text; retain Unicode folding without loading transcripts. */
@@ -139,7 +160,7 @@ export class MessageRepo {
   }
 
   /** 界面展示消息列表不读取 raw_message 大字段，避免无意义的磁盘 overflow 页读取。 */
-  listForDisplay(sessionId: string) {
+  private displayRows() {
     return this.db
       .select({
         id: messages.id,
@@ -156,10 +177,23 @@ export class MessageRepo {
         createdAt: messages.createdAt,
         updatedAt: messages.updatedAt,
       })
-      .from(messages)
-      .where(eq(messages.sessionId, sessionId))
-      .orderBy(messages.createdAt, sql`rowid`)
-      .all();
+      .from(messages);
+  }
+
+  listForDisplay(sessionId: string) {
+    return this.displayRows().where(eq(messages.sessionId, sessionId)).orderBy(messages.createdAt, sql`rowid`).all();
+  }
+
+  displayPage(sessionId: string, limit: number, beforeMessageId?: string) {
+    const anchor = beforeMessageId && this.db.select({ at: messages.createdAt, rowid: sql<number>`rowid` }).from(messages)
+      .where(and(eq(messages.sessionId, sessionId), eq(messages.id, beforeMessageId))).get();
+    if (beforeMessageId && !anchor) throw new Error("History anchor not found in session");
+    const rows = this.displayRows().where(and(eq(messages.sessionId, sessionId),
+      anchor ? sql`(${messages.createdAt}, rowid) < (${anchor.at}, ${anchor.rowid})` : undefined))
+      .orderBy(desc(messages.createdAt), sql`rowid DESC`).limit(limit + 1).all();
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    return { rows: rows.reverse(), hasMore };
   }
 
   /** 仅读取消息轻量元数据（不含 parts 与 raw_message），用于边界定位与去重检查。 */
@@ -575,6 +609,18 @@ export class RunRepo {
     return new Set(active.map((row) => row.id));
   }
 
+  forHistory(sessionId: string, ids: string[], includeActive: boolean) {
+    // SQLite unary + excludes the session-only index: seek by primary key or active status, not the entire conversation.
+    const query = () => this.db.select().from(runs);
+    const rows = query().where(and(inArray(runs.id, ids), sql`+${runs.sessionId} = ${sessionId}`)).all();
+    if (includeActive) {
+      const known = new Set(ids);
+      const active = query().where(and(sql`+${runs.sessionId} = ${sessionId}`, inArray(runs.status, ["created", "running", "waiting_approval", "paused"]))).all();
+      for (const run of active) if (!known.has(run.id)) rows.push(run);
+    }
+    return rows.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+  }
+
   listBySession(sessionId: string) {
     return this.db.select().from(runs).where(eq(runs.sessionId, sessionId)).orderBy(desc(runs.startedAt)).all();
   }
@@ -744,13 +790,17 @@ export class ToolCallRepo {
     return this.db.select().from(toolCalls).where(eq(toolCalls.runId, runId)).orderBy(toolCalls.startedAt).all();
   }
 
-  listBySession(sessionId: string) {
+  listBySession(sessionId: string, runIds?: string[]) {
     return this.db.select({
       id: toolCalls.id, runId: toolCalls.runId, toolName: toolCalls.toolName,
       parentToolCallId: toolCalls.parentToolCallId, serverOperation: toolCalls.serverOperation,
       arguments: toolCalls.arguments, resultSummary: toolCalls.resultSummary,
       status: toolCalls.status, startedAt: toolCalls.startedAt, completedAt: toolCalls.completedAt, durationMs: toolCalls.durationMs,
-    }).from(toolCalls).innerJoin(runs, eq(toolCalls.runId, runs.id)).where(eq(runs.sessionId, sessionId)).orderBy(toolCalls.startedAt).all();
+    }).from(toolCalls).where(runIds
+      ? sql`${toolCalls.runId} IN (SELECT value FROM json_each(${JSON.stringify(runIds)})) AND EXISTS
+          (SELECT 1 FROM runs r WHERE r.id = ${toolCalls.runId} AND r.session_id = ${sessionId})`
+      : inArray(toolCalls.runId, this.db.select({ id: runs.id }).from(runs).where(eq(runs.sessionId, sessionId))))
+      .orderBy(toolCalls.startedAt).all();
   }
 
   /** 仅查询网页访问记忆相关的工具记录（含直连网页抓取 MCP 工具），避免跨轮重建时丢失 direct_web 记录。 */
@@ -809,6 +859,15 @@ export class WorkspaceRepo {
 
   list() {
     return this.db.select().from(workspaces).orderBy(desc(workspaces.updatedAt)).all();
+  }
+
+  ids() {
+    return new Set(this.db.select({ id: workspaces.id }).from(workspaces).all().map(({ id }) => id));
+  }
+
+  pageById(after: string | undefined, limit: number) {
+    return this.db.select().from(workspaces).where(after === undefined ? undefined : gt(workspaces.id, after))
+      .orderBy(workspaces.id).limit(limit).all();
   }
 
   get(id: string) {
@@ -961,59 +1020,8 @@ export class EventRepo {
     });
   }
 
-  listCompactions(sessionId: string): CompactionMarkerInfo[] {
-    // Older markers only stored a user-message anchor. Recover their position
-    // from persisted parts' event sequences, without rewriting chat history.
-    let partsByRun: Map<string, AssistantMessagePart[]> | undefined;
-    const legacyPartsForRun = (runId: string) => {
-      if (!partsByRun) {
-        partsByRun = new Map();
-        const assistantRows = this.db.select({ runId: messages.runId, parts: messages.parts })
-          .from(messages)
-          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, "assistant"), isNotNull(messages.parts)))
-          .orderBy(messages.createdAt, sql`rowid`).all();
-        for (const message of assistantRows) {
-          if (!message.runId || !message.parts) continue;
-          try {
-            const parts = JSON.parse(message.parts);
-            if (Array.isArray(parts)) partsByRun.set(message.runId, parts);
-          } catch { /* Legacy messages can lack structured content. */ }
-        }
-      }
-      return partsByRun.get(runId);
-    };
-    // Older positioned markers always named the run's first prompt. The
-    // journal records which steers were actually delivered before compaction.
-    const latestSteer = new Map<string, string>();
-    const steerAtStart = new Map<string, string | undefined>();
-    return this.db.select().from(events)
-      .where(and(eq(events.sessionId, sessionId), inArray(events.type, ["context.compacted", "context.compaction.interrupted", "context.compaction.started", "agent.steer.delivered"])))
-      .orderBy(events.sequence).all().flatMap((row) => {
-        try {
-          const payload: unknown = JSON.parse(row.payload);
-          if (!payload || typeof payload !== "object") return [];
-          const { id, throughMessageId, createdAt, source, partIndex, queueItemId } = payload as { id?: unknown; throughMessageId?: unknown; createdAt?: unknown; source?: unknown; partIndex?: unknown; queueItemId?: unknown };
-          const steer = row.runId ? latestSteer.get(row.runId) : undefined;
-          if (row.type === "agent.steer.delivered") {
-            if (row.runId && typeof queueItemId === "string") latestSteer.set(row.runId, queueItemId);
-            return [];
-          }
-          if (row.type === "context.compaction.started") {
-            if (typeof id === "string") steerAtStart.set(id, steer);
-            return [];
-          }
-          const anchor = source === "automatic" && typeof id === "string" ?
-            (steerAtStart.has(id) ? steerAtStart.get(id) : steer) ?? throughMessageId : throughMessageId;
-          if (typeof id === "string") steerAtStart.delete(id);
-          const position = typeof partIndex === "number" && Number.isInteger(partIndex) && partIndex >= 0
-            ? partIndex
-            : row.runId && source === "automatic"
-              ? legacyPartsForRun(row.runId)?.filter((part) => part.type !== "reasoning" && part.messageSequence < row.sequence).length : undefined;
-          return typeof id === "string" && typeof anchor === "string"
-            ? [{ id, throughMessageId: anchor, ...(row.runId ? { runId: row.runId } : {}), ...(position !== undefined ? { partIndex: position } : {}), createdAt: typeof createdAt === "number" ? createdAt : row.timestamp, status: row.type === "context.compacted" ? "completed" as const : "interrupted" as const, source: source === "automatic" ? "automatic" as const : "manual" as const }]
-            : [];
-        } catch { return []; }
-      });
+  listCompactions(sessionId: string, anchors?: ReadonlySet<string>): CompactionMarkerInfo[] {
+    return listCompactions(this.db, sessionId, anchors);
   }
 }
 

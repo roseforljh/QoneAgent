@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, FileIcon, FolderIcon, RefreshCwIcon } from "lucide-react";
 import type { WorkspaceFileInfo, WorkspaceGitEntry } from "@qone/protocol";
 import { useStore } from "../../store";
+import { sessionById, workspaceById } from "../../lib/store-indexes";
 import { openPath } from "../../lib/desktop-bridge";
 import { DiffViewer } from "./elements/diff-viewer";
 import { WorkspaceFileContent } from "./workspace-file-content";
@@ -129,7 +130,7 @@ export function FilesView({ tabId, workspaceId, refreshNonce, fileTarget, active
   const send = useStore((s) => s.send);
   const state = useWorkspaceViewState(tabId);
   const view = state?.workspaceId === workspaceId ? state : undefined;
-  const workspacePath = useStore((s) => s.workspaces.find((item) => item.id === workspaceId)?.path);
+  const workspacePath = useStore((s) => workspaceById(s.workspaces, workspaceId)?.path);
   const files = view?.files;
   const openFile = view?.openFile;
   const selected = view?.selectedFilePath;
@@ -267,7 +268,7 @@ export function GitView({ tabId, workspaceId, refreshNonce }: { tabId: string; w
   const send = useStore((s) => s.send);
   const state = useWorkspaceViewState(tabId);
   const view = state?.workspaceId === workspaceId ? state : undefined;
-  const workspacePath = useStore((s) => s.workspaces.find((item) => item.id === workspaceId)?.path);
+  const workspacePath = useStore((s) => workspaceById(s.workspaces, workspaceId)?.path);
   const gitStatus = view?.gitStatus ?? "";
   const gitEntries = view?.gitEntries;
   const gitLoaded = view?.gitLoaded;
@@ -364,8 +365,8 @@ export function GitView({ tabId, workspaceId, refreshNonce }: { tabId: string; w
 
 export function SessionDetails() {
   const { locale, t } = useLocale();
-  const session = useStore((state) => state.sessions.find((item) => item.id === state.currentSessionId));
-  const workspace = useStore((state) => state.workspaces.find((item) => item.id === session?.workspaceId));
+  const session = useStore((state) => sessionById(state.sessions, state.currentSessionId));
+  const workspace = useStore((state) => workspaceById(state.workspaces, session?.workspaceId));
   const messageCount = useStore((state) => state.messages.length);
   if (!session) return <p className="px-4 py-5 text-sm text-muted-foreground">{t("dock.sessionEmpty")}</p>;
 

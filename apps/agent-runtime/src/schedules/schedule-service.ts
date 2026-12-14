@@ -15,7 +15,7 @@ export interface ScheduleServiceDeps {
   /** Resolves with the runtime's error message when the turn did not start. */
   run(command: AgentRun): Promise<string | undefined>;
   busy(sessionId: string): boolean;
-  sessionsChanged(): void;
+  sessionsChanged(sessionId: string): void;
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
@@ -147,7 +147,7 @@ export class ScheduleService {
       const session = existingSession ? { id: existingSession.id, title: existingSession.title } : this.deps.sessions.create(item.title, item.workspaceId);
       if (!existingSession) {
         this.update(id, { sessionId: session.id });
-        this.deps.sessionsChanged();
+        this.deps.sessionsChanged(session.id);
       }
       if (this.deps.busy(session.id)) {
         if (manual) throw runtimeError("schedule.busy");

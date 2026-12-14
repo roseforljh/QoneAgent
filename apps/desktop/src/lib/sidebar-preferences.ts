@@ -1,5 +1,6 @@
 import type { SessionInfo, WorkspaceInfo } from "@qone/protocol";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { sessionActivityAt } from "./session-recency";
 
@@ -41,12 +42,18 @@ export function parseSidebarPreferences(value: unknown): SidebarPreferences {
   };
 }
 
-export function sortSidebarSessions(sessions: readonly SessionInfo[], prefs: SidebarPreferences): SessionInfo[] {
+type SessionSort = Pick<SidebarPreferences, "sort" | "priorityIds" | "manualOrder" | "manualActivity">;
+
+export function useSidebarSort() {
+  return useSidebarPreferences(useShallow(({ sort, priorityIds, manualOrder, manualActivity }) => ({ sort, priorityIds, manualOrder, manualActivity })));
+}
+
+function sessionComparator(prefs: SessionSort) {
   const priority = new Set(prefs.priorityIds);
-  const positions = new Map(prefs.manualOrder.map((id, index) => [id, index]));
+  const positions = new Map(prefs.sort === "manual" ? prefs.manualOrder.map((id, index) => [id, index]) : []);
   const changed = (session: SessionInfo) => !Object.hasOwn(prefs.manualActivity, session.id)
     || sessionActivityAt(session) > prefs.manualActivity[session.id]!;
-  return [...sessions].sort((a, b) => {
+  return (a: SessionInfo, b: SessionInfo) => {
     if (prefs.sort === "priority") {
       const rank = Number(priority.has(b.id)) - Number(priority.has(a.id));
       if (rank) return rank;
@@ -62,16 +69,20 @@ export function sortSidebarSessions(sessions: readonly SessionInfo[], prefs: Sid
       }
     }
     return sessionActivityAt(b) - sessionActivityAt(a) || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
-  });
+  };
 }
 
-export function groupProjectSidebarSessions(sessions: readonly SessionInfo[], workspaceIds: readonly string[], prefs: SidebarPreferences) {
+export function sortSidebarSessions(sessions: readonly SessionInfo[], prefs: SessionSort): SessionInfo[] {
+  return [...sessions].sort(sessionComparator(prefs));
+}
+
+export function groupProjectSidebarSessions(sessions: readonly SessionInfo[], workspaceIds: readonly string[], prefs: SessionSort) {
   const pinnedIds = new Set(prefs.priorityIds);
   const pinned: SessionInfo[] = [];
   const byWorkspace = new Map(workspaceIds.map((id) => [id, [] as SessionInfo[]]));
   const unassigned: SessionInfo[] = [];
 
-  for (const session of sortSidebarSessions(sessions, prefs)) {
+  for (const session of sessions) {
     if (pinnedIds.has(session.id)) pinned.push(session);
     else {
       const projectSessions = session.workspaceId ? byWorkspace.get(session.workspaceId) : undefined;
@@ -80,6 +91,11 @@ export function groupProjectSidebarSessions(sessions: readonly SessionInfo[], wo
     }
   }
 
+  // Order within each group only; a chat never competes with another project's chats.
+  const compare = sessionComparator(prefs);
+  pinned.sort(compare);
+  unassigned.sort(compare);
+  for (const group of byWorkspace.values()) group.sort(compare);
   return { pinned, byWorkspace, unassigned };
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { openDb, closeDb } from "@qone/database";
 import { decodeCommand } from "@qone/protocol";
-import { BrowserSyncService, assertOpenCliRoute, buildOpenCliCommandArgs, compactOpenCliCatalog, loginRequiredResult, normalizeBrowserWaitValue, OpenCliError, parseOpenCliCatalog, runOpenCli } from "../src/browser-sync";
+import { BrowserSyncService, assertOpenCliRoute, buildOpenCliCommandArgs, bundledOpenCli, compactOpenCliCatalog, loginRequiredResult, normalizeBrowserWaitValue, OpenCliError, parseOpenCliCatalog, runOpenCli } from "../src/browser-sync";
 import { AppOpenCliBridge, withBrowserSessionId } from "../src/app-opencli-bridge";
 
 describe("OpenCLI gateway", () => {
@@ -74,6 +74,36 @@ describe("OpenCLI gateway", () => {
       { listTabs: undefined, url: "https://www.spaceship.com/", sessionId: "session-browsing" },
     ]);
   });
+
+  test.skipIf(!bundledOpenCli([]))("a failed full-page capture retries the viewport on the same dock endpoint", async () => {
+    const captures: boolean[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(req, server) { if (!server.upgrade(req)) return new Response(null, { status: 400 }); },
+      websocket: { message(socket, payload) {
+        const { id, method, params } = JSON.parse(String(payload));
+        if (method !== "Page.captureScreenshot") return void socket.send(JSON.stringify({ id, result: {} }));
+        captures.push(params.captureBeyondViewport);
+        socket.send(JSON.stringify(params.captureBeyondViewport
+          ? { id, error: { message: "Cannot take screenshot with 0 width." } }
+          : { id, result: { data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" } }));
+      } },
+    });
+    try {
+      const tabs: (string | undefined)[] = [];
+      const bridge = new AppOpenCliBridge((event) => {
+        if (event.type !== "apps.opencli.request") return;
+        tabs.push(event.tabId);
+        bridge.handleResponse({ type: "apps.opencli.response", requestId: event.requestId, ok: true, endpoint: `ws://127.0.0.1:${server.port}` });
+      });
+      const service = new BrowserSyncService(() => {}, async () => {}, bridge);
+      const shot = service.tools().find((item) => item.name === "qone_browser_screenshot")!;
+      const output = await shot.execute("shot", { tabId: "original" }, undefined, undefined, {} as never);
+      expect(tabs).toEqual(["original"]);
+      expect(captures).toEqual([true, false]);
+      expect(output).toMatchObject({ structuredContent: { type: "image", note: expect.stringContaining("visible viewport") } });
+    } finally { server.stop(true); }
+  }, 15000);
 
   test("parses the official command registry and keeps adapter capabilities", () => {
     const commands = parseOpenCliCatalog(JSON.stringify([

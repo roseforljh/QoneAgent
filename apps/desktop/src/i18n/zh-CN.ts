@@ -1273,6 +1273,8 @@ export const zh = {
   "chat.sessionSpeedHint": "本次会话平均输出速度：本会话所有回复的输出 Token 总数 ÷ 生成总耗时（不含等待首字的时间）",
   "chat.continueMessage": "继续",
   "chat.runFailed": "回答失败",
+  "chat.loadEarlier": "加载更早的消息",
+  "chat.loadingEarlier": "正在加载历史消息…",
   "chat.runFailedDetail": "可以继续这条任务。",
   "chat.copyMessage": "复制",
   "chat.messageCopied": "已复制",

@@ -3,6 +3,7 @@ import { createTwoFilesPatch } from "diff";
 import type { RunChangesTarget } from "../../lib/run-changes-navigation";
 import type { RunFileChanges } from "./run-file-changes";
 import { useStore } from "../../store";
+import { sessionById, workspaceById } from "../../lib/store-indexes";
 import { useLocale } from "../../localization";
 import { cn } from "../../lib/utils";
 import { openWorkspaceFile, resolveFileReferencePath, workspaceRelativeFilePath } from "../../lib/workspace-file-navigation";
@@ -45,8 +46,8 @@ function ChangedFileDiff({ node, workspacePath }: { node: ChangedFile; workspace
 export function RunChangesPanel({ target }: { target: RunChangesTarget }) {
   const { locale } = useLocale();
   const workspace = useStore((state) => {
-    const session = state.sessions.find((item) => item.id === target.sessionId);
-    return state.workspaces.find((item) => item.id === session?.workspaceId);
+    const session = sessionById(state.sessions, target.sessionId);
+    return workspaceById(state.workspaces, session?.workspaceId);
   });
   const [expanded, setExpanded] = useState(() => ({ target, paths: new Set(target.path ? [target.path] : []) }));
   // A newly requested file opens beside whatever the user already expanded.

@@ -7,7 +7,7 @@ const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls", "serv
 /** Allowlisted tool label; batch-edit tools of other harnesses (agy's apply_edits) count as edit. */
 export const toolLabel = (name: string) => COMMAND_TOOLS.has(name) || FILE_TOOLS.has(name) ? name
   : /(?:^|_)(?:apply_)?edits?$|edit_file|replace_file/i.test(name) ? "edit" : "other-tool";
-export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "edit-ambiguous" | "edit-overlap" | "db-column" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
+export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "script-import" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "edit-ambiguous" | "edit-overlap" | "db-column" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
 
 /** Controlled classification of a failed tool or run; the raw text never leaves this module. */
 export function reasonFor(text: string, exitCode: number | null, timedOut = false): Reason {
@@ -18,6 +18,7 @@ export function reasonFor(text: string, exitCode: number | null, timedOut = fals
   if (/regex parse error|invalid regular expression|unclosed (?:group|character class)/i.test(value)) return "regex";
   if (/\bERROR:\s+column\b[^\r\n]*?\bdoes not exist\b/i.test(value)) return "db-column";
   if (/ParserError:|syntax error near unexpected|unexpected EOF while looking for/i.test(value)) return "shell-syntax";
+  if (/\b(?:ModuleNotFoundError:|ImportError: cannot import name|AttributeError: module .+? has no attribute|Cannot find module |Export named .+? not found in module)/i.test(value)) return "script-import";
   if (/\b(?:SyntaxError|ReferenceError):/i.test(value)) return "script-syntax";
   if (/\bENOENT\b|no such file|cannot find path|找不到路径|os error [23]\)|^path not found:|^file does not exist\b/im.test(value)) return "missing-path";
   if (/command not found|CommandNotFoundException|not recognized as the name|不会被识别/i.test(value)) return "missing-command";
@@ -87,16 +88,17 @@ export class ExecutionRecorder {
 export function failureReason(result: unknown): Reason | undefined {
   const value = result as { content?: { type: string; text?: string }[]; structuredContent?: { exit_code?: number; timed_out?: boolean }; details?: { cancelled?: boolean } } | undefined;
   if (value?.details?.cancelled) return undefined; // Cancelled by the user: not a failure.
-  const text = (value?.content ?? []).slice(0, 3).map(part => {
+  let text = (value?.content ?? []).slice(0, 3).map(part => {
     if (part.type !== "text" || !part.text || /^(?:Execution tip|Repeated failure):/.test(part.text)) return "";
     return part.text.slice(-4_096);
   }).join("\n");
   let exitCode = value?.structuredContent?.exit_code;
   let timedOut = value?.structuredContent?.timed_out === true;
-  // Older tool results and abnormal SSH exits carry a text block instead of structured content.
+  // The MCP bridge returns SSH results as JSON text. Decode stderr before matching line and word boundaries.
   const remote = value?.content?.[0]?.text;
   if (remote?.startsWith("{")) try {
-    const parsed = JSON.parse(remote) as { exit_code?: number; timed_out?: boolean } | null;
+    const parsed = JSON.parse(remote) as { exit_code?: number; timed_out?: boolean; stderr?: string } | null;
+    if (typeof parsed?.stderr === "string" && parsed.stderr.trim()) text = parsed.stderr.slice(-4_096);
     exitCode ??= parsed?.exit_code;
     timedOut ||= parsed?.timed_out === true;
   } catch { /* Not a structured payload. */ }

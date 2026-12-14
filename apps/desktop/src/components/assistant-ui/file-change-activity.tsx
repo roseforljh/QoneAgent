@@ -1,4 +1,4 @@
-import { conversationSession } from "../../lib/session-execution-state";
+import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
 import { useMemo, useState } from "react";
 import { useLocale } from "../../localization";
@@ -31,10 +31,7 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
   const { locale, t } = useLocale();
   const [open, setOpen] = useState(false);
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const workspace = useConversationStore((state) => {
-    const workspaceId = conversationSession(state)?.workspaceId;
-    return state.workspaces.find((item) => item.id === workspaceId);
-  });
+  const workspace = useConversationStore(conversationWorkspace);
   const { path, changeKind, presentation } = activity;
   const name = path.replaceAll("\\", "/").split("/").at(-1) || path;
   const relativePath = workspace ? workspaceRelativeFilePath(path, workspace.path) : undefined;

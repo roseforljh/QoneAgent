@@ -39,7 +39,10 @@ export function localAdvice(tool: string, reason: Reason, args: unknown, saved?:
     case "shell-syntax":
       if (tool === "powershell") return "Use PowerShell quoting and syntax, not Bash; avoid nested shell strings.";
       break;
+    case "script-import":
+      return "Check the target runtime, module path and actual exports before retrying. Use names from the source, not guesses.";
     case "script-syntax":
+      if (tool === "server_exec") return "Check the remote interpreter and shell quoting. For multiline scripts use a quoted heredoc instead of nested quotes.";
       if (tool === "codemode") return "Check JS quoting; use direct tools for a single command or multiline edit.";
       break;
     case "invalid-tool-call":

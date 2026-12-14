@@ -1,4 +1,4 @@
-import { conversationSession } from "../../lib/session-execution-state";
+import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
 import { useMemo } from "react";
 import { openWorkspaceFile, resolveFileReferencePath, workspaceRelativeFilePath } from "../../lib/workspace-file-navigation";
@@ -15,10 +15,7 @@ export function RunFileChangesAttachment({ messageId, runId }: { messageId: stri
   const status = useConversationStore((state) => runById(state.runs, runId)?.status);
   const activeRunId = useConversationStore((state) => state.activeRunId);
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const workspace = useConversationStore((state) => {
-    const id = conversationSession(state)?.workspaceId;
-    return state.workspaces.find((item) => item.id === id);
-  });
+  const workspace = useConversationStore(conversationWorkspace);
   const owner = isRunSummaryOwner(messageId, runId, messages, status, activeRunId);
   const changes = useMemo(() => owner && runId ? collectRunFileChanges(runId, calls, messages) : undefined, [owner, runId, calls, messages]);
   if (!changes?.nodes.length) return null;

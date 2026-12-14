@@ -720,17 +720,6 @@ export class PiAdapter {
     return { text: extractTextContent(response), tokens: response.usage.totalTokens || response.usage.input + response.usage.output };
   }
 
-  /**
-   * Hands the request the observed options and reports its finished usage once. The value the
-   * provider returns is passed through untouched, so the agent loop keeps iterating a stream.
-   */
-  private observeStream<T>(call: (options: unknown) => T, observed: ReturnType<typeof observeRequestUsage>): T {
-    const value = call(observed);
-    if (value instanceof Promise) return value.then((resolved) => { observeStreamResult(resolved as never, observed); return resolved; }) as T;
-    observeStreamResult(value as never, observed);
-    return value;
-  }
-
   private push(type: string, payload: unknown, sessionId: string, runId?: string) {
     if (runId && !this.forceRejects.has(runId)) return;
     this.emit({
@@ -944,9 +933,8 @@ export class PiAdapter {
     );
     const sessionSettings = SettingsManager.inMemory();
     sessionSettings.applyOverrides(this.compactionOverrides());
-    // Let the provider and SDK decide when a request has failed. A value of 0
-    // disables pi-coding-agent's HTTP idle timeout; local tool timeouts stay
-    // independent of model request lifetime.
+    // Allow Pi's longer default silence during reasoning, but time SDK progress, not HTTP bytes.
+    const thinkingIdleMs = sessionSettings.getHttpIdleTimeoutMs();
     sessionSettings.applyOverrides(PI_REQUEST_OVERRIDES);
     const mainChat = !isolated && !sideConversation && !subagentRunId && !mcpServerId && !freshContext;
     const { session } = await createAgentSession({
@@ -1004,7 +992,7 @@ export class PiAdapter {
     // the agent loop's `for await (... of response)` keeps working exactly as before.
     const originalStream = session.agent.streamFunction;
     const reportUsage = (usage: ProviderUsageReport) => this.hooks.usageObserved?.(isolated ? undefined : usageSessionId, usage, mcpServerId || subagentRunId || sideConversation || isolated ? "other" : "chat");
-    session.agent.streamFunction = (streamModel, context, options) => {
+    session.agent.streamFunction = async (streamModel, context, options) => {
       const runId = this.activeRunIds.get(sessionId);
       let failed = false;
       const cancel = new AbortController();
@@ -1020,11 +1008,10 @@ export class PiAdapter {
         },
       };
       const observed = observeRequestUsage(String(streamModel.api), streamModel, observedOptions, reportUsage);
-      const stream = this.observeStream(
-        (next) => originalStream(streamModel, context, next as Parameters<typeof originalStream>[2]),
-        observed);
-      const watch = (value: Awaited<typeof stream>) => { failStalledOutput(value, cancel); return value; };
-      return stream instanceof Promise ? stream.then(watch) : watch(stream);
+      const stream = await originalStream(streamModel, context, observed);
+      observeStreamResult(stream, observed);
+      failStalledOutput(stream, cancel, { model: streamModel, signal: options?.signal, thinkingIdleMs });
+      return stream;
     };
     // Qone rebuilds sessions from its own message store, which does not keep Pi's
     // loadout entries. Re-declare on-demand tools the restored history already used.

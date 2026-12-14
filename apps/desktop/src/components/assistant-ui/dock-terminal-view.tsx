@@ -2,6 +2,7 @@ import { useLocale } from "../../localization";
 import { useEffect, useRef, type MutableRefObject } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { useStore } from "../../store";
+import { workspaceById } from "../../lib/store-indexes";
 import { getDockTerminalResource, type DockTerminalResource } from "../../lib/dock-terminal-resource";
 import type { TerminalStatus } from "../../lib/dock-terminal-session";
 
@@ -13,7 +14,7 @@ export default function TerminalView({ tabId, workspaceId, serverId, active, api
   onStatus: (tabId: string, status: TerminalStatus, detail?: string) => void;
 }) {
   const { t } = useLocale();
-  const cwd = useStore((state) => state.workspaces.find((workspace) => workspace.id === workspaceId)?.path);
+  const cwd = useStore((state) => workspaceById(state.workspaces, workspaceId)?.path);
   const hostRef = useRef<HTMLDivElement>(null);
   const resourceRef = useRef<DockTerminalResource | undefined>(undefined);
   useEffect(() => {

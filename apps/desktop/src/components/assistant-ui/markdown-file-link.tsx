@@ -1,4 +1,4 @@
-import { conversationSession } from "../../lib/session-execution-state";
+import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
 import { useContext, type ComponentProps, type CSSProperties } from "react";
 import { fileReferenceLabel, type MarkdownFileReference } from "../../lib/markdown-file-reference";
@@ -12,10 +12,7 @@ import "./markdown-file-link.css";
 
 export function MarkdownFileLink({ reference, children, className, style, ...props }: Omit<ComponentProps<"a">, "href" | "onClick" | "title"> & { reference: MarkdownFileReference }) {
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const workspace = useConversationStore((state) => {
-    const workspaceId = conversationSession(state)?.workspaceId;
-    return state.workspaces.find((item) => item.id === workspaceId);
-  });
+  const workspace = useConversationStore(conversationWorkspace);
   const context = useContext(FileReferenceContext);
   const fullPath = resolveFileReferencePath(reference.path, context?.directory ?? workspace?.path, context?.root);
   const enabled = Boolean(fullPath && (context || sessionId || workspace));

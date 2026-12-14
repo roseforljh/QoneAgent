@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
 import { BotMessageSquareIcon, FolderTreeIcon, GlobeIcon, ListTodoIcon, PencilIcon, PinIcon, PinOffIcon, PlugIcon, TrashIcon, WandSparklesIcon } from "lucide-react";
+import { sessionById, workspaceById } from "../../lib/store-indexes";
 import { isServerOperation } from "../../lib/server-operations";
 import { CodexServerIcon } from "./execution-icons";
 import { CodexIcon } from "../ui/CodexIcon";
@@ -28,8 +29,8 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
   const { t } = useLocale();
   const hasServers = useStore(state => Boolean((state.currentSessionId ? state.runOptionsBySession[state.currentSessionId] : state.draftRunOptions)?.serverIds?.length) || state.toolCalls.some(isServerOperation));
   const sessionId = useStore((state) => state.currentSessionId);
-  const session = useStore((state) => state.sessions.find((item) => item.id === state.currentSessionId));
-  const canCreateSideChat = useStore((state) => Boolean(state.connected && session?.workspaceId && state.workspaces.some((workspace) => workspace.id === session.workspaceId) && !session.sideChat));
+  const session = useStore((state) => sessionById(state.sessions, state.currentSessionId));
+  const canCreateSideChat = useStore((state) => Boolean(state.connected && session?.workspaceId && workspaceById(state.workspaces, session.workspaceId) && !session.sideChat));
   const renameSession = useStore((state) => state.renameSession);
   const deleteSession = useStore((state) => state.deleteSession);
   const pinned = useSidebarPreferences((state) => Boolean(sessionId && state.priorityIds.includes(sessionId)));

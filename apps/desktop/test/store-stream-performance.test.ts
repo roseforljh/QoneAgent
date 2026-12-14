@@ -115,6 +115,28 @@ test("deleting a background session waits for confirmation without reloading the
   } finally { useStore.setState(previous, true); }
 });
 
+test("the authoritative list prunes UI caches once, retaining both main and side chat drafts", async () => {
+  const { composerDrafts } = await import("../src/lib/composer-drafts");
+  const { getThreadScrollState, pruneThreadScrollStates } = await import("../src/lib/thread-scroll-state");
+  const previous = useStore.getState();
+  const chat = { id: "live", title: "main", createdAt: 1, updatedAt: 1 };
+  const side = { ...chat, id: "side", sideChat: { parentSessionId: chat.id, boundaryMessageId: "m" } };
+  try {
+    for (const id of [chat.id, side.id, "removed"]) composerDrafts.set(id, { text: id, attachments: [], quote: undefined });
+    const previousScroll = getThreadScrollState("removed");
+    const sideScroll = getThreadScrollState(side.id);
+    emit({ type: "session.list", sessions: [chat], sideChats: [side] });
+    expect(composerDrafts.get(chat.id)?.text).toBe(chat.id);
+    expect(composerDrafts.get(side.id)?.text).toBe(side.id);
+    expect(composerDrafts.get("removed")).toBeUndefined();
+    expect(getThreadScrollState("removed")).not.toBe(previousScroll);
+    expect(getThreadScrollState(side.id)).toBe(sideScroll);
+    emit({ type: "session.deleted", sessionId: side.id });
+    expect(composerDrafts.get(side.id)).toBeUndefined();
+    expect(composerDrafts.get(chat.id)?.text).toBe(chat.id);
+  } finally { composerDrafts.prune([]); pruneThreadScrollStates([]); useStore.setState(previous, true); }
+});
+
 test("deleting sessions through the authoritative list leaves no cached background state", () => {
   const previous = useStore.getState();
   try {

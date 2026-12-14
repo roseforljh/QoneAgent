@@ -3,7 +3,7 @@ import type { ChatMessage, ToolCall } from "../store";
 
 type ToolPart = Extract<AssistantMessagePart, { type: "tool-call" }>;
 
-export function alignToolCallIds(calls: readonly ToolCall[], messages: readonly ChatMessage[]): ToolCall[] {
+export function alignToolCallIds(calls: readonly ToolCall[], messages: readonly ChatMessage[], partialRunId?: string): ToolCall[] {
   if (!calls.length) return calls as ToolCall[];
   const exactByRun = new Map<string, Map<string, ToolPart>>();
   const byNameByRun = new Map<string, Map<string, ToolPart[]>>();
@@ -29,7 +29,7 @@ export function alignToolCallIds(calls: readonly ToolCall[], messages: readonly 
     if (call.parentToolCallId || call.sourceSubagentId) return call;
     const runUsed = used.get(call.runId) ?? new Set<string>();
     let match = exactByRun.get(call.runId)?.get(call.toolCallId);
-    if (!match) {
+    if (!match && call.runId !== partialRunId) {
       const candidates = byNameByRun.get(call.runId)?.get(call.toolName);
       if (candidates) {
         let cursor = cursors.get(candidates) ?? 0;

@@ -1,9 +1,10 @@
-import type { RunInfo, SessionInfo, SubagentRunInfo } from "@qone/protocol";
+import type { RunInfo, SessionInfo, SubagentRunInfo, WorkspaceInfo } from "@qone/protocol";
 import type { ChatMessage, ToolCall } from "../store";
 
 const messageMaps = new WeakMap<readonly ChatMessage[], ReadonlyMap<string, ChatMessage>>();
 const toolCallMaps = new WeakMap<readonly ToolCall[], ReadonlyMap<string, ToolCall>>();
 const sessionMaps = new WeakMap<readonly SessionInfo[], ReadonlyMap<string, SessionInfo>>();
+const workspaceMaps = new WeakMap<readonly WorkspaceInfo[], ReadonlyMap<string, WorkspaceInfo>>();
 const runMaps = new WeakMap<readonly RunInfo[], ReadonlyMap<string, RunInfo>>();
 const subagentMaps = new WeakMap<readonly SubagentRunInfo[], ReadonlyMap<string, SubagentRunInfo>>();
 const subagentToolMaps = new WeakMap<readonly SubagentRunInfo[], ReadonlyMap<string, SubagentRunInfo>>();
@@ -56,7 +57,9 @@ export function createPartToolsSelector() {
 function mapFor<T extends { id: string }>(items: readonly T[], cache: WeakMap<readonly T[], ReadonlyMap<string, T>>) {
   let result = cache.get(items);
   if (!result) {
-    result = new Map(items.map((item) => [item.id, item]));
+    const index = new Map<string, T>();
+    for (const item of items) index.set(item.id, item);
+    result = index;
     cache.set(items, result);
   }
   return result;
@@ -75,8 +78,18 @@ export function toolCallById(toolCalls: readonly ToolCall[], id: string) {
   return result.get(id);
 }
 
-export function sessionById(sessions: readonly SessionInfo[], id: string) {
-  return mapFor(sessions, sessionMaps).get(id);
+export function sessionMembership(ids: readonly string[] | ((id: string) => boolean)) {
+  if (typeof ids === "function") return ids;
+  const existing = new Set(ids);
+  return (id: string) => existing.has(id);
+}
+
+export function sessionById(sessions: readonly SessionInfo[], id: string | undefined) {
+  return id === undefined ? undefined : mapFor(sessions, sessionMaps).get(id);
+}
+
+export function workspaceById(workspaces: readonly WorkspaceInfo[], id: string | undefined) {
+  return id === undefined ? undefined : mapFor(workspaces, workspaceMaps).get(id);
 }
 
 export function runById(runs: readonly RunInfo[], id: string | undefined) {

@@ -111,17 +111,17 @@ export interface CommandBase {
 export type OpenCliBrowserTab = { id: string; url: string; active?: boolean };
 
 export type RuntimeCommand = { locale?: RuntimeLocale } & (
-  | { type: "ping"; requestId: string }
+  | { type: "ping"; requestId: string; historyPageSize?: number }
   | { type: "session.create"; requestId: string; title?: string; workspaceId: string; resumeFrom?: string }
   | { type: "session.side-chat.create"; requestId: string; sessionId: string; queueItemId?: string; title?: string }
   | { type: "session.generate-title"; requestId: string; sessionId: string; prompt: string; model?: string }
-  | { type: "session.list"; requestId: string }
+  | { type: "session.list"; requestId: string; pageSize?: number; before?: { updatedAt: number; rowid: number } }
   | { type: "session.search"; requestId: string; query: string }
   | { type: "session.rename"; requestId: string; sessionId: string; title: string }
   | { type: "session.delete"; requestId: string; sessionId: string }
   | { type: "session.truncate"; requestId: string; sessionId: string; messageId: string }
-  | { type: "session.messages"; requestId: string; sessionId: string }
-  | { type: "session.snapshot"; requestId: string; sessionId: string }
+  | { type: "session.messages"; requestId: string; sessionId: string; pageSize?: number; beforeMessageId?: string }
+  | { type: "session.snapshot"; requestId: string; sessionId: string; pageSize?: number }
   | { type: "session.queue.list"; requestId: string; sessionId: string }
   | { type: "session.runs"; requestId: string; sessionId: string }
   | { type: "session.toolCalls"; requestId: string; sessionId: string }
@@ -285,12 +285,12 @@ export type RuntimeEvent =
   | { type: "session.context"; requestId: string; sessionId: string; model: string; tokens: number; contextWindow: number }
   | { type: "session.created"; session: SessionInfo }
   | { type: "session.side-chat.created"; requestId: string; sessionId: string; queueItemId?: string; session: SessionInfo }
-  | { type: "session.list"; sessions: SessionInfo[]; sideChats?: SessionInfo[] }
-  | { type: "session.updated"; session: SessionInfo }
+  | { type: "session.list"; sessions: SessionInfo[]; sideChats?: SessionInfo[]; page?: { requestId: string; next?: { updatedAt: number; rowid: number } } }
+  | { type: "session.updated"; session: SessionInfo; added?: boolean }
   | { type: "session.search"; requestId: string; query: string; results: SessionSearchResult[] }
   | { type: "session.renamed"; session: SessionInfo }
   | { type: "session.deleted"; sessionId: string }
-  | { type: "session.messages"; requestId?: string; sessionId: string; messages: MessageInfo[]; compactions?: CompactionMarkerInfo[]; streaming?: LiveAssistantMessage }
+  | { type: "session.messages"; requestId?: string; sessionId: string; messages: MessageInfo[]; compactions?: CompactionMarkerInfo[]; streaming?: LiveAssistantMessage; page?: { beforeMessageId?: string; hasMore: boolean; reset?: boolean; runs: RunInfo[]; toolCalls: ToolCallInfo[]; subagents: SubagentRunInfo[] } }
   | { type: "session.queue"; sessionId: string; items: QueueItemInfo[] }
   | { type: "session.runs"; sessionId: string; runs: RunInfo[] }
   | { type: "session.toolCalls"; sessionId: string; toolCalls: ToolCallInfo[] }
@@ -931,7 +931,7 @@ export function isSecureServiceUrl(value: string): boolean {
     return false;
   }
 }
-
+const pageSize = z.number().int().positive().max(4096).optional();
 const request = { requestId: z.string().min(1), locale: z.enum(["en", "zh-CN"]).optional() };
 const id = z.string().min(1);
 const secureUrl = z.string().url().refine(isSecureServiceUrl, "URL must use HTTPS or loopback HTTP");
@@ -977,17 +977,17 @@ const subagentConfig = z.object({
 });
 const commandSchemas: Record<string, z.ZodTypeAny> = {
   ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas, ...antigravityCommandSchemas,
-  ping: z.object({ type: z.literal("ping"), ...request }),
+  ping: z.object({ type: z.literal("ping"), ...request, historyPageSize: pageSize }),
   "session.create": z.object({ type: z.literal("session.create"), ...request, title: z.string().optional(), workspaceId: id, resumeFrom: id.optional() }),
   "session.side-chat.create": z.object({ type: z.literal("session.side-chat.create"), ...request, sessionId: id, queueItemId: id.optional(), title: id.optional() }),
   "session.generate-title": z.object({ type: z.literal("session.generate-title"), ...request, sessionId: id, prompt: z.string().min(1), model: z.string().optional() }),
-  "session.list": z.object({ type: z.literal("session.list"), ...request }),
+  "session.list": z.object({ type: z.literal("session.list"), ...request, pageSize, before: z.object({ updatedAt: z.number().int(), rowid: z.number().int() }).optional() }).refine(cmd => !cmd.before || !!cmd.pageSize),
   "session.search": z.object({ type: z.literal("session.search"), ...request, query: z.string().trim().min(1).max(200) }),
   "session.rename": z.object({ type: z.literal("session.rename"), ...request, sessionId: id, title: id }),
   "session.delete": z.object({ type: z.literal("session.delete"), ...request, sessionId: id }),
   "session.truncate": z.object({ type: z.literal("session.truncate"), ...request, sessionId: id, messageId: id }),
-  "session.messages": z.object({ type: z.literal("session.messages"), ...request, sessionId: id }),
-  "session.snapshot": z.object({ type: z.literal("session.snapshot"), ...request, sessionId: id }),
+  "session.messages": z.object({ type: z.literal("session.messages"), ...request, sessionId: id, pageSize, beforeMessageId: id.optional() }).refine(cmd => !cmd.beforeMessageId || !!cmd.pageSize),
+  "session.snapshot": z.object({ type: z.literal("session.snapshot"), ...request, sessionId: id, pageSize }),
   "session.queue.list": z.object({ type: z.literal("session.queue.list"), ...request, sessionId: id }),
   "session.runs": z.object({ type: z.literal("session.runs"), ...request, sessionId: id }),
   "session.toolCalls": z.object({ type: z.literal("session.toolCalls"), ...request, sessionId: id }),

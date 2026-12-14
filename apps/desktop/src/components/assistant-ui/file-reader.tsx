@@ -2,6 +2,7 @@ import { localizeError } from "../../lib/error-localization";
 import { memo, useEffect, useMemo, useState } from "react";
 import { openPath } from "../../lib/desktop-bridge";
 import { useStore } from "../../store";
+import { workspaceById } from "../../lib/store-indexes";
 import { useLocale } from "../../localization";
 import type { DockFileTarget } from "../../lib/dock-state";
 import { removeFilePreview, requestFilePreview, useFilePreviewStore } from "../../lib/file-preview-state";
@@ -23,7 +24,7 @@ const FileReader = memo(function FileReader({ tabId, workspaceId, sessionId, tar
   const send = useStore((state) => state.send);
   const connected = useStore((state) => state.connected);
   const supported = useStore((state) => state.runtimeCapabilities.includes("file.preview"));
-  const workspaceRoot = useStore((state) => state.workspaces.find((workspace) => workspace.id === workspaceId)?.path);
+  const workspaceRoot = useStore((state) => workspaceById(state.workspaces, workspaceId)?.path);
   const view = useFilePreviewStore((state) => state.views[tabId]);
   const [full, setFull] = useState(false);
   const [source, setSource] = useState(Boolean(target.line));

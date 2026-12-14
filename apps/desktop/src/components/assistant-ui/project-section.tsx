@@ -1,5 +1,6 @@
 import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
+import { useSidebarRows } from "../../lib/sidebar-rows";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
 import type { SessionInfo, WorkspaceInfo } from "@qone/protocol";
 import { AnimatePresence, motion } from "motion/react";
@@ -8,16 +9,18 @@ import { CodexIcon } from "../ui/CodexIcon";
 import folderIcon from "../../assets/codex-icons/folder-light-16.svg";
 import folderOpenIcon from "../../assets/codex-icons/folder-open-light-16.svg";
 import plusIcon from "../../assets/codex-icons/plus-md-light-16.svg";
-import { memo, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
 import { createSidebarSessionsSelector, isSidebarSessionRunning, RECENT_SIDEBAR_SESSION_LIMIT, recentSidebarSessions } from "../../lib/sidebar-sessions";
 import { SidebarContextMenu, SidebarEntityMenu, SidebarMenu } from "./sidebar-menu";
 import { useLocale } from "../../localization";
-import { groupProjectSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences } from "../../lib/sidebar-preferences";
+import { groupProjectSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences, useSidebarSort } from "../../lib/sidebar-preferences";
+import { sessionById } from "../../lib/store-indexes";
 import { MorphingSpinner, SessionCompletionDot } from "./morphing-spinner";
 import { SidebarSessionTitle } from "./sidebar-session-title";
 import { SidebarSessionActions } from "./sidebar-session-pin-action";
 import { ServerPickerDialog } from "./server-picker-dialog";
 import { MeasuredCollapse } from "./elements/measured-collapse";
+import { SidebarWindow, SIDEBAR_WINDOW_THRESHOLD } from "./sidebar-window";
 import { cancelSessionPrefetch, prefetchSessionSnapshot } from "../../lib/session-prefetch";
 
 const rowButtonClass = "text-foreground/95 group-hover:text-foreground flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-start outline-none transition-colors";
@@ -25,14 +28,14 @@ const rowButtonClass = "text-foreground/95 group-hover:text-foreground flex h-fu
 const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "off"; accessory?: ReactNode }> = memo(({ session, dragGroup, fade, accessory }) => {
   const { t } = useLocale();
   // 仅订阅自身选中态布尔值，避免切换会话时触发全部侧栏会话行 O(N) 重渲染。
-  const active = useStore((s) => s.currentSessionId === session.id);
-  const selectSession = useStore((s) => s.selectSession);
-  const renameSession = useStore((s) => s.renameSession);
-  const deleteSession = useStore((s) => s.deleteSession);
+  const active = useSidebarRows((s) => s.currentSessionId === session.id);
+  const selectSession = useSidebarRows((s) => s.selectSession);
+  const renameSession = useSidebarRows((s) => s.renameSession);
+  const deleteSession = useSidebarRows((s) => s.deleteSession);
   const priority = useSidebarPreferences((s) => s.priorityIds.includes(session.id));
-  const titleGenerating = useStore((s) => s.titleGeneratingSessionIds.includes(session.id));
-  const isRunning = useStore((s) => isSidebarSessionRunning(s, session.id));
-  const isCompleted = useStore((s) => s.completedSessionIds.includes(session.id));
+  const titleGenerating = useSidebarRows((s) => s.titleGeneratingSessionIds.includes(session.id));
+  const isRunning = useSidebarRows((s) => isSidebarSessionRunning(s, session.id));
+  const isCompleted = useSidebarRows((s) => s.completedSessionIds.includes(session.id));
   const togglePriority = useSidebarPreferences((s) => s.togglePriority);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(session.title);
@@ -95,36 +98,61 @@ const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "
 
 const PROJECT_SESSION_PREVIEW = 5;
 
+// MeasuredCollapse keeps this mounted through its closing animation. A collapsed
+// preview must not allocate elements (or even slice the array) for hidden chats.
+function OlderSessions({ sessions, start, lifted, dragGroup, toggle }: {
+  sessions: SessionInfo[]; start: number; lifted?: SessionInfo; dragGroup: string; toggle: ReactNode;
+}) {
+  const older = sessions.slice(start).filter((session) => session !== lifted);
+  return <div className="flex flex-col gap-0.5 pt-0.5">{older.map((session, index) => (
+    <SessionRow key={session.id} session={session} dragGroup={dragGroup} accessory={index === older.length - 1 ? toggle : undefined} />
+  ))}</div>;
+}
+
 /** Shows the latest chats plus a faded next one; the toggle fades in on the last visible row. */
-export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[] }> = ({ workspaceId, sessions }) => {
+export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[]; openHistories?: Set<string> }> = ({ workspaceId, sessions, openHistories }) => {
   const { t } = useLocale();
-  const [showAll, setShowAll] = useState(false);
-  const activeIndex = useStore((s) => sessions.findIndex((session) => session.id === s.currentSessionId));
+  const [showAll, setShowAll] = useState(() => openHistories?.has(workspaceId) ?? false);
+  const itemKey = useCallback((index: number) => sessions[index].id, [sessions]);
+  const toggleHistory = () => {
+    if (showAll) openHistories?.delete(workspaceId);
+    else openHistories?.add(workspaceId);
+    setShowAll(!showAll);
+  };
+  const active = useSidebarRows((s) => showAll ? undefined : sessionById(sessions, s.currentSessionId));
   if (!sessions.length) return <p className="text-muted-foreground px-2 py-1 text-xs">{t("sidebar.noChatsInProject")}</p>;
   // Collapsed, an older open chat is lifted into the preview; expanded, every chat keeps its own place.
-  const lifted = !showAll && activeIndex >= PROJECT_SESSION_PREVIEW ? sessions[activeIndex] : undefined;
+  const lifted = active && !sessions.slice(0, PROJECT_SESSION_PREVIEW).includes(active) ? active : undefined;
   const limit = PROJECT_SESSION_PREVIEW - (lifted ? 1 : 0);
-  const [next, ...older] = sessions.slice(limit).filter((session) => session !== lifted);
-  const last = older.at(-1);
+  const next = sessions[limit];
+  const hasOlder = sessions.length > PROJECT_SESSION_PREVIEW + 1;
+  const dragGroup = `session:workspace:${workspaceId}`;
   const toggle = (
-    <button type="button" aria-expanded={showAll} className="q-sidebar-session-toggle" onClick={() => setShowAll((open) => !open)}
+    <button type="button" aria-expanded={showAll} className="q-sidebar-session-toggle" onClick={toggleHistory}
       aria-label={t(showAll ? "sidebar.collapseChats" : "sidebar.showAllChats")} title={t(showAll ? "sidebar.collapseChats" : "sidebar.showAllChats")}>
       <ChevronDownIcon className="size-3.5" aria-hidden="true" />
     </button>
   );
   const row = (session: SessionInfo, accessory?: ReactNode, fade?: "on" | "off") => (
-    <SessionRow key={session.id} session={session} dragGroup={`session:workspace:${workspaceId}`} accessory={accessory} fade={fade} />
+    <SessionRow key={session.id} session={session} dragGroup={dragGroup} accessory={accessory} fade={fade} />
   );
+  // Don't animate through thousands of rows. One keyed window also allows a
+  // drag across the preview boundary without unmounting the dragged session.
+  if (showAll && sessions.length > SIDEBAR_WINDOW_THRESHOLD) {
+    return <SidebarWindow count={sessions.length} itemKey={itemKey}>
+      {(index) => row(sessions[index], index === sessions.length - 1 ? toggle : undefined, index === PROJECT_SESSION_PREVIEW ? "off" : undefined)}
+    </SidebarWindow>;
+  }
   return (
     <>
       {sessions.slice(0, limit).map((session) => row(session))}
       {lifted && row(lifted)}
       {next && (
         <div>
-          {row(next, showAll && last ? undefined : toggle, showAll ? "off" : "on")}
-          {older.length > 0 && (
+          {row(next, showAll && hasOlder ? undefined : toggle, showAll ? "off" : "on")}
+          {hasOlder && (
             <MeasuredCollapse open={showAll} unmountOnClose>
-              <div className="flex flex-col gap-0.5 pt-0.5">{older.map((session) => row(session, session === last ? toggle : undefined))}</div>
+              <OlderSessions sessions={sessions} start={limit + 1} lifted={lifted} dragGroup={dragGroup} toggle={toggle} />
             </MeasuredCollapse>
           )}
         </div>
@@ -133,15 +161,15 @@ export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[] 
   );
 };
 
-const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = memo(({ workspace, sessions }) => {
+const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[]; openHistories?: Set<string> }> = memo(({ workspace, sessions, openHistories }) => {
   const { t } = useLocale();
-  const pinned = useStore((s) => s.pinnedWorkspaceIds.includes(workspace.id));
-  const isCurrentWorkspace = useStore((s) => s.currentWorkspaceId === workspace.id);
-  const selectWorkspace = useStore((s) => s.selectWorkspace);
-  const newSessionInWorkspace = useStore((s) => s.newSessionInWorkspace);
-  const renameWorkspace = useStore((s) => s.renameWorkspace);
-  const deleteWorkspace = useStore((s) => s.deleteWorkspace);
-  const togglePinWorkspace = useStore((s) => s.togglePinWorkspace);
+  const pinned = useSidebarRows((s) => s.pinnedWorkspaceIds.includes(workspace.id));
+  const isCurrentWorkspace = useSidebarRows((s) => s.currentWorkspaceId === workspace.id);
+  const selectWorkspace = useSidebarRows((s) => s.selectWorkspace);
+  const newSessionInWorkspace = useSidebarRows((s) => s.newSessionInWorkspace);
+  const renameWorkspace = useSidebarRows((s) => s.renameWorkspace);
+  const deleteWorkspace = useSidebarRows((s) => s.deleteWorkspace);
+  const togglePinWorkspace = useSidebarRows((s) => s.togglePinWorkspace);
   const expandedStateInitialized = useSidebarPreferences((s) => s.workspaceExpandedStateInitialized);
   const explicitlyExpanded = useSidebarPreferences((s) => s.expandedWorkspaceIds.includes(workspace.id));
   const setWorkspaceExpanded = useSidebarPreferences((s) => s.setWorkspaceExpanded);
@@ -173,7 +201,7 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = me
   };
 
   return (
-    <motion.div layout="position" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} className="relative">
+    <motion.div layout="position" initial={openHistories ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} className="relative">
       <SidebarContextMenu
         pinned={pinned}
         onTogglePinned={() => togglePinWorkspace(workspace.id)}
@@ -194,7 +222,11 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = me
               aria-label={t("sidebar.renameProject")} />
           ) : (
             <button type="button" data-sidebar-drag-handle="" className={cn(rowButtonClass, "q-sidebar-project-trigger")}
-              onClick={() => { selectWorkspace(workspace.id); setWorkspaceExpanded(workspace.id, !expanded, getDefaultExpandedWorkspaceIds()); }}
+              onClick={() => {
+                if (expanded) openHistories?.delete(workspace.id);
+                selectWorkspace(workspace.id);
+                setWorkspaceExpanded(workspace.id, !expanded, getDefaultExpandedWorkspaceIds());
+              }}
               title={workspace.path} aria-expanded={expanded}>
               <CodexIcon src={expanded ? folderOpenIcon : folderIcon} className="text-muted-foreground size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
@@ -222,14 +254,16 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[] }> = me
         {expanded && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="flex min-w-0 flex-col gap-0.5 pb-1">
-              <ProjectSessions workspaceId={workspace.id} sessions={sessions} />
+              <ProjectSessions workspaceId={workspace.id} sessions={sessions} openHistories={openHistories} />
             </div>
           </motion.div>
         )}
       </AnimatePresence>
     </motion.div>
   );
-});
+}, (before, after) => before.workspace === after.workspace && (before.sessions === after.sessions || (
+  before.sessions.length === after.sessions.length && before.sessions.every((item, index) => item === after.sessions[index])
+)));
 
 const DEFAULT_EXPANDED_SECTIONS = ["pinned", "recent", "projects", "chats"];
 
@@ -246,7 +280,28 @@ interface ProjectGroupProps {
   children?: ReactNode;
 }
 
-const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = [], actions, children }) => {
+const EMPTY_SESSIONS: SessionInfo[] = [];
+
+function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_SESSIONS, dragGroup }: Pick<ProjectGroupProps, "workspaces" | "sessionsByWorkspace" | "leadingSessions" | "dragGroup">) {
+  const count = leadingSessions.length + workspaces.length;
+  // Scrolling a project out of the window must not reset its expanded history.
+  const openHistories = useRef(new Set<string>());
+  const itemKey = useCallback((index: number) => index < leadingSessions.length
+    ? `session:${leadingSessions[index].id}` : `workspace:${workspaces[index - leadingSessions.length].id}`, [leadingSessions, workspaces]);
+  if (count > SIDEBAR_WINDOW_THRESHOLD) {
+    return <SidebarWindow measure count={count} itemKey={itemKey}>{(index) => {
+      if (index < leadingSessions.length) return <SessionRow session={leadingSessions[index]} dragGroup={dragGroup} />;
+      const workspace = workspaces[index - leadingSessions.length];
+      return <ProjectRow workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? EMPTY_SESSIONS} openHistories={openHistories.current} />;
+    }}</SidebarWindow>;
+  }
+  return <AnimatePresence initial={false} mode="popLayout">
+    {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} />)}
+    {workspaces.map((workspace) => <ProjectRow key={workspace.id} workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? EMPTY_SESSIONS} />)}
+  </AnimatePresence>;
+}
+
+const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = EMPTY_SESSIONS, actions, children }) => {
   const expandedSectionIds = useSidebarPreferences((s) => s.expandedSectionIds);
   const expandedStateInitialized = useSidebarPreferences((s) => s.sectionExpandedStateInitialized);
   const setSectionExpanded = useSidebarPreferences((s) => s.setSectionExpanded);
@@ -266,12 +321,7 @@ const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="flex flex-col gap-0.5 pb-1">
               {children ?? <>
-              <AnimatePresence initial={false} mode="popLayout">
-                {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} />)}
-                {workspaces.map((workspace) => (
-                  <ProjectRow key={workspace.id} workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? []} />
-                ))}
-              </AnimatePresence>
+              <ProjectRows workspaces={workspaces} sessionsByWorkspace={sessionsByWorkspace} leadingSessions={leadingSessions} dragGroup={dragGroup} />
               {workspaces.length === 0 && leadingSessions.length === 0 && <p className="q-sidebar-empty text-muted-foreground px-2.5 py-1 text-xs">{emptyText}</p>}
               </>}
             </div>
@@ -292,19 +342,21 @@ export const ProjectSection: FC = () => {
   const newSessionInWorkspace = useStore((s) => s.newSessionInWorkspace);
   const [sectionMenuOpen, setSectionMenuOpen] = useState(false);
   const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
-  const sidebarPreferences = useSidebarPreferences();
-  const { chats, pinned, regular, sessionGroups } = useMemo(() => {
+  const sidebarPreferences = useSidebarSort();
+  const workspaceOrder = useSidebarPreferences((s) => s.workspaceOrder);
+  const { chats, pinned, regular, projectIds } = useMemo(() => {
     const pinnedWorkspaceSet = new Set(pinnedWorkspaceIds);
     // The built-in chats workspace has its own section; its chats group with unassigned ones.
     const projects = workspaces.filter((workspace) => workspace.kind !== "chats");
-    const orderedWorkspaces = sortSidebarWorkspaces(projects, sidebarPreferences.workspaceOrder);
+    const orderedWorkspaces = sortSidebarWorkspaces(projects, workspaceOrder);
     return {
       chats: workspaces.find((workspace) => workspace.kind === "chats"),
       pinned: orderedWorkspaces.filter((workspace) => pinnedWorkspaceSet.has(workspace.id)),
       regular: orderedWorkspaces.filter((workspace) => !pinnedWorkspaceSet.has(workspace.id)),
-      sessionGroups: groupProjectSidebarSessions(sessions, projects.map((workspace) => workspace.id), sidebarPreferences),
+      projectIds: projects.map((workspace) => workspace.id),
     };
-  }, [workspaces, sessions, pinnedWorkspaceIds, sidebarPreferences]);
+  }, [workspaces, pinnedWorkspaceIds, workspaceOrder]);
+  const sessionGroups = useMemo(() => groupProjectSidebarSessions(sessions, projectIds, sidebarPreferences), [sessions, projectIds, sidebarPreferences]);
   const recent = useMemo(() => recentSidebarSessions(sessions, RECENT_SIDEBAR_SESSION_LIMIT), [sessions]);
   return (
     <div className="flex flex-col gap-4">

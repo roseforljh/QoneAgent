@@ -18,6 +18,7 @@ import { sameUserInput, type MessageAttachmentInfo, type MessageQuoteInfo } from
 import { convertedMessage } from "./lib/runtime-message-converter";
 import { createSubagentImagesSelector } from "./lib/subagent-images";
 import { createSidebarSessionsSelector } from "./lib/sidebar-sessions";
+import { sessionById } from "./lib/store-indexes";
 import { serializeMessageAttachments } from "./lib/message-attachments";
 import { extractComposerPrompt } from "./lib/composer-prompt";
 import { addComposerHistory } from "./lib/composer-history";
@@ -48,7 +49,7 @@ import { confirmDestructiveAction } from "./lib/confirm-action";
 import { AnimatedSidebarIcon } from "./components/ui/AnimatedSidebarIcon";
 import { useLocale } from "./localization";
 import { QoneSelect } from "./components/ui/Select";
-import { sortSidebarSessions, useSidebarPreferences } from "./lib/sidebar-preferences";
+import { sortSidebarSessions, useSidebarPreferences, useSidebarSort } from "./lib/sidebar-preferences";
 import qonePenguinUrl from "./assets/qone-penguin.png";
 import { ChatSearchDialog } from "./components/assistant-ui/chat-search-dialog";
 import { AppChrome } from "./components/app-chrome/AppChrome";
@@ -103,7 +104,10 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
   const modelConfigs = useStore((s) => s.modelConfigs);
   const chatRunError = useStore((s) => s.chatRunError);
   const selectSidebarSessions = useMemo(createSidebarSessionsSelector, []);
-  const sessions = useStore((s) => selectSidebarSessions(s.sessions));
+  // Project rows use our own store. Giving the runtime the full list makes it
+  // rebuild every thread item on each switch, even with the list hidden.
+  const listLayout = useSidebarPreferences((s) => s.layout === "list");
+  const sessions = useStore((s) => listLayout ? selectSidebarSessions(s.sessions) : undefined);
   const currentSessionId = useStore((s) => s.currentSessionId);
   const runAgent = useStore((s) => s.runAgent);
   const stopAgent = useStore((s) => s.stopAgent);
@@ -111,7 +115,8 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
   const newSession = useStore((s) => s.newSession);
   const selectSession = useStore((s) => s.selectSession);
   const deleteSession = useStore((s) => s.deleteSession);
-  const sidebarPreferences = useSidebarPreferences();
+  const sidebarPreferences = useSidebarSort();
+  const prioritySession = sidebarPreferences.sort === "priority" && !sidebarPreferences.priorityIds.length ? currentSessionId : undefined;
   const queueReady = Boolean(currentSessionId && connected &&
     (getQoneMessageQueue(currentSessionId) || queueLoadedSessionId === currentSessionId));
 
@@ -172,10 +177,10 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
     chatRunError, toolCalls, childImagesByRun,
   }, submittedSteers);
 
-  const threads = useMemo<ExternalStoreThreadData<"regular">[]>(
-    () => sortSidebarSessions(sessions, {
+  const threads = useMemo<ExternalStoreThreadData<"regular">[] | undefined>(
+    () => sessions && sortSidebarSessions(sessions, {
       ...sidebarPreferences,
-      priorityIds: sidebarPreferences.priorityIds.length ? sidebarPreferences.priorityIds : currentSessionId ? [currentSessionId] : [],
+      priorityIds: prioritySession ? [prioritySession] : sidebarPreferences.priorityIds,
     }).map((session) => ({
       id: session.id,
       title: session.title,
@@ -183,7 +188,7 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
       // passed through to threadItems via the adapter's spread
       lastMessageAt: new Date(sessionActivityAt(session)),
     } as ExternalStoreThreadData<"regular">)),
-    [sessions, sidebarPreferences, currentSessionId],
+    [sessions, sidebarPreferences, prioritySession],
   );
 
   const threadList = useMemo<ExternalStoreThreadListAdapter>(() => ({
@@ -192,11 +197,11 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
     onSwitchToNewThread: () => newSession(),
     onSwitchToThread: (threadId) => selectSession(threadId),
     onDelete: async (threadId) => {
-      const title = sessions.find((session) => session.id === threadId)?.title ?? t("sidebar.newChat");
+      const title = sessionById(useStore.getState().sessions, threadId)?.title ?? t("sidebar.newChat");
       if (!await confirmDestructiveAction(t("session.deleteConfirm", { title }))) return;
       deleteSession(threadId);
     },
-  }), [threads, currentSessionId, newSession, selectSession, deleteSession, sessions, t]);
+  }), [threads, currentSessionId, newSession, selectSession, deleteSession, t]);
 
   const runtime = useExternalStoreRuntime({
     messages: convertedMessages,
@@ -564,7 +569,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     const sessionMatch = pathname.match(/^\/chat\/([^/]+)/); const workspaceMatch = pathname.match(/^\/workspaces\/([^/]+)/);
-    if (sessionMatch) { const routeSessionId = decodeURIComponent(sessionMatch[1]); if (sessions.some((session) => session.id === routeSessionId) && currentSessionId !== routeSessionId) selectSession(routeSessionId); }
+    if (sessionMatch) { const routeSessionId = decodeURIComponent(sessionMatch[1]); if (currentSessionId !== routeSessionId && sessionById(sessions, routeSessionId)) selectSession(routeSessionId); }
     if (workspaceMatch) { const routeWorkspaceId = decodeURIComponent(workspaceMatch[1]); if (workspaces.some((workspace) => workspace.id === routeWorkspaceId) && currentWorkspaceId !== routeWorkspaceId) selectWorkspace(routeWorkspaceId); }
   }, [pathname, sessions, workspaces, currentSessionId, currentWorkspaceId, selectSession, selectWorkspace]);
 

@@ -1274,6 +1274,8 @@ export const en: Messages = {
   "chat.sessionSpeedHint": "Average output speed of this chat: total output tokens of this chat ÷ total generation time (excluding time to first token)",
   "chat.continueMessage": "Continue",
   "chat.runFailed": "Reply failed",
+  "chat.loadEarlier": "Load earlier messages",
+  "chat.loadingEarlier": "Loading earlier messages…",
   "chat.runFailedDetail": "You can continue this task.",
   "chat.copyMessage": "Copy",
   "chat.messageCopied": "Copied",

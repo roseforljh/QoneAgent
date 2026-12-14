@@ -1,8 +1,10 @@
+import { HISTORY_PAGE_SIZE } from "./store/message-pages";
 import { localizeError } from "./lib/error-localization";
 import { alignToolCallIds } from "./lib/tool-call-alignment";
 import { initRuntimeBridge } from "./store-bridge";
 import { mcpAvailable, repeatedUserMessageId, serverOperationInfo } from "@qone/protocol";
-import { sessionStore, switchSessionState, type SessionExecutionState } from "./lib/session-execution-state";
+import { sessionById } from "./lib/store-indexes";
+import { conversationSession, sessionStore, switchSessionState, type SessionExecutionState } from "./lib/session-execution-state";
 import { subagentActivity } from "./lib/subagent-state";
 import { updateSessionActivity } from "./lib/session-recency";
 import { create } from "zustand";
@@ -124,6 +126,8 @@ export interface AgentState {
   currentSessionId?: string;
   goal?: GoalInfo;
   messagesLoadingSessionId?: string;
+  historyBefore?: string;
+  historyRequestId?: string;
   draftWorkspaceId?: string;
   draftDockId: string;
   creatingSession: boolean;
@@ -438,7 +442,7 @@ export const useStore = create<AgentState>((set, get, api) => {
   send: (cmd) => {
     // 纯浏览器预览环境不暴露 Electron 桌面桥接。
     if (!hasDesktopBridge()) return Promise.resolve(false);
-    if (cmd.type === "ping") handshakeRequests.add(cmd.requestId);
+    if (cmd.type === "ping") { handshakeRequests.add(cmd.requestId); cmd = { ...cmd, historyPageSize: HISTORY_PAGE_SIZE }; }
     if (cmd.type === "workspace.files" || cmd.type === "workspace.git" || cmd.type === "workspace.gitDiff" || cmd.type === "file.read") {
       workspaceRequests.set(cmd.requestId, cmd.type);
       trackWorkspaceRequest({
@@ -614,7 +618,9 @@ export const useStore = create<AgentState>((set, get, api) => {
     }
     flushNow();
     const state = get();
-    const workspaceId = state.sessions.find((session) => session.id === id)?.workspaceId;
+    const result = !sessionById(state.sessions, id) && state.searchResults.find(item => item.session.id === id)?.session;
+    if (result) set({ sessions: [...state.sessions, result] });
+    const workspaceId = sessionById(get().sessions, id)?.workspaceId;
     const workspaceChanged = workspaceId !== undefined && workspaceId !== state.currentWorkspaceId;
     const cached = state.backgroundSessions[id];
     // A cached chat renders during history refresh; only first/pending loads block it.
@@ -679,7 +685,7 @@ export const useStore = create<AgentState>((set, get, api) => {
       get().createSessionForWorkspace(workspaceId);
       return true;
     }
-    const session = get().sessions.find((item) => item.id === sid) ?? get().sideChats[sid];
+    const session = conversationSession(get(), sid);
     if (!session?.workspaceId || !get().workspaces.some((workspace) => workspace.id === session.workspaceId)) return false;
     if (get().running || get().compactionStatuses[sid]) return false;
     if (!hasDesktopBridge()) { set({ lastError: t("error.runtimeDisconnected") }); return false; }
@@ -1002,12 +1008,12 @@ const pendingTitleRequests = new Map<string, string>();
 // Keep request ownership after a live update or a new snapshot supersedes it.
 const pendingContextUsageRequests = new Map<string, string>();
 
-function requestSessionMessages(sessionId: string, includeSessionState = false) {
+export function requestSessionMessages(sessionId: string, includeSessionState = false) {
   const requestId = rid();
   pendingSessionMessageRequests.set(requestId, { sessionId });
   latestSessionMessageRequest.set(sessionId, requestId);
   const type = includeSessionState && useStore.getState().runtimeCapabilities.includes("session.snapshot") ? "session.snapshot" : "session.messages";
-  void useStore.getState().send({ type, requestId, sessionId }).then((sent) => {
+  void useStore.getState().send({ type, requestId, sessionId, pageSize: useStore.getState().runtimeCapabilities.includes("session.pages") ? HISTORY_PAGE_SIZE : undefined }).then((sent) => {
     if (sent) return;
     const pending = pendingSessionMessageRequests.get(requestId);
     if (!pending) return;

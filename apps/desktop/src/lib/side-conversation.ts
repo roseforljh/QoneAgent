@@ -1,5 +1,5 @@
 import { composerRuntimePrompt, mcpAvailable, parseMcpCommand, type QueueItemInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
-import { useStore } from "../store";
+import { requestSessionMessages, useStore } from "../store";
 import { DEFAULT_RUN_PERMISSION_MODE, saveRunOptions, type SessionRunOptions } from "./run-options";
 import { emptySessionState } from "./session-execution-state";
 import { getQoneMessageQueue } from "./qone-message-queue";
@@ -75,9 +75,9 @@ export function retrySideConversationTransfers() {
   }
   for (const session of Object.values(useStore.getState().sideChats)) {
     const send = useStore.getState().send;
-    void send({ type: "session.messages", requestId: crypto.randomUUID(), sessionId: session.id });
+    requestSessionMessages(session.id);
     void send({ type: "session.queue.list", requestId: crypto.randomUUID(), sessionId: session.id });
-    void send({ type: "session.runs", requestId: crypto.randomUUID(), sessionId: session.id });
+    if (!useStore.getState().runtimeCapabilities.includes("session.pages")) void send({ type: "session.runs", requestId: crypto.randomUUID(), sessionId: session.id });
   }
   for (const [requestId, { session }] of closes) void useStore.getState().send({ type: "session.delete", requestId, sessionId: session.id });
 }

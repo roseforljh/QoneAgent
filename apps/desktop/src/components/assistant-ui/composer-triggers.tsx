@@ -1,5 +1,6 @@
 import { mcpAvailable } from "@qone/protocol";
 import { useConversationStore } from "../../lib/conversation-context";
+import { workspaceById } from "../../lib/store-indexes";
 import { useEffect, useMemo, type FC } from "react";
 import {
   ComposerPrimitive,
@@ -60,7 +61,7 @@ export const ComposerTriggers: FC<{
   const draftWorkspaceId = useConversationStore((state) => state.draftWorkspaceId);
   const currentSessionId = useConversationStore((state) => state.currentSessionId);
   const workspaceId = currentSessionId ? currentWorkspaceId : draftWorkspaceId ?? currentWorkspaceId;
-  const workspacePath = useConversationStore((state) => state.workspaces.find((workspace) => workspace.id === workspaceId)?.path);
+  const workspacePath = useConversationStore((state) => workspaceById(state.workspaces, workspaceId)?.path);
   const compactTool = tools.find((tool) => tool.id === "compact");
   const slashEntries = useMemo<ComposerSlashEntry[]>(() => [
     ...(connected && workspacePath ? skills.filter((skill) => skill.enabled !== false).map((skill) => ({ id: `skill:${skill.id}`, label: `/skill:${skill.name}`, description: skill.description, kind: "skill" as const, skill })) : []),

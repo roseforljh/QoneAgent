@@ -1,4 +1,5 @@
 import { createCodemodeExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { CODEMODE_HELPERS, repairStoredHelper } from "../codemode-helpers.js";
 
 export interface AntigravityCodemodeOptions {
   callableTools: readonly ToolDefinition[];
@@ -43,7 +44,7 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
   const baseTool = registered;
   const sections: Record<string, string> = {};
   listTools?.({ systemPromptOptions: { sections } });
-  const description = [baseTool.description, sections.codemode].filter(Boolean).join("\n\n");
+  const description = [baseTool.description, CODEMODE_HELPERS, sections.codemode].filter(Boolean).join("\n\n");
 
   const sessionContext = {
     tools: callable,
@@ -82,7 +83,10 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
   return {
     ...baseTool,
     description,
-    execute: (toolCallId, params, signal, onUpdate) =>
-      baseTool.execute(toolCallId, params, signal, onUpdate, sessionContext as never),
+    execute: (toolCallId, params, signal, onUpdate) => {
+      const input = params && typeof params === "object" && "code" in params && typeof params.code === "string"
+        ? { ...params, code: repairStoredHelper(params.code) } : params;
+      return baseTool.execute(toolCallId, input, signal, onUpdate, sessionContext as never);
+    },
   };
 }

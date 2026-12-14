@@ -15,6 +15,7 @@ import {
 import { emptySessionState, sessionStore } from "../src/lib/session-execution-state";
 import type { AgentState } from "../src/store";
 import { ProjectResources } from "../../agent-runtime/src/project-resources";
+import { closeDb, openDb, SessionRepo, WorkspaceRepo } from "../../../packages/database/src/index";
 
 describe("startup & session switching optimizations", () => {
   test("parseRegQueryValue & expandWindowsEnvVars correctly parse reg.exe output", () => {
@@ -138,27 +139,34 @@ describe("startup & session switching optimizations", () => {
     ]);
   });
 
-  test("ProjectResources.scheduleBootstrap defers disk writes off startup tick and completes all files", async () => {
+  test("bootstrap defers both reads and writes, and reads the next page after yielding", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "qone-boot-proj-"));
+    const db = openDb(":memory:");
     try {
       const pr = new ProjectResources(dir);
-      const workspaces = [{ id: "w1", name: "Demo", path: dir, createdAt: 1 }];
-      const sessions = Array.from({ length: 12 }, (_, i) => ({
-        id: `s-${i}`,
-        title: `Chat ${i}`,
-        workspaceId: "w1",
-        createdAt: i + 1,
-        updatedAt: i + 1,
-      }));
-      pr.scheduleBootstrap(workspaces, sessions);
-      const firstFile = path.join(pr.sessionDirectory("w1", "s-0"), "session.json");
-      const lastFile = path.join(pr.sessionDirectory("w1", "s-11"), "session.json");
-      // 同步返回后尚未阻塞写入完所有历史会话
-      expect(existsSync(lastFile)).toBe(false);
-      await Bun.sleep(80);
-      expect(existsSync(firstFile)).toBe(true);
-      expect(existsSync(lastFile)).toBe(true);
+      const workspaces = new WorkspaceRepo(db);
+      const sessions = new SessionRepo(db);
+      const workspace = workspaces.upsert("Demo", dir);
+      const ids = Array.from({ length: 12 }, (_, i) => sessions.create(`Chat ${i}`, workspace.id).id).sort();
+      const file = (id: string) => path.join(pr.sessionDirectory(workspace.id, id), "session.json");
+      const read: string[] = [];
+      pr.scheduleBootstrap(workspaces, sessions, (row) => {
+        read.push(row.id);
+        return { ...row, workspaceId: row.workspaceId ?? undefined };
+      });
+      expect(read).toHaveLength(0);
+      expect(existsSync(file(ids[0]!))).toBe(false);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const firstPage = [...read];
+      const removed = ids.pop()!;
+      sessions.delete(removed);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(firstPage).toEqual(ids.slice(0, 8));
+      expect(read).toEqual(ids);
+      expect(ids.every((id) => existsSync(file(id)))).toBe(true);
+      expect(existsSync(file(removed))).toBe(false);
     } finally {
+      closeDb(db);
       rmSync(dir, { recursive: true, force: true });
     }
   });

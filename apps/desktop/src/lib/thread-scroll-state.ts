@@ -1,3 +1,4 @@
+import { sessionMembership } from "./store-indexes";
 import type { ComponentProps } from "react";
 import type { ThreadPrimitive } from "@assistant-ui/react";
 
@@ -112,7 +113,7 @@ export function getThreadScrollState(sessionId: string | undefined): ThreadScrol
   return snapshot;
 }
 
-export function pruneThreadScrollStates(sessionIds: readonly string[]) {
-  const existing = new Set(sessionIds);
-  for (const id of snapshots.keys()) if (!existing.has(id)) snapshots.delete(id);
+export function pruneThreadScrollStates(sessionIds: readonly string[] | ((id: string) => boolean)) {
+  const isLive = sessionMembership(sessionIds);
+  for (const id of snapshots.keys()) if (!isLive(id)) snapshots.delete(id);
 }

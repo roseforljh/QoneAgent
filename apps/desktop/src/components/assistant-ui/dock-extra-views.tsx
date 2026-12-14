@@ -19,6 +19,7 @@ import {
 import { invoke } from "../../lib/desktop-bridge";
 import { listen } from "../../lib/desktop-bridge";
 import { openPath, openUrl } from "../../lib/desktop-bridge";
+import { workspaceById } from "../../lib/store-indexes";
 import { useStore, hasDesktopBridge } from "../../store";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
 import { clipBrowserBounds, createDockBrowserSession } from "../../lib/dock-browser-session";
@@ -366,7 +367,7 @@ export function DockSkillsView({ workspaceId, refreshNonce }: { workspaceId?: st
   const send = useStore((s) => s.send);
   const allSkills = useStore((s) => s.skills);
   const skills = allSkills.filter((skill) => skill.enabled !== false);
-  const workspacePath = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.path);
+  const workspacePath = useStore((s) => workspaceById(s.workspaces, workspaceId)?.path);
 
   useEffect(() => {
     send({ type: "skills.list", requestId: rid(), cwd: workspacePath });

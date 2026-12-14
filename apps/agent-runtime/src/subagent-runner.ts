@@ -53,6 +53,19 @@ export function subagentInfo(runId: string, repo: SubagentRunRepo, runs: RunRepo
   const row = repo.get(runId);
   const run = runs.get(runId);
   if (!row || !run) return undefined;
+  const children = repo.listByParentRunId(runId)
+    .filter(child => child.parentSessionId === row.parentSessionId && child.parentSubagentId === runId)
+    .map(child => child.runId);
+  return subagentInfoFromRows(row, run, children, repo.listMessages(runId), streams, liveParts);
+}
+
+export function subagentInfoFromRows(
+  row: NonNullable<ReturnType<SubagentRunRepo["get"]>>,
+  run: NonNullable<ReturnType<RunRepo["get"]>>,
+  children: string[], messages: ReturnType<SubagentRunRepo["listMessages"]>,
+  streams: TextChunkBuffers, liveParts?: AssistantMessagePart[],
+): SubagentRunInfo {
+  const { runId } = row;
   const parts = liveParts ?? JSON.parse(row.parts) as AssistantMessagePart[];
   const tools = new Map(parts.flatMap((part) => part.type === "tool-call" ? [[part.toolCallId, part] as const] : []));
   return {
@@ -78,8 +91,8 @@ export function subagentInfo(runId: string, repo: SubagentRunRepo, runs: RunRepo
     dependsOn: row.dependsOn ? JSON.parse(row.dependsOn) as string[] : undefined,
     contextMode: row.contextMode as SubagentRunInfo["contextMode"], contextMessageCount: row.contextMessageCount ?? 0,
     tokenUsage: row.tokenUsage ? JSON.parse(row.tokenUsage) : undefined,
-    children: repo.listBySession(row.parentSessionId).filter((child) => child.parentSubagentId === runId).map((child) => child.runId),
-    messages: repo.listMessages(runId).map((message) => ({
+    children,
+    messages: messages.map((message) => ({
       id: message.id, sequence: message.sequence,
       role: message.role as "user" | "assistant" | "tool" | "system", content: message.content,
       internal: message.sequence !== 0 && message.role === "user" && Boolean(message.rawMessage),

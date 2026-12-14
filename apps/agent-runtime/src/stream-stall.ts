@@ -1,28 +1,50 @@
-import type { AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, AssistantMessageEventStream, Model } from "@earendil-works/pi-ai";
 
-/** Silence allowed while the model writes text or tool arguments. Reasoning may stay silent much longer, so it is not timed. */
 export const MODEL_OUTPUT_STALL_MS = 90_000;
 
-/**
- * Fails a response whose output stops mid-stream while the connection stays open
- * (relay keep-alives keep HTTP idle timeouts from firing). The error text is one Pi
- * retries automatically; `cancel` then releases the dead request.
- */
-export function failStalledOutput(stream: AssistantMessageEventStream, cancel: AbortController, idleMs = MODEL_OUTPUT_STALL_MS): void {
+/** Time model progress, not HTTP traffic: a relay can keep a dead request alive with SSE comments. */
+export function failStalledOutput(stream: AssistantMessageEventStream, cancel: AbortController, {
+  model, signal, thinkingIdleMs,
+}: { model: Pick<Model<Api>, "api" | "provider" | "id">; signal?: AbortSignal; thinkingIdleMs: number }): void {
+  if (signal?.aborted) return;
   const push = stream.push.bind(stream);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timestamp = Date.now();
   let partial: AssistantMessage | undefined;
-  const stall = () => {
-    push({ type: "error", reason: "error", error: { ...partial!, stopReason: "error",
-      errorMessage: `Model stream stalled: no data for ${Math.round(idleMs / 1000)}s while writing the response (timed out)` } });
-    stream.end();
-    cancel.abort(new Error("Model stream stalled"));
-  };
-  stream.push = (event: AssistantMessageEvent) => {
+  let idleMs = MODEL_OUTPUT_STALL_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
     clearTimeout(timer);
     timer = undefined;
-    if ("partial" in event) partial = event.partial;
-    if (/^(text|toolcall)_/.test(event.type)) timer = setTimeout(stall, idleMs);
+    signal?.removeEventListener("abort", stop);
+  };
+  const stall = () => {
+    stop();
+    // Before the first SDK event there is no partial message for Pi's retry loop.
+    const errorMessage = `Model stream stalled: no progress for ${idleMs / 1000}s (timed out)`;
+    push({ type: "error", reason: "error", error: {
+      ...(partial ?? {
+        role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, timestamp,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      }),
+      stopReason: "error", errorMessage,
+    } });
+    stream.end();
+    cancel.abort(new Error(errorMessage));
+  };
+  timer = setTimeout(stall, idleMs);
+  signal?.addEventListener("abort", stop, { once: true });
+  void stream.result().then(stop);
+  stream.push = (event) => {
+    if (timer && "partial" in event) {
+      partial = event.partial;
+      // Headers alone (start) and empty deltas are not model output.
+      if (event.type !== "start" && !("delta" in event && !event.delta)) {
+        idleMs = event.type === "thinking_start" || event.type === "thinking_delta" ? thinkingIdleMs : MODEL_OUTPUT_STALL_MS;
+        clearTimeout(timer);
+        timer = setTimeout(stall, idleMs);
+      }
+    }
     push(event);
   };
 }

@@ -26,6 +26,22 @@ test("match the cause and deliver once, even on repeated failure", () => {
   expect(feedback.failed("edit", {}, fail("permission denied"))).toBeUndefined();
 });
 
+test("SSH failures use decoded stderr, and repeated guesses get one import hint", () => {
+  const remote = (stderr: string) => fail(JSON.stringify({ exit_code: 1, stdout: "", stderr, timed_out: false }));
+  const missing = remote("Traceback (most recent call last):\nAttributeError: module 'example' has no attribute 'Client'\n");
+  const wrongImport = remote("ImportError: cannot import name 'Client' from 'example'\n");
+  for (const result of [missing, wrongImport, remote("ModuleNotFoundError: No module named 'example'"),
+    remote("error: Cannot find module './example'"), remote("SyntaxError: Export named 'Client' not found in module './example'")]) {
+    expect(failureReason(result)).toBe("script-import");
+  }
+  expect(failureReason(remote("File \"<stdin>\", line 4\nSyntaxError: unexpected character\n"))).toBe("script-syntax");
+  expect(failureReason(remote("AttributeError: 'NoneType' object has no attribute 'name'"))).toBe("nonzero-exit");
+  const feedback = new FailureFeedback();
+  expect(feedback.failed("server_exec", {}, missing)).toBeUndefined();
+  expect(feedback.failed("server_exec", {}, wrongImport)).toContain("exports");
+  expect(feedback.failed("server_exec", {}, missing)).toBeUndefined();
+});
+
 test("specific local fallback, no generic warnings for repeated tests or unknowns", () => {
   const f = new FailureFeedback();
   const ambiguous = fail("Found 2 occurrences of edits[1] in file");

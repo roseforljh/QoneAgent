@@ -3,6 +3,19 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { qoneProjectDir, qoneProjectsDir, qoneSessionDir } from "@qone/shared";
 import type { SessionInfo, WorkspaceInfo } from "@qone/protocol";
+import type { SessionRepo, WorkspaceRepo } from "@qone/database";
+
+// Read and apply one page in the same turn. No open cursor between turns,
+// and a pending page cannot restore a session deleted while we yielded.
+function schedulePages<T extends { id: string }>(repo: { pageById(after: string | undefined, limit: number): T[] }, apply: (row: T) => void) {
+  const batchSize = 8;
+  const step = (after?: string) => {
+    const rows = repo.pageById(after, batchSize);
+    for (const row of rows) apply(row);
+    if (rows.length === batchSize) setImmediate(step, rows.at(-1)!.id).unref();
+  };
+  setImmediate(step).unref();
+}
 
 /** SQLite owns metadata; these small projections make resource folders identifiable. */
 export class ProjectResources {
@@ -49,15 +62,9 @@ export class ProjectResources {
   }
 
   /** 启动后在事件循环空闲时分片投影历史目录，绝不阻塞冷启动握手与首屏渲染。 */
-  scheduleBootstrap(workspaces: readonly WorkspaceInfo[], sessions: readonly SessionInfo[]): void {
-    let wIdx = 0;
-    let sIdx = 0;
-    const step = () => {
-      for (let n = 0; n < 8 && wIdx < workspaces.length; n++, wIdx++) this.project(workspaces[wIdx]!);
-      for (let n = 0; n < 8 && sIdx < sessions.length; n++, sIdx++) this.session(sessions[sIdx]!);
-      if (wIdx < workspaces.length || sIdx < sessions.length) setImmediate(step).unref();
-    };
-    setImmediate(step).unref();
+  scheduleBootstrap(workspaces: WorkspaceRepo, sessions: SessionRepo, toInfo: (row: ReturnType<SessionRepo["pageById"]>[number]) => SessionInfo): void {
+    schedulePages(workspaces, (workspace) => this.project(workspace));
+    schedulePages(sessions, (session) => this.session(toInfo(session)));
   }
 
   private write(file: string, value: unknown, cacheKey: string): void {

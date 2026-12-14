@@ -462,3 +462,5 @@ function migrate(sqlite: SqliteClient) {
   }
   migrateTeamTables(sqlite);
 }
+
+export { historySubagents } from "./history-related.js";

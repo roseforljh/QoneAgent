@@ -18,7 +18,14 @@ const SESSION = "qone";
 const COMMAND_TIMEOUT = 90_000;
 const BROWSER_WAIT_MAX_SECONDS = 60;
 
-type CommandResult = { stdout: string; stderr: string };
+type CommandResult = { stdout: string; stderr: string; viewportOnly?: boolean };
+
+function screenshotResult(shot: CommandResult, markdown?: string) {
+  const note = shot.viewportOnly
+    ? [markdown, "Full-page capture failed. This screenshot shows only the visible viewport."].filter(Boolean).join("\n")
+    : markdown;
+  return browserScreenshotResult(shot.stdout, note);
+}
 
 export type EmbeddedOpenCliRunner = (
   site: string,
@@ -380,7 +387,7 @@ export class BrowserSyncService {
       outputSchema: browserVisualOutput,
       parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to capture a specific tab." })) }),
       execute: async (_id, value: { tabId?: string }, signal) => {
-        try { return browserScreenshotResult((await this.runBrowserCommand(["screenshot", "--full-page"], signal, value?.tabId)).stdout); }
+        try { return screenshotResult(await this.runBrowserCommand(["screenshot"], signal, value?.tabId)); }
         catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
@@ -403,7 +410,7 @@ export class BrowserSyncService {
           const markdown = content[0].text;
           if (!screenshot) return { content, structuredContent: markdown, details: {} };
           try {
-            return browserScreenshotResult(screenshot.stdout, markdown);
+            return screenshotResult(screenshot, markdown);
           } catch (error) {
             const warning = `Page screenshot was unavailable; page images were not inspected. ${String(error)}`;
             return { content: [...content, { type: "text" as const, text: warning }], structuredContent: `${markdown}\n${warning}`, details: {} };
@@ -515,17 +522,17 @@ export class BrowserSyncService {
         throw new Error("Browser navigation requires an HTTP or HTTPS URL");
       }
       if (!this.statusValue.targetConnected) await this.connectInner();
-      return this.runEmbeddedBrowser(["browser", SESSION, ...args], owner, url, tabId);
+      return this.runEmbeddedBrowser(args, owner, url, tabId);
     }, signal);
   }
 
   private runBrowserExtraction(includeScreenshot = false, signal?: AbortSignal, tabId?: string): Promise<{ extracted: CommandResult; screenshot?: CommandResult }> {
     return this.exclusive(async owner => {
       if (!this.statusValue.targetConnected) await this.connectInner();
-      const extracted = await this.runEmbeddedBrowser(["browser", SESSION, "extract"], owner, undefined, tabId);
+      const extracted = await this.runEmbeddedBrowser(["extract"], owner, undefined, tabId);
       if (!includeScreenshot) return { extracted };
       try {
-        return { extracted, screenshot: await this.runEmbeddedBrowser(["browser", SESSION, "screenshot", "--full-page"], owner, undefined, tabId) };
+        return { extracted, screenshot: await this.runEmbeddedBrowser(["screenshot"], owner, undefined, tabId) };
       } catch {
         owner.throwIfAborted();
         return { extracted };
@@ -580,10 +587,17 @@ export class BrowserSyncService {
     };
     // 上一步操作让页面发起了通行密钥登录（已被内置浏览器拒绝），继续操作只会白等，直接报需要登录。
     if (prepared.loginRequired === "passkey") throw new OpenCliError("The page asked for a passkey sign-in. Qone's built-in browser cannot use passkeys, so the request was rejected; the user has to sign in on this page with another method.", 77);
-    return runOpenCli(args, COMMAND_TIMEOUT, signal, {
-      OPENCLI_CDP_ENDPOINT: prepared.endpoint,
-      OPENCLI_CDP_TARGET: this.browserSite(),
-    }, true);
+    const env = { OPENCLI_CDP_ENDPOINT: prepared.endpoint, OPENCLI_CDP_TARGET: this.browserSite() };
+    const run = (...options: string[]) => runOpenCli(["browser", SESSION, ...args, ...options], COMMAND_TIMEOUT, signal, env, true);
+    if (args[0] !== "screenshot") return run();
+    try {
+      return await run("--full-page");
+    } catch (error) {
+      // Chromium 可能无法计算整页裁剪范围。仅对 OpenCLI 普通命令错误在原端点重试，不重选标签。
+      signal.throwIfAborted();
+      if (!(error instanceof OpenCliError) || error.exitCode !== 1) throw error;
+      return { ...await run(), viewportOnly: true };
+    }
   }
 
   private update(patch: Partial<BrowserSyncStatus>) {

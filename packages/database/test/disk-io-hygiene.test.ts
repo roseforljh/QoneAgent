@@ -13,9 +13,9 @@ describe("disk I/O hygiene", () => {
       expect(byRun.some(({ detail }) => detail.startsWith("SCAN "))).toBe(false);
 
       const compactions = db.$client.prepare(
-        "EXPLAIN QUERY PLAN SELECT * FROM events WHERE session_id = ? AND type IN ('context.compacted', 'agent.steer.delivered') ORDER BY sequence",
+        "EXPLAIN QUERY PLAN SELECT * FROM events WHERE session_id = ? AND type IN ('context.compacted', 'context.compaction.interrupted', 'context.compaction.started', 'agent.steer.delivered')",
       ).all("s1") as { detail: string }[];
-      expect(compactions.some(({ detail }) => detail.startsWith("SCAN "))).toBe(false);
+      expect(compactions.some(({ detail }) => detail.includes("idx_events_session_type_seq"))).toBe(true);
     } finally {
       closeDb(db);
     }
