@@ -48,6 +48,11 @@ test("specific local fallback, no generic warnings for repeated tests or unknown
   expect(failureReason(ambiguous)).toBe("edit-ambiguous");
   expect(failureReason(fail("edits[0] and edits[1] overlap"))).toBe("edit-overlap");
   expect(failureReason(fail('ERROR:  column "name" does not exist'))).toBe("db-column");
+  const noop = fail("No changes made to src/a.ts. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.");
+  expect(failureReason(noop)).toBe("edit-noop");
+  expect(failureReason(fail("No changes made to src/a.ts. The replacements produced identical content."))).toBe("edit-noop");
+  expect(f.failed("edit", {}, noop)).toBeUndefined();
+  expect(f.failed("edit", {}, noop)).toContain("newText equals");
   expect(f.failed("edit", {}, ambiguous)).toBeUndefined();
   expect(f.failed("edit", {}, ambiguous)).toContain("unique");
   expect(f.failed("edit", {}, ambiguous)).toBeUndefined();

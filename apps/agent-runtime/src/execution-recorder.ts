@@ -7,7 +7,7 @@ const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls", "serv
 /** Allowlisted tool label; batch-edit tools of other harnesses (agy's apply_edits) count as edit. */
 export const toolLabel = (name: string) => COMMAND_TOOLS.has(name) || FILE_TOOLS.has(name) ? name
   : /(?:^|_)(?:apply_)?edits?$|edit_file|replace_file/i.test(name) ? "edit" : "other-tool";
-export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "script-import" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "edit-ambiguous" | "edit-overlap" | "db-column" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
+export type Reason = "cancelled" | "permission" | "timeout" | "shell-syntax" | "script-syntax" | "script-import" | "regex" | "missing-path" | "missing-command" | "edit-mismatch" | "edit-ambiguous" | "edit-overlap" | "edit-noop" | "db-column" | "invalid-tool-call" | "invalid-arguments" | "transport" | "nonzero-exit" | "unclassified";
 
 /** Controlled classification of a failed tool or run; the raw text never leaves this module. */
 export function reasonFor(text: string, exitCode: number | null, timedOut = false): Reason {
@@ -24,6 +24,8 @@ export function reasonFor(text: string, exitCode: number | null, timedOut = fals
   if (/command not found|CommandNotFoundException|not recognized as the name|不会被识别/i.test(value)) return "missing-command";
   if (/found \d+ occurrences of (?:edits\[\d+\]|the text)/i.test(value)) return "edit-ambiguous";
   if (/edits\[\d+\] and edits\[\d+\] overlap/i.test(value)) return "edit-overlap";
+  // Pi: "No changes made to x. The replacement(s) produced identical content."
+  if (/no changes made to .+? replacements? produced identical content/i.test(value)) return "edit-noop";
   // Pi: "Could not find the exact text / edits[n]"; agy: "target content/text not found".
   if (/could not find (?:the exact text|edits\[\d+\])|target (?:content|text) not found/i.test(value)) return "edit-mismatch";
   if (/tool .{1,120} not found|tools\..{1,120} does not exist|invalid (?:tool (?:name|arguments)|arguments)|validation failed/i.test(value)) return "invalid-tool-call";

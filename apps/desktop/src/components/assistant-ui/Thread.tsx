@@ -79,7 +79,56 @@ import {
   Loader2Icon,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type FC, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type FC, type RefObject } from "react";
+
+type CompactionMarker = Omit<PositionedCompaction, "partIndex"> & { throughMessageId: string; runId?: string; partIndex?: number };
+type MessageRenderState = {
+  sessionBoundary?: string;
+  pairedUserIds: ReadonlySet<string>;
+  daySeparators: ReturnType<typeof messageDaySeparators>;
+  pairedUserIdByAssistant: ReturnType<typeof pairMessageIds>;
+  latestAssistantId?: string;
+  lastMessageId?: string;
+  anchorId: ReturnType<typeof activeThreadAnchorId>;
+  compactionMarkersByMessage: { after: Map<string, CompactionMarker[]>; between: Map<string, CompactionMarker[]>; within: Map<string, PositionedMarker[]> };
+  dayFormatter: Intl.DateTimeFormat;
+};
+const MessageRenderStateContext = createContext<MessageRenderState | null>(null);
+
+const MessageBlock: FC<{ message: ThreadMessage }> = ({ message }) => {
+  const { t } = useLocale();
+  const state = useContext(MessageRenderStateContext)!;
+  if (message.id === state.sessionBoundary) return <div className="mx-auto w-full q-thread-content border-y border-border/60 py-3 text-center text-xs text-muted-foreground">{t("chat.sideChatBoundary")}</div>;
+  if (message.role === "user" && state.pairedUserIds.has(message.id)) return null;
+  const date = state.daySeparators.get(message.id);
+  return (
+    <div
+      className="q-message-block flex w-full flex-col gap-4"
+      data-message-block
+      data-turn-id={message.role === "user" ? message.id : state.pairedUserIdByAssistant.get(message.id)}
+      data-static-turn={message.id !== state.anchorId && message.id !== state.latestAssistantId && message.id !== state.lastMessageId ? "" : undefined}
+    >
+      {message.role === "user"
+        ? <UserMessage />
+        : <AssistantMessage
+          userMessageId={state.pairedUserIdByAssistant.get(message.id)}
+          compactions={state.compactionMarkersByMessage.within.get(message.id)}
+          betweenContent={state.compactionMarkersByMessage.between.get(message.id)?.map((marker) => (
+            <ContextCompactionMarker key={marker.id} status={marker.status} source={marker.source} startedAt={marker.startedAt} />
+          ))}
+        />}
+      {date && <DaySeparatorMarker day={state.dayFormatter.format(date)} className="mx-auto q-thread-content" />}
+      {state.compactionMarkersByMessage.after.get(message.id)?.map((marker) => (
+        <ContextCompactionMarker key={marker.id} status={marker.status} source={marker.source} startedAt={marker.startedAt} />
+      ))}
+    </div>
+  );
+};
+
+// assistant-ui 的消息项会长期持有挂载时拿到的渲染函数。组件内创建的闭包会连带引用 Thread 当时的整个作用域
+// （messages、toolCalls 等大数组），每次刷新都会被新挂载的消息铉住一份旧副本，长会话下渲染进程最终内存耗尽。
+// 因此渲染函数放在模块级，数据经 Context 传入。
+const renderMessage = ({ message }: { message: ThreadMessage }) => <MessageBlock message={message} />;
 
 export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const { locale, t } = useLocale();
@@ -112,7 +161,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const compactionMarkersByMessage = useMemo(() => {
     const visibleAnchorByUser = new Map([...pairedUserIdByAssistant].map(([assistantId, userId]) => [userId, assistantId]));
     const visibleMessageIds = new Set(threadMessages.map((message) => message.id));
-    type Marker = Omit<PositionedCompaction, "partIndex"> & { throughMessageId: string; runId?: string; partIndex?: number };
+    type Marker = CompactionMarker;
     const after = new Map<string, Marker[]>();
     const between = new Map<string, Marker[]>();
     const streamingRunId = visibleMessageIds.has("streaming") ? activeRunId : undefined;
@@ -149,7 +198,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const threadRunning = useAuiState((state) => state.thread.isRunning);
   const daySeparators = useMemo(() => messageDaySeparators(dayMessages, pairedUserIdByAssistant, today, threadRunning), [dayMessages, pairedUserIdByAssistant, today, threadRunning]);
   const dayFormatter = useMemo(() => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }), [locale]);
-  const messageRenderState = useMemo(() => ({
+  const messageRenderState = useMemo((): MessageRenderState => ({
     sessionBoundary: session?.sideChat?.boundaryMessageId,
     pairedUserIds,
     daySeparators,
@@ -161,34 +210,6 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
     dayFormatter,
   }), [session?.sideChat?.boundaryMessageId, pairedUserIds, daySeparators, pairedUserIdByAssistant,
     latestAssistantId, threadMessages, threadRunning, compactionMarkersByMessage, dayFormatter]);
-  const renderMessage = useCallback(({ message }: { message: ThreadMessage }) => {
-    const state = messageRenderState;
-    if (message.id === state.sessionBoundary) return <div className="mx-auto w-full q-thread-content border-y border-border/60 py-3 text-center text-xs text-muted-foreground">{t("chat.sideChatBoundary")}</div>;
-    if (message.role === "user" && state.pairedUserIds.has(message.id)) return null;
-    const date = state.daySeparators.get(message.id);
-    return (
-      <div
-        className="q-message-block flex w-full flex-col gap-4"
-        data-message-block
-        data-turn-id={message.role === "user" ? message.id : state.pairedUserIdByAssistant.get(message.id)}
-        data-static-turn={message.id !== state.anchorId && message.id !== state.latestAssistantId && message.id !== state.lastMessageId ? "" : undefined}
-      >
-        {message.role === "user"
-          ? <UserMessage />
-          : <AssistantMessage
-            userMessageId={state.pairedUserIdByAssistant.get(message.id)}
-            compactions={state.compactionMarkersByMessage.within.get(message.id)}
-            betweenContent={state.compactionMarkersByMessage.between.get(message.id)?.map((marker) => (
-              <ContextCompactionMarker key={marker.id} status={marker.status} source={marker.source} startedAt={marker.startedAt} />
-            ))}
-          />}
-        {date && <DaySeparatorMarker day={state.dayFormatter.format(date)} className="mx-auto q-thread-content" />}
-        {state.compactionMarkersByMessage.after.get(message.id)?.map((marker) => (
-          <ContextCompactionMarker key={marker.id} status={marker.status} source={marker.source} startedAt={marker.startedAt} />
-        ))}
-      </div>
-    );
-  }, [t, messageRenderState]);
   const canChat = (() => {
     return Boolean(
       (session?.workspaceId && workspaceById(workspaces, session.workspaceId)) ||
@@ -248,9 +269,11 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
           <div ref={messageListRef} className="q-message-list relative flex w-full min-w-0 shrink-0 flex-col gap-5 pb-7">
             <div data-conversation-rail-content aria-hidden="true" className="pointer-events-none invisible absolute inset-x-0 top-0 mx-auto h-0 w-full q-thread-content" />
             <ThreadHistory messages={threadMessages} />
-            <ThreadPrimitive.Messages>
-              {renderMessage}
-            </ThreadPrimitive.Messages>
+            <MessageRenderStateContext.Provider value={messageRenderState}>
+              <ThreadPrimitive.Messages>
+                {renderMessage}
+              </ThreadPrimitive.Messages>
+            </MessageRenderStateContext.Provider>
           </div>
           <div data-thread-end-content className="mx-auto w-full shrink-0 q-thread-content pb-7 empty:hidden">{children}</div>
 

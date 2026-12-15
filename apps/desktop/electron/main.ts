@@ -264,6 +264,16 @@ function createMainWindow(): AppWindow {
     if (isMainFrame && !isInPlace) browserDock.setUnderlay(false);
   });
 
+  // 渲染进程崩溃（如内存耗尽）后视图只剩背景色，重新加载界面；会话数据在运行时进程里，不受影响。
+  // 刚加载就再次崩溃时不重载，避免死循环。
+  let lastLoadAt = Date.now();
+  win.webContents.on("render-process-gone", (_event, details) => {
+    console.error("[window] renderer gone:", details.reason, details.exitCode);
+    if (details.reason === "clean-exit" || win.isDestroyed() || Date.now() - lastLoadAt < 10_000) return;
+    lastLoadAt = Date.now();
+    win.webContents.reload();
+  });
+
   win.webContents.on("did-finish-load", () => {
     win.show();
     win.focus();

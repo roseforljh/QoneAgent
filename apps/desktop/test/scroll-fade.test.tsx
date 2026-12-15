@@ -21,7 +21,9 @@ test("index.css loads unified scroll-fade.css with vertical, horizontal, bidirec
     expect(fadeCss).toContain(prop);
   }
   expect(fadeCss).toContain("@supports (animation-timeline: scroll(self y)) {");
-  expect(fadeCss).not.toContain("animation-range");
+  // 渐隐宽度按距边缘的实际滚动像素计算，贴顶/贴底时为 0。
+  expect(fadeCss).toContain("animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;");
+  expect(fadeCss).not.toMatch(/1%,\s*99%/);
   expect(fadeCss).toContain("animation-timeline: scroll(self y);");
   expect(fadeCss).toContain("animation-timeline: scroll(self x);");
   expect(fadeCss).toContain("mask-composite: intersect;");

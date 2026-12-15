@@ -31,46 +31,28 @@
   initial-value: 28px;
 }
 
-/* 未溢出时 scroll() 时间线不激活，自定义属性保持 initial-value: 0px，容器无遮罩。 */
-@keyframes q-scroll-fade-y {
-  0% {
-    --q-scroll-fade-top: 0px;
-    --q-scroll-fade-bottom: var(--q-scroll-fade-size, 28px);
-  }
-  1%, 99% {
-    --q-scroll-fade-top: var(--q-scroll-fade-size, 28px);
-    --q-scroll-fade-bottom: var(--q-scroll-fade-size, 28px);
-  }
-  100% {
-    --q-scroll-fade-top: var(--q-scroll-fade-size, 28px);
-    --q-scroll-fade-bottom: 0px;
-  }
+/* 未溢出时 scroll() 时间线不激活，自定义属性保持 initial-value: 0px，容器无遮罩。
+   每条边单独一条动画，并用 animation-range 绑定到距该边的实际滚动像素：
+   渐隐宽度 = min(渐隐距离, 距该边还能滚动的距离)。贴顶/贴底时为 0，
+   溢出只有几像素的容器（如输入框）也不会因百分比进度跳满整段渐隐。 */
+@keyframes q-scroll-fade-top {
+  from { --q-scroll-fade-top: 0px; }
+  to { --q-scroll-fade-top: var(--q-scroll-fade-size, 28px); }
 }
 
-@keyframes q-scroll-fade-y-bottom {
-  0%, 99% {
-    --q-scroll-fade-top: 0px;
-    --q-scroll-fade-bottom: var(--q-scroll-fade-size, 28px);
-  }
-  100% {
-    --q-scroll-fade-top: 0px;
-    --q-scroll-fade-bottom: 0px;
-  }
+@keyframes q-scroll-fade-bottom {
+  from { --q-scroll-fade-bottom: var(--q-scroll-fade-size, 28px); }
+  to { --q-scroll-fade-bottom: 0px; }
 }
 
-@keyframes q-scroll-fade-x {
-  0% {
-    --q-scroll-fade-left: 0px;
-    --q-scroll-fade-right: var(--q-scroll-fade-size, 28px);
-  }
-  1%, 99% {
-    --q-scroll-fade-left: var(--q-scroll-fade-size, 28px);
-    --q-scroll-fade-right: var(--q-scroll-fade-size, 28px);
-  }
-  100% {
-    --q-scroll-fade-left: var(--q-scroll-fade-size, 28px);
-    --q-scroll-fade-right: 0px;
-  }
+@keyframes q-scroll-fade-left {
+  from { --q-scroll-fade-left: 0px; }
+  to { --q-scroll-fade-left: var(--q-scroll-fade-size, 28px); }
+}
+
+@keyframes q-scroll-fade-right {
+  from { --q-scroll-fade-right: var(--q-scroll-fade-size, 28px); }
+  to { --q-scroll-fade-right: 0px; }
 }
 
 @keyframes q-sticky-header-fade {
@@ -136,10 +118,11 @@
       #0000000b calc(100% - var(--q-scroll-fade-bottom) * .125),
       #0000
     );
-    animation-name: q-scroll-fade-y;
+    animation-name: q-scroll-fade-top, q-scroll-fade-bottom;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self y);
+    animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
   }
 
   /* 横向滚动渐隐：覆盖标签栏、表格、公式、差异视图等横向滚动容器 */
@@ -173,10 +156,11 @@
       #0000000b calc(100% - var(--q-scroll-fade-right) * .125),
       #0000
     );
-    animation-name: q-scroll-fade-x;
+    animation-name: q-scroll-fade-left, q-scroll-fade-right;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self x);
+    animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
   }
 
   /* 双向滚动渐隐：未溢出的轴时间线不激活，仅对实际溢出的方向施加渐隐 */
@@ -242,10 +226,13 @@
         #0000
       );
     mask-composite: intersect;
-    animation-name: q-scroll-fade-y, q-scroll-fade-x;
-    animation-timing-function: linear, linear;
-    animation-fill-mode: both, both;
-    animation-timeline: scroll(self y), scroll(self x);
+    animation-name: q-scroll-fade-top, q-scroll-fade-bottom, q-scroll-fade-left, q-scroll-fade-right;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(self y), scroll(self y), scroll(self x), scroll(self x);
+    animation-range:
+      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%,
+      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
   }
 
   /* 紧凑型列表、弹层与标签栏使用较小的渐隐距离，避免遮挡首尾条目 */
@@ -266,19 +253,21 @@
 
   /* 存在吸顶头部的容器关闭顶部蒙版，避免吸顶标题被淡出；底部仍保持渐隐 */
   .settings-dialog-content:has(.settings-page-header) {
-    animation-name: q-scroll-fade-y-bottom, q-scroll-fade-x;
-    animation-timing-function: linear, linear;
-    animation-fill-mode: both, both;
-    animation-timeline: scroll(self y), scroll(self x);
+    animation-name: q-scroll-fade-bottom, q-scroll-fade-left, q-scroll-fade-right;
+    animation-timeline: scroll(self y), scroll(self x), scroll(self x);
+    animation-range:
+      calc(100% - var(--q-scroll-fade-size, 28px)) 100%,
+      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
   }
 
   /* 蒙版会连吸顶标题一起淡出，这类容器改用压在内容上、垫在标题下的背景渐隐。 */
   [data-slot="run-changes-panel"]:has([aria-expanded="true"]),
   [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky) {
-    animation-name: q-scroll-fade-y-bottom;
+    animation-name: q-scroll-fade-bottom;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self y);
+    animation-range: calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
   }
   /* 区域顶边渐隐：未滚动时透明，滚动后淡化滚上去的内容；层级低于吸顶标题。 */
   [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky)::before {

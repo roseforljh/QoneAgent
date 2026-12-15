@@ -32,6 +32,8 @@ export function localAdvice(tool: string, reason: Reason, args: unknown, saved?:
       return "Include enough unchanged surrounding lines to make the edit target unique.";
     case "edit-overlap":
       return "Merge overlapping replacements into one edit against the original text.";
+    case "edit-noop":
+      return "newText equals the matched text, so nothing changed. Write the intended change in newText; if the file already has it, skip the edit.";
     case "edit-mismatch":
       return saved === "fresh-edit"
         ? "Re-read this file, then replace oldText with the exact current lines and keep the intended newText."
