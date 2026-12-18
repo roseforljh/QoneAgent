@@ -180,9 +180,15 @@ export class McpServerRepo {
     // 仅屏蔽敏感凭据的明文落盘（强制走 `$` 引用），非敏感普通配置项保留明文可读。
     const keepEnv = (key: string, value: string) => value.startsWith("$") || !isSensitiveMcpField(key, value);
     const keepHeader = (key: string, value: string) => value.startsWith("$mcp.env:") || /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value) || !isSensitiveMcpField(key, value);
+    const keepOAuth = (oauth: McpServerInfo["oauth"]) => {
+      if (!oauth?.clientSecret || oauth.clientSecret.startsWith("$mcp.env:") || /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(oauth.clientSecret)) return oauth;
+      const { clientSecret: _stripped, ...safe } = oauth;
+      return safe;
+    };
     const { id, connected: _connected, available: _available, connecting: _connecting, toolCount: _toolCount, transport, ...rest } = config;
     const entry: Json = { ...rest,
       ...(transport ? { type: transport } : {}),
+      ...(config.oauth ? { oauth: keepOAuth(config.oauth) } : {}),
       ...(config.env ? { env: Object.fromEntries(Object.entries(config.env).filter(([key, value]) => keepEnv(key, value))) } : {}),
       ...(config.headers ? { headers: Object.fromEntries(Object.entries(config.headers).filter(([key, value]) => keepHeader(key, value))) } : {}),
     };
@@ -194,7 +200,13 @@ export class McpServerRepo {
   list(): McpServerInfo[] {
     const keepEnv = (key: string, value: string) => value.startsWith("$") || !isSensitiveMcpField(key, value);
     const keepHeader = (key: string, value: string) => value.startsWith("$mcp.env:") || /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value) || !isSensitiveMcpField(key, value);
+    const keepOAuth = (oauth: McpServerInfo["oauth"]) => {
+      if (!oauth?.clientSecret || oauth.clientSecret.startsWith("$mcp.env:") || /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(oauth.clientSecret)) return oauth;
+      const { clientSecret: _stripped, ...safe } = oauth;
+      return safe;
+    };
     return mcpServersFrom(this.entries()).map(server => ({ ...server,
+      ...(server.oauth ? { oauth: keepOAuth(server.oauth) } : {}),
       ...(server.env ? { env: Object.fromEntries(Object.entries(server.env).filter(([key, value]) => keepEnv(key, value))) } : {}),
       ...(server.headers ? { headers: Object.fromEntries(Object.entries(server.headers).filter(([key, value]) => keepHeader(key, value))) } : {}),
     }));

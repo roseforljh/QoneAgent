@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { AntigravityAcpRuntime } from "../src/antigravity/acp-runtime.js";
-import { computeBridgeToolsSignature, QoneAcpMcpBridge } from "../src/antigravity/mcp-bridge.js";
+import { buildBridgeDisplayNameMap, computeBridgeToolsSignature, QoneAcpMcpBridge } from "../src/antigravity/mcp-bridge.js";
 import { formatDeferredToolCatalog } from "../src/antigravity/deferred-tools.js";
 import { applyToolExposure } from "../src/tool-exposure.js";
 import { supportsMemorySummary } from "@qone/protocol";
@@ -40,6 +40,7 @@ test("the bridge lists declared tools plus tool_search/call_tool and serves defe
     tool("server_exec", "Run a command on an SSH server."),
     weather,
     mcpTool("notes", "list_pages", "List pages in the notes workspace."),
+    mcpTool("claude-dc4", "firecrawl_map", "Map site URLs.", (args) => `map:${JSON.stringify(args)}`),
   ]);
   const bridge = new QoneAcpMcpBridge();
   try {
@@ -63,6 +64,14 @@ test("the bridge lists declared tools plus tool_search/call_tool and serves defe
 
     const unknown = await rpc(spec, "tools/call", { name: "call_tool", arguments: { name: "nope" } });
     expect(unknown.result?.isError).toBe(true);
+
+    // 模型按命名空间名拼出下划线写法，并经 agy call_mcp_tool 直接点名延迟工具。
+    const direct = await rpc(spec, "tools/call", { name: "mcp_claude_dc4_firecrawl_map", arguments: { city: "x" } });
+    expect(direct.result?.content?.[0]?.text).toBe("map:{\"city\":\"x\"}");
+    const viaCall = await rpc(spec, "tools/call", { name: "call_tool", arguments: { name: "mcp_claude_dc4_firecrawl_map", arguments: { city: "y" } } });
+    expect(viaCall.result?.content?.[0]?.text).toBe("map:{\"city\":\"y\"}");
+    expect(contexts.slice(-2)).toEqual(["mcp_claude-dc4_firecrawl_map", "mcp_claude-dc4_firecrawl_map"]);
+    expect(buildBridgeDisplayNameMap(tools).get("mcp_claude_dc4_firecrawl_map")).toBe("mcp:claude-dc4:firecrawl_map");
   } finally { await bridge.close(); }
 });
 

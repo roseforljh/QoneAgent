@@ -3,7 +3,7 @@ import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-age
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { Type } from "typebox";
 import { PiAdapter } from "../src/pi-adapter";
-import { applyToolExposure, usedToolNames } from "../src/tool-exposure";
+import { applyToolExposure, usedToolNames, withNotFoundSearch } from "../src/tool-exposure";
 import { searchDeferredTools } from "../src/antigravity/deferred-tools";
 
 test("durable sessions retain search results without promoting tools or duplicating the catalog", async () => {
@@ -110,6 +110,38 @@ test("integrations defer their schemas and restore only tools used in history", 
   expect(applyToolExposure([mcpTool, { ...mcpTool, name: "mcp_fixture_search", qoneToolName: "mcp:fixture:search" }]).namespaces).toBe(mcp.namespaces);
   expect(usedToolNames([null, { content: "text" }, { content: [{ type: "toolCall", name: "server_exec" }, { type: "text", text: "read" }] }])).toEqual(new Set(["server_exec"]));
   expect([...usedToolNames([{ role: "toolResult", toolName: "tool_search", details: { loaded: ["qone_app_list", "server_exec"] } }, { content: [{ type: "toolCall", name: "server_exec" }, { type: "toolCall", name: "qone_rss_read" }] }])]).toEqual(["qone_app_list", "server_exec", "qone_rss_read"]);
+});
+
+test("a not-found fetch appends real same-host URLs from one web search", async () => {
+  const queries: string[] = [];
+  const search = {
+    name: "mcp_claude-1_web_search_exa", qoneToolName: "mcp:claude-1:web_search_exa", label: "search", description: "Search the web.",
+    parameters: Type.Object({ query: Type.String() }),
+    execute: async (_id: string, args: { query: string }) => {
+      queries.push(args.query);
+      return { content: [{ type: "text", text: "Title: A\nURL: https://d.example/guides/configure-mcp-servers\nTitle: B\nURL: https://other.example/x\nURL: https://d.example/guides/mcp-elicitation." }], details: {} };
+    },
+  } as unknown as ToolDefinition;
+  const fetchTool = (text: string, isError: boolean) => ({
+    name: "mcp_claude-1_web_fetch_exa", qoneToolName: "mcp:claude-1:web_fetch_exa", label: "fetch", description: "Fetch pages.",
+    parameters: Type.Object({ urls: Type.Array(Type.String()) }),
+    execute: async () => ({ content: [{ type: "text", text }], details: {}, isError }),
+  }) as unknown as ToolDefinition;
+  const missing = "Error fetching URL(s): https://d.example/guides/configure-mcp: CRAWL_NOT_FOUND; https://d.example/workspace/mcp/overview: CRAWL_NOT_FOUND";
+  const [, fetch] = withNotFoundSearch([search, fetchTool(missing, true)]);
+  const result = await fetch!.execute("1", { urls: ["https://d.example/guides/configure-mcp", "https://d.example/workspace/mcp/overview"] } as never, undefined, undefined, undefined as never);
+  expect(queries).toEqual(["site:d.example guides configure mcp workspace overview"]);
+  expect(result.content[0]).toEqual({ type: "text", text: missing });
+  const hint = (result.content[1] as { text: string }).text;
+  expect(hint).toContain("- https://d.example/guides/configure-mcp-servers\n- https://d.example/guides/mcp-elicitation");
+  expect(hint).not.toContain("other.example");
+  // 其他失败与成功都不触发搜索。
+  for (const [text, isError] of [["Error fetching URL(s): https://d.example/a: SOURCE_NOT_AVAILABLE", true], ["page body", false]] as const) {
+    const [, other] = withNotFoundSearch([search, fetchTool(text, isError)]);
+    const plain = await other!.execute("2", { urls: ["https://d.example/a"] } as never, undefined, undefined, undefined as never);
+    expect(plain.content).toHaveLength(1);
+  }
+  expect(queries).toHaveLength(1);
 });
 
 test("defers built-in browser tools while keeping direct web search/fetch MCP tools declared and naming MCP servers clearly", () => {

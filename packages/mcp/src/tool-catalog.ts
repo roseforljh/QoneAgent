@@ -23,8 +23,8 @@ export const catalogKey = (id: string) => `mcp.tools.v1:${id}`;
 
 /** Only transport/auth fields belong in the cache identity; never UI state. */
 export function connectionConfig(config: McpServerConfig): McpServerConfig {
-  const { id, name, command, args, env, headers, url, transport, tokenEnv, cwd, oauth, authMode, oauthClientId } = config;
-  return { id, name, command, args, env, headers, url, transport, tokenEnv, cwd, oauth, authMode, oauthClientId };
+  const { id, name, command, args, env, headers, url, transport, tokenEnv, cwd, oauth, authMode, oauthClientId, protocolVersion } = config;
+  return { id, name, command, args, env, headers, url, transport, tokenEnv, cwd, oauth, authMode, oauthClientId, protocolVersion };
 }
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)])) : value;

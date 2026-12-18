@@ -14,5 +14,6 @@ export function mcpCredentialKeys(config: Pick<McpServerInfo, "id" | "env" | "he
   const oauth = config.authMode === "oauth"
     ? [`mcp.oauth:${config.id}.client`, `mcp.oauth:${config.id}.tokens`]
     : config.authMode || config.oauth ? [config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`] : [];
-  return [...new Set([...oauth, ...mcpValueSecretKeys(config)])];
+  const clientSecret = config.oauth?.clientSecret?.startsWith("$mcp.env:") ? [config.oauth.clientSecret.slice(1)] : [];
+  return [...new Set([...oauth, ...clientSecret, ...mcpValueSecretKeys(config)])];
 }

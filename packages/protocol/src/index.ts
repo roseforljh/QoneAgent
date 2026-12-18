@@ -690,6 +690,8 @@ export interface McpServerInfo {
   oauth?: McpOAuthInfo;
   authMode?: "oauth" | "github-device";
   oauthClientId?: string;
+  /** 协议版本；设为 2026-07-28 时启用新版自动协商与表单审批重试。 */
+  protocolVersion?: "2026-07-28";
   /** Configured but switched off: not connected or started with the app. */
   disabled?: boolean;
 }
@@ -829,6 +831,10 @@ export interface McpOAuthInfo {
   authorizationUrl: string;
   tokenUrl: string;
   clientId: string;
+  /** 仅保存 `$mcp.env:...` 凭据引用或环境变量引用，严禁明文落盘。 */
+  clientSecret?: string;
+  /** 授权时附带 `access_type=offline` 与 `prompt=consent`，用于获取 refresh_token。 */
+  offline?: boolean;
   scopes?: string[];
   redirectUri?: string;
   tokenSecretKey?: string;
@@ -926,8 +932,11 @@ const mcpConfig = z.object({
   env: z.record(z.string(), z.string()).optional(),
   authMode: z.enum(["oauth", "github-device"]).optional(),
   oauthClientId: z.string().min(1).optional(),
+  protocolVersion: z.enum(["2026-07-28"]).optional(),
   oauth: z.object({
     authorizationUrl: secureUrl, tokenUrl: secureUrl, clientId: id,
+    clientSecret: z.string().min(1).optional(),
+    offline: z.boolean().optional(),
     scopes: z.array(z.string()).optional(), redirectUri: secureUrl.optional(), tokenSecretKey: z.string().optional(),
   }).optional(),
 }).refine((config) => Boolean(config.command) !== Boolean(config.url) && (!config.authMode || Boolean(config.url)));

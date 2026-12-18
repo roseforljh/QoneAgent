@@ -128,8 +128,9 @@ describe("WebAccessMemory", () => {
     expect(context).toContain('name="x.com" preferred-route="direct_web" preferred-tool="firecrawl_scrape"');
     expect(context).toContain('route="Direct web fetch" status="failed" reason="blocked or unavailable" tool="web_fetch_exa"');
     expect(context).toContain('route="Direct web fetch" status="ok" tool="firecrawl_scrape"');
-    expect(context).toContain('name="raw.githubusercontent.com"');
-    expect(context).toContain('reason="not found"');
+    // 链接不存在多为 URL 猜错，不计入域名路由记忆。
+    expect(context).not.toContain("raw.githubusercontent.com");
+    expect(context).not.toContain('reason="not found"');
   });
 
   test("recalls cross-session host routes only when the current task names that host", () => {

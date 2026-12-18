@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { notFoundUrls } from "./web-access-memory.js";
 
 type Namespace = { name: string; aliases?: readonly string[]; description: string; instructions?: string };
 
@@ -62,6 +63,65 @@ export function directWebToolNames(tools: readonly ToolDefinition[]): Set<string
 
 function isBuiltInBrowserToolName(name: string): boolean {
   return name.startsWith("qone_browser_") || name.startsWith("qone_opencli_") || name.startsWith("qone_twitter_");
+}
+
+const textOfResult = (result: unknown) => {
+  const content = (result as { content?: unknown } | undefined)?.content;
+  return Array.isArray(content) ? content.map((item) => typeof item?.text === "string" ? item.text : "").join("\n") : "";
+};
+
+/** 按域名和路径关键词搜一次，返回同域名下最多 3 个真实链接。 */
+async function realUrlsHint(search: ToolDefinition, missing: string[], signal?: AbortSignal): Promise<string | undefined> {
+  const parsed = missing.flatMap((url) => { try { return [new URL(url)]; } catch { return []; } });
+  const host = parsed[0]?.hostname;
+  if (!host) return undefined;
+  const words = new Set<string>();
+  for (const url of parsed.filter((item) => item.hostname === host)) {
+    let path = url.pathname;
+    try { path = decodeURIComponent(path); } catch { /* 保留原始路径 */ }
+    for (const word of path.split(/[^\p{L}\p{N}]+/u)) if (word.length > 1 && !/^\d+$/.test(word)) words.add(word);
+  }
+  const query = `site:${host} ${[...words].join(" ")}`.trim();
+  const result = await search.execute(`not-found-search-${crypto.randomUUID()}`, { query } as never, signal, undefined, undefined as never);
+  const skip = new Set(missing);
+  const found = new Set<string>();
+  for (const raw of textOfResult(result).match(/https?:\/\/[^\s"'<>)\]]+/g) ?? []) {
+    const url = raw.replace(/[),.;!?]+$/, "");
+    try { if (new URL(url).hostname !== host || skip.has(url)) continue; } catch { continue; }
+    found.add(url);
+    if (found.size >= 3) break;
+  }
+  if (!found.size) return undefined;
+  return `These URLs do not exist (likely guessed): ${missing.join(", ")}. Real pages on ${host} from a web search for "${query}":\n${[...found].map((url) => `- ${url}`).join("\n")}`;
+}
+
+/**
+ * 网页抓取返回“页面不存在”时（多为模型猜错链接），用已声明的网页搜索工具搜一次，把同域名的真实链接附在失败结果后，
+ * 模型同一轮就能换用正确链接。只在失败时触发，工具声明不变，不影响提示缓存。
+ * 在权限包装之前套用：这次只读搜索由已获批准的抓取触发，不再单独弹审批。
+ */
+export function withNotFoundSearch(tools: ToolDefinition[]): ToolDefinition[] {
+  const directWeb = directWebToolNames(tools);
+  const search = tools.find((tool) => {
+    const mcp = directWeb.has(tool.name) ? mcpParts(tool) : undefined;
+    const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
+    return mcp && directWebKind(mcp.rawToolName, tool, mcp.externalBrowser) === "search" && props && "query" in props;
+  });
+  if (!search) return tools;
+  return tools.map((tool) => {
+    const mcp = mcpParts(tool);
+    if (!mcp || directWebKind(mcp.rawToolName, tool, mcp.externalBrowser) !== "fetch") return tool;
+    return {
+      ...tool,
+      execute: async (id, params, signal, onUpdate, ctx) => {
+        const result = await tool.execute(id, params, signal, onUpdate, ctx);
+        const missing = notFoundUrls(params, result);
+        if (!missing.length || signal?.aborted) return result;
+        const hint = await realUrlsHint(search, missing, signal).catch(() => undefined);
+        return hint ? { ...result, content: [...result.content, { type: "text" as const, text: hint }] } : result;
+      },
+    } as ToolDefinition;
+  });
 }
 
 /**

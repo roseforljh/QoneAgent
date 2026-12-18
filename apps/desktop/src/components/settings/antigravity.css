@@ -352,7 +352,7 @@
 }
 
 .antigravity-model-row {
-  align-items: baseline;
+  align-items: flex-start;
   padding: 0 6px 10px;
   border-bottom: 1px solid var(--border);
   font-size: var(--q-text-xs);
@@ -360,6 +360,7 @@
 
 .antigravity-model-row details { min-width: 0; }
 .antigravity-model-row summary { cursor: pointer; }
+.antigravity-model-row .antigravity-advanced-toggle { flex-shrink: 0; justify-content: center; padding: 4px; }
 .antigravity-model-chip { overflow-wrap: anywhere; }
 
 .antigravity-advanced-toggle {

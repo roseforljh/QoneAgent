@@ -1,4 +1,4 @@
-import { connectMcp, registerMcp, mcpServerList, restoreMcpCredentials, requestStoredSecrets } from "./mcp-connections";
+import { connectMcp, handleOAuthComplete, handleOAuthTargetChanged, handleOAuthTokenRefreshed, registerMcp, mcpServerList, restoreMcpCredentials, requestStoredSecrets } from "./mcp-connections";
 import { installDesktopSystemProxy } from "./system-proxy";
 import { sendHistory, type HistoryWindow } from "./session-history.js";
 import { handleSessionCommand } from "./session-commands.js";
@@ -39,6 +39,7 @@ import { listReachChannels, ytDlpExecutable } from "./reach-channels.js";
 import { podcastConfigured } from "./reach-podcast.js";
 import { createPodcastTools } from "./reach-podcast-tools.js";
 import { WebAccessMemory, type WebAccessObservation } from "./web-access-memory.js";
+import { withNotFoundSearch } from "./tool-exposure.js";
 
 
 import { normalizeSubagentConfig } from "./subagents.js";
@@ -696,72 +697,45 @@ const mcpConnectionApprovals = new Map<string, McpServerInfo>();
 let browserSync: BrowserSyncService | undefined;
 let browserReady: Promise<void> = Promise.resolve();
 
-const mcp = new McpManager(async (serverId, token) => {
-  const config = mcpServerRepo.list().find((server) => server.id === serverId);
-  if (token) {
-    const key = config?.oauth?.tokenSecretKey ?? `mcp.oauth:${serverId}`;
-    runtimeSecrets.set(key, token);
-    send({ type: "mcp.oauth.token", requestId: "oauth-callback", serverId, key, accessToken: token });
-  }
-  if (config && !config.disabled) {
-    await mcp.disconnect(serverId);
-    try {
-      await connectMcp(config, runtimeCommandServices());
-    } catch (error) {
-      log.warn("MCP OAuth reconnect failed", { serverId, err: String(error) });
-      const requestId = pendingMcpAuthRequests.get(serverId);
-      if (requestId) send({ type: "error", requestId, ...runtimeErrorInfo(error) });
-      pendingMcpAuthRequests.delete(serverId);
-    }
-  }
-}, (serverId, kind, value) => {
-  const key = `mcp.oauth:${serverId}.${kind}`;
-  runtimeSecrets.set(key, value);
-  send({ type: "mcp.oauth.credential", serverId, key, value });
-}, (serverId, authorization) => {
-  const requestId = pendingMcpAuthRequests.get(serverId);
-  if (requestId) send({ type: "mcp.oauth.authorization", requestId, serverId, ...authorization });
-}, (serverId, error) => {
-  const requestId = pendingMcpAuthRequests.get(serverId);
-  pendingMcpAuthRequests.delete(serverId);
-  if (requestId) send({ type: "error", requestId, ...runtimeErrorInfo(error) });
-}, (key) => runtimeSecrets.get(key), async (config) => {
-  const key = config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`;
-  runtimeSecrets.delete(key);
-  send({ type: "mcp.oauth.invalidated", serverId: config.id, key });
-  await refreshCustomTools();
-  send({ type: "mcp.list", servers: mcpServerList({ mcp, mcpServerRepo, pendingMcpAuthRequests }) });
-}, (config, credential) => {
-  // Rotated tokens replace the persisted pair; the old refresh token is already spent.
-  const key = config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`;
-  runtimeSecrets.set(key, credential);
-  send({ type: "mcp.oauth.token", requestId: "oauth-refresh", serverId: config.id, key, accessToken: credential });
-}, async (serverId, kind) => {
-  // The OAuth SDK rejected a stored credential. Delete the same key the
-  // credential was saved under, otherwise every restart retries a dead
-  // registration or a spent refresh token.
-  const key = `mcp.oauth:${serverId}.${kind}`;
-  runtimeSecrets.delete(key);
-  send({ type: "mcp.oauth.invalidated", serverId, key });
-}, claudeMcpToken, (config, signal) => restoreMcpCredentials(config, { send, runtimeSecrets, mcp }, signal), () => {
-  send({ type: "mcp.list", servers: mcpServerList({ mcp, mcpServerRepo, pendingMcpAuthRequests }) });
-}, {
-  catalog: stateRepo,
-  onElicitation: elicitations.ask,
-  callerContext: currentToolSession,
-  canConnect: id => {
-    const decision = permissionRepo.get(`mcp:${id}`, "mcp.connect");
-    const approved = mcpConnectionApprovals.get(id);
-    return decision === "allow" || (decision === "ask" && !!approved && mcp.isRegistered(approved));
+const mcp = new McpManager(
+  (serverId, token) => handleOAuthComplete(serverId, token, runtimeCommandServices()),
+  (serverId, kind, value) => {
+    const key = `mcp.oauth:${serverId}.${kind}`;
+    runtimeSecrets.set(key, value);
+    send({ type: "mcp.oauth.credential", serverId, key, value });
+  }, (serverId, authorization) => {
+    const requestId = pendingMcpAuthRequests.get(serverId);
+    if (requestId) send({ type: "mcp.oauth.authorization", requestId, serverId, ...authorization });
+  }, (serverId, error) => {
+    const requestId = pendingMcpAuthRequests.get(serverId);
+    pendingMcpAuthRequests.delete(serverId);
+    if (requestId) send({ type: "error", requestId, ...runtimeErrorInfo(error) });
+  }, (key) => runtimeSecrets.get(key), async (config) => {
+    const key = config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`;
+    runtimeSecrets.delete(key);
+    send({ type: "mcp.oauth.invalidated", serverId: config.id, key });
+    await refreshCustomTools();
+    send({ type: "mcp.list", servers: mcpServerList({ mcp, mcpServerRepo, pendingMcpAuthRequests }) });
   },
-  onAuthTargetChanged: config => {
-    for (const key of [config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`, `mcp.oauth:${config.id}.client`, `mcp.oauth:${config.id}.tokens`]) {
-      runtimeSecrets.delete(key);
-      send({ type: "mcp.oauth.invalidated", serverId: config.id, key });
-    }
-  },
-  onToolsChanged: () => { void refreshCustomTools().catch(error => log.warn("MCP tool refresh failed", { err: String(error) })); },
-});
+  (config, credential) => handleOAuthTokenRefreshed(config, credential, { mcp, mcpServerRepo, runtimeSecrets, send }),
+  async (serverId, kind) => {
+    const key = `mcp.oauth:${serverId}.${kind}`;
+    runtimeSecrets.delete(key);
+    send({ type: "mcp.oauth.invalidated", serverId, key });
+  }, claudeMcpToken, (config, signal) => restoreMcpCredentials(config, { send, runtimeSecrets, mcp }, signal), () => {
+    send({ type: "mcp.list", servers: mcpServerList({ mcp, mcpServerRepo, pendingMcpAuthRequests }) });
+  }, {
+    catalog: stateRepo,
+    onElicitation: elicitations.ask,
+    callerContext: currentToolSession,
+    canConnect: id => {
+      const decision = permissionRepo.get(`mcp:${id}`, "mcp.connect");
+      const approved = mcpConnectionApprovals.get(id);
+      return decision === "allow" || (decision === "ask" && !!approved && mcp.isRegistered(approved));
+    },
+    onAuthTargetChanged: config => handleOAuthTargetChanged(config, { mcpServerRepo, runtimeSecrets, send }),
+    onToolsChanged: () => { void refreshCustomTools().catch(error => log.warn("MCP tool refresh failed", { err: String(error) })); },
+  });
 async function releaseBrowserSession(sessionId?: string) {
   if (sessionId) {
     try { await browserSync?.release(false, sessionId); }
@@ -774,7 +748,7 @@ async function releaseBrowserSession(sessionId?: string) {
 
 async function refreshCustomTools() {
   await adapter.setCustomTools([
-    ...mcp.tools(),
+    ...withNotFoundSearch(mcp.tools()),
     ...createReachPublicTools({ ytDlp: ytDlpExecutable }),
     ...createPodcastTools(() => runtimeSecrets.get("reach.groq.apiKey"), embeddedOpenCli),
     ...(browserSync?.tools() ?? []),
@@ -807,7 +781,7 @@ async function initializeOptionalIntegrations() {
     permissionRepo.ensure(subjectId, "mcp.connect", "allow");
     if (permissionRepo.get(subjectId, "mcp.connect") !== "allow") return;
     try {
-      const config = stored && (entry.env || entry.headers) ? await prepareMcpConfiguration(entry, runtimeCommandServices()) : entry;
+      const config = stored && (entry.env || entry.headers || entry.oauth?.clientSecret) ? await prepareMcpConfiguration(entry, runtimeCommandServices()) : entry;
       if (!config) return;
       await registerMcp(config, runtimeCommandServices());
       log.info("mcp registered", { serverId: config.id });

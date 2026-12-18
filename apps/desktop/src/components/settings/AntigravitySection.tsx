@@ -554,8 +554,15 @@ export function AntigravitySection({ selected = false, onSelect }: AntigravitySe
                       {status.models.map((model) => <span key={model.id} className="antigravity-model-chip">{model.label}</span>)}
                     </div>
                   </details>
-                  <button type="button" className="antigravity-advanced-toggle" disabled={Boolean(busy)} onClick={() => void handleSync()}>
-                    <CodexIcon src={refreshIcon} className={cn("size-3.5", busy === "sync" && "settings-spin")} />{t("antigravity.syncModels")}
+                  <button
+                    type="button"
+                    className="antigravity-advanced-toggle"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleSync()}
+                    title={t("antigravity.syncModels")}
+                    aria-label={t("antigravity.syncModels")}
+                  >
+                    <CodexIcon src={refreshIcon} className={cn("size-3.5", busy === "sync" && "settings-spin")} />
                   </button>
                 </div>
               )}

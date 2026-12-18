@@ -423,8 +423,11 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       services.mcp.clearCredentials(cmd.serverId);
       services.pendingMcpAuthRequests.delete(cmd.serverId);
       services.mcpServerRepo.delete(cmd.serverId);
-      for (const key of mcpCredentialKeys(config)) services.runtimeSecrets.delete(key);
-      await services.adapter.deleteSecret(config.oauth?.tokenSecretKey ?? `mcp.oauth:${cmd.serverId}`);
+      const stillUsed = new Set(services.mcpServerRepo.list().flatMap((server) => mcpCredentialKeys(server)));
+      const removable = mcpCredentialKeys(config).filter((key) => !stillUsed.has(key));
+      for (const key of removable) services.runtimeSecrets.delete(key);
+      const tokenKey = config.oauth?.tokenSecretKey ?? `mcp.oauth:${cmd.serverId}`;
+      if (!stillUsed.has(tokenKey)) await services.adapter.deleteSecret(tokenKey);
       await services.refreshCustomTools();
       services.send({ type: "mcp.list", servers: mcpServerList(services) });
       return true;

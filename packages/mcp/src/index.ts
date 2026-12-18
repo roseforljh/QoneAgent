@@ -31,12 +31,17 @@ export interface McpServerConfig {
     authorizationUrl: string;
     tokenUrl: string;
     clientId: string;
+    /** 仅保存 `$mcp.env:...` 凭据引用或环境变量引用。 */
+    clientSecret?: string;
+    /** 授权时附带 `access_type=offline` 与 `prompt=consent`，用于获取 refresh_token。 */
+    offline?: boolean;
     scopes?: string[];
     redirectUri?: string;
     tokenSecretKey?: string;
   };
   authMode?: "oauth" | "github-device";
   oauthClientId?: string;
+  protocolVersion?: "2026-07-28";
 }
 
 export interface McpLifecycleOptions {
@@ -245,7 +250,8 @@ export class McpManager {
       return await operation();
     } catch (error) {
       // Network errors and permission failures must not discard valid credentials.
-      if (config.authMode === "oauth" || !(error instanceof UnauthorizedError)) throw error;
+      const unauthorized = error instanceof UnauthorizedError || (error instanceof SdkHttpError && error.data.status === 401);
+      if (config.authMode === "oauth" || !unauthorized) throw error;
       if (token && this.accessTokens.get(config.id) === token) {
         this.accessTokens.delete(config.id);
         this.refreshTokens.delete(config.id);
@@ -318,31 +324,80 @@ export class McpManager {
 
   /** GitHub OAuth apps may issue 8-hour tokens; rotate them with the refresh token on 401. */
   private refreshGitHubToken(config: McpServerConfig): Promise<void> {
-    // A refresh token is single-use, so concurrent 401s must share one rotation.
-    let pending = this.tokenRefreshes.get(config.id);
+    return this.refreshOAuthToken(config);
+  }
+
+  /** 按服务端（或共享 tokenSecretKey）单飞刷新 OAuth/GitHub access token，避免并发 401 重复刷新。 */
+  private refreshOAuthToken(config: McpServerConfig): Promise<void> {
+    const flightKey = config.oauth?.tokenSecretKey ?? config.id;
+    let pending = this.tokenRefreshes.get(flightKey);
     if (!pending) {
-      pending = this.rotateGitHubToken(config).finally(() => {
-        if (this.tokenRefreshes.get(config.id) === pending) this.tokenRefreshes.delete(config.id);
+      pending = this.rotateOAuthToken(config).finally(() => {
+        if (this.tokenRefreshes.get(flightKey) === pending) this.tokenRefreshes.delete(flightKey);
       });
-      this.tokenRefreshes.set(config.id, pending);
+      this.tokenRefreshes.set(flightKey, pending);
     }
     return pending;
   }
 
-  private async rotateGitHubToken(config: McpServerConfig) {
+  private async resolveOAuthClientSecret(config: McpServerConfig): Promise<string | undefined> {
+    const raw = config.oauth?.clientSecret;
+    if (!raw) return undefined;
+    if (raw.startsWith("$mcp.env:")) {
+      const key = raw.slice(1);
+      let secret = this.resolveSecret(key);
+      if (secret === undefined) {
+        await this.beforeConnect?.(config, AbortSignal.timeout(15_000));
+        secret = this.resolveSecret(key);
+      }
+      if (secret === undefined) throw new Error("MCP OAuth client secret is unavailable");
+      return secret;
+    }
+    return raw.startsWith("$") ? process.env[raw.slice(1)] ?? "" : raw;
+  }
+
+  private async rotateOAuthToken(config: McpServerConfig) {
     const refreshToken = this.refreshTokens.get(config.id);
-    if (!refreshToken || !config.oauthClientId) throw new UnauthorizedError("GitHub access token expired");
-    const response = await fetch("https://github.com/login/oauth/access_token", {
+    if (config.authMode === "github-device") {
+      if (!refreshToken || !config.oauthClientId) throw new UnauthorizedError("GitHub access token expired");
+      const response = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: config.oauthClientId, grant_type: "refresh_token", refresh_token: refreshToken }),
+      });
+      if (!response.ok) throw new Error(`GitHub token refresh failed: HTTP ${response.status}`);
+      const result = await response.json() as { access_token?: string; refresh_token?: string; error?: string };
+      // Only a rejected refresh token means the login is gone; network/HTTP errors keep credentials.
+      if (!result.access_token) throw new UnauthorizedError(`GitHub token refresh failed: ${result.error ?? "invalid response"}`);
+      if (this.refreshTokens.get(config.id) !== refreshToken) return;
+      const credential = serializeCredential(result.access_token, result.refresh_token);
+      this.setAccessToken(config.id, credential);
+      await this.onAccessTokenRefreshed?.(config, credential);
+      return;
+    }
+    const oauth = config.oauth;
+    if (!refreshToken || !oauth) throw new UnauthorizedError(`MCP access token expired: ${config.name}`);
+    const clientSecret = await this.resolveOAuthClientSecret(config);
+    const body = new URLSearchParams({
+      client_id: oauth.clientId,
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
+    if (clientSecret) body.set("client_secret", clientSecret);
+    const response = await fetch(oauth.tokenUrl, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: config.oauthClientId, grant_type: "refresh_token", refresh_token: refreshToken }),
+      body,
     });
-    if (!response.ok) throw new Error(`GitHub token refresh failed: HTTP ${response.status}`);
-    const result = await response.json() as { access_token?: string; refresh_token?: string; error?: string };
-    // Only a rejected refresh token means the login is gone; network/HTTP errors keep credentials.
-    if (!result.access_token) throw new UnauthorizedError(`GitHub token refresh failed: ${result.error ?? "invalid response"}`);
+    // 限流与服务端临时故障不销毁已保存凭据。
+    if (response.status === 429 || response.status >= 500) throw new Error(`MCP OAuth token refresh failed: HTTP ${response.status}`);
+    const result = await response.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; error?: string };
+    if (!response.ok || !result.access_token) {
+      throw new UnauthorizedError(`MCP OAuth token refresh failed: ${result.error ?? `HTTP ${response.status}`}`);
+    }
     if (this.refreshTokens.get(config.id) !== refreshToken) return;
-    const credential = serializeCredential(result.access_token, result.refresh_token);
+    // Google 等服务端刷新时通常不重复下发 refresh_token，需保留原有值。
+    const credential = serializeCredential(result.access_token, result.refresh_token ?? refreshToken);
     this.setAccessToken(config.id, credential);
     await this.onAccessTokenRefreshed?.(config, credential);
   }
@@ -373,6 +428,10 @@ export class McpManager {
     url.searchParams.set("code_challenge", challenge);
     url.searchParams.set("code_challenge_method", "S256");
     if (config.oauth.scopes?.length) url.searchParams.set("scope", config.oauth.scopes.join(" "));
+    if (config.oauth.offline) {
+      url.searchParams.set("access_type", "offline");
+      url.searchParams.set("prompt", "consent");
+    }
     return { url: url.toString(), state };
   }
 
@@ -397,6 +456,7 @@ export class McpManager {
     if (!oauth) throw new Error(`MCP server ${config.id} has no OAuth configuration`);
     this.pendingOAuth.delete(state);
     const generation = this.connectionGenerations.get(config.id) ?? 0;
+    const clientSecret = await this.resolveOAuthClientSecret(pending.config);
     const body = new URLSearchParams({
       grant_type: "authorization_code",
       code,
@@ -404,18 +464,20 @@ export class McpManager {
       redirect_uri: pending.redirectUri,
       code_verifier: pending.verifier,
     });
+    if (clientSecret) body.set("client_secret", clientSecret);
     const response = await fetch(oauth.tokenUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body,
     });
     if (!response.ok) throw new Error(`MCP OAuth token exchange failed: HTTP ${response.status}`);
-    const token = (await response.json()) as { access_token?: string };
+    const token = (await response.json()) as { access_token?: string; refresh_token?: string };
     if (!token.access_token) throw new Error("MCP OAuth response did not contain access_token");
     if (this.stopped || (this.connectionGenerations.get(config.id) ?? 0) !== generation) throw new Error("MCP authorization was cancelled");
-    this.setAccessToken(config.id, token.access_token);
-    await this.onOAuthComplete?.(config.id, token.access_token);
-    return token.access_token;
+    const credential = serializeCredential(token.access_token, token.refresh_token);
+    this.setAccessToken(config.id, credential);
+    await this.onOAuthComplete?.(config.id, credential);
+    return credential;
   }
 
   private async ensureOAuthCallbackServer(redirectUri: string) {
@@ -584,7 +646,9 @@ export class McpManager {
       ? this.hosted(config).bearerProvider()
       : token ? {
         token: async () => this.accessTokens.get(config.id) ?? (config.tokenEnv ? process.env[config.tokenEnv] : undefined),
-        ...(config.authMode === "github-device" ? { onUnauthorized: () => this.refreshGitHubToken(config) } : {}),
+        ...(config.authMode === "github-device" || (config.oauth && this.refreshTokens.has(config.id))
+          ? { onUnauthorized: () => this.refreshOAuthToken(config) }
+          : {}),
       } : undefined;
     controller.signal.throwIfAborted();
     const stdioEnv = config.command ? { ...getDefaultEnvironment(), ...toolProxyEnvironment(process.env, resolvedEnv) } : undefined;
@@ -601,6 +665,8 @@ export class McpManager {
     const elicit = this.lifecycle.onElicitation;
     const client = new Client({ name: "qone-agent", version: "0.0.1" }, {
       capabilities: elicit ? { elicitation: { form: {}, url: {} } } : {},
+      // 仅对显式启用 2026-07-28 的远程 HTTP 服务开启协商，避免对旧版服务端多发探测请求。
+      ...(config.url && config.protocolVersion === "2026-07-28" ? { versionNegotiation: { mode: "auto" as const } } : {}),
       listChanged: { tools: { onChanged: (error, tools) => {
         if (!error && tools && this.conns.get(config.id)?.client === client && !this.staleConnections.has(config.id)) this.updateCatalog(registration, tools);
       } } },

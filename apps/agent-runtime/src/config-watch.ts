@@ -2,7 +2,7 @@ import { registerMcp, mcpServerList } from "./mcp-connections";
 import { watch } from "node:fs";
 import path from "node:path";
 import { mcpServersFrom, type ConfigFile } from "@qone/database";
-import { decodeCommand, mcpValueSecretKeys, type McpServerInfo, type RuntimeCommand } from "@qone/protocol";
+import { decodeCommand, mcpCredentialKeys, type McpServerInfo, type RuntimeCommand } from "@qone/protocol";
 import { qoneSkillsDir } from "@qone/shared";
 import type { runtimeCommandServices } from "./index";
 import { handleRuntimeCommand } from "./runtime-commands";
@@ -30,7 +30,14 @@ export async function prepareMcpConfiguration(server: McpServerInfo, services: S
     values[secret] = value;
     return [key, `$${secret}`];
   }));
-  const config = { ...server, ...(server.env ? { env: reference(server.env, "") } : {}), ...(server.headers ? { headers: reference(server.headers, "header-") } : {}) };
+  const rawSecret = server.oauth?.clientSecret;
+  let oauth = server.oauth;
+  if (rawSecret && !rawSecret.startsWith("$mcp.env:") && !/^\$[A-Za-z_][A-Za-z0-9_]*$/.test(rawSecret)) {
+    const secret = `mcp.env:${server.id}/oauth-client-secret`;
+    values[secret] = rawSecret;
+    oauth = { ...server.oauth!, clientSecret: `$${secret}` };
+  }
+  const config = { ...server, ...(oauth ? { oauth } : {}), ...(server.env ? { env: reference(server.env, "") } : {}), ...(server.headers ? { headers: reference(server.headers, "header-") } : {}) };
   if (Object.keys(values).length) {
     await persistClaudeCredentials(services.send, server.id, values, []);
     services.settingsFile.reload();
@@ -50,14 +57,17 @@ export async function prepareMcpConfiguration(server: McpServerInfo, services: S
 async function applyMcp(previous: Json, next: Json, services: Services) {
   const before = new Map(mcpServersFrom(previous.mcpServers).map(server => [server.id, server]));
   const after = mcpServersFrom(next.mcpServers);
+  const remaining = [...after, ...mcpServersFrom(services.settingsFile.read("mcpServers")).filter(server => !after.some(item => item.id === server.id))];
+  const stillUsed = new Set(remaining.flatMap(server => mcpCredentialKeys(server)));
   for (const [id, old] of before) {
     if (after.some(server => server.id === id) || mcpServersFrom(services.settingsFile.read("mcpServers")).some(server => server.id === id)) continue;
-    const keys = [...mcpValueSecretKeys(old), old.oauth?.tokenSecretKey ?? `mcp.oauth:${id}`, `mcp.oauth:${id}.client`, `mcp.oauth:${id}.tokens`];
+    // 多个 Google Workspace 服务可共享 OAuth 凭据，仅清理不再被任何服务引用的密钥。
+    const keys = [...new Set([...mcpCredentialKeys(old), `mcp.oauth:${id}.client`, `mcp.oauth:${id}.tokens`])].filter(key => !stillUsed.has(key));
     services.mcpConnectionApprovals.delete(id);
     await services.mcp.disconnect(id);
     services.mcp.clearCredentials(id);
     services.pendingMcpAuthRequests.delete(id);
-    await persistClaudeCredentials(services.send, id, {}, keys);
+    if (keys.length) await persistClaudeCredentials(services.send, id, {}, keys);
     for (const key of keys) services.runtimeSecrets.delete(key);
   }
   for (const server of after) {

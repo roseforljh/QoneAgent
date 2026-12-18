@@ -1,4 +1,4 @@
-import { mcpAvailable } from "@qone/protocol";
+import { mcpAvailable, mcpCredentialKeys } from "@qone/protocol";
 import { localizeError } from "../../lib/error-localization";
 "use client";
 
@@ -285,7 +285,9 @@ export function DockMcpView({ refreshNonce }: { refreshNonce: number }) {
 
   const remove = async (serverId: string, name: string, tokenKey?: string) => {
     if (!await confirmDestructiveAction(t("mcp.deleteConfirm", { name }))) return;
-    if (hasDesktopBridge()) await invoke("secret_delete", { key: tokenKey ?? `mcp.oauth:${serverId}` }).catch(() => undefined);
+    const key = tokenKey ?? `mcp.oauth:${serverId}`;
+    const stillUsed = servers.some((item) => item.id !== serverId && mcpCredentialKeys(item).includes(key));
+    if (hasDesktopBridge() && !stillUsed) await invoke("secret_delete", { key }).catch(() => undefined);
     send({ type: "mcp.delete", requestId: rid(), serverId });
     window.setTimeout(() => send({ type: "mcp.list", requestId: rid() }), 500);
   };

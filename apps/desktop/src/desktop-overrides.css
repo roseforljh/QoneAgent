@@ -289,6 +289,8 @@ body {
   font-size: .92em;
   font-weight: 400;
 }
+/* 长 URL/哈希等无断点的行内代码在容器边界处强制换行，否则会撑出消息列。 */
+.aui-md-inline-code { overflow-wrap: anywhere; }
 /* 同轮已编辑文件与下方交付文件相邻时合并为一张连续卡片，避免两层重叠边框。 */
 [data-slot="run-file-changes"]:has(+ [data-slot="delivered-files"][data-mergeable="true"]) {
   border-bottom-left-radius: 0;

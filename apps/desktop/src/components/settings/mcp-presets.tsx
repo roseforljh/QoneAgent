@@ -17,6 +17,7 @@ export function presetServer(servers: McpServerInfo[], preset: { id: string; nam
 import type { MessageKey } from "../../localization";
 import mcpLogo from "@lobehub/icons-static-svg/icons/mcp.svg";
 import cloudflareLogo from "@lobehub/icons-static-svg/icons/cloudflare-color.svg";
+import googleLogo from "@lobehub/icons-static-svg/icons/google-color.svg";
 import notionLogo from "@lobehub/icons-static-svg/icons/notion.svg";
 import githubLogo from "@lobehub/icons-static-svg/icons/github.svg";
 import context7Logo from "../../assets/context7-logo.svg";
@@ -42,6 +43,7 @@ export const MCP_PRESETS: { id: string; name: string; descKey: MessageKey; logo:
   { id: "mcp-cloudflare-docs", name: "Cloudflare", descKey: "mcp.presetCloudflare", logo: cloudflareLogo, config: { url: "https://mcp.cloudflare.com/mcp", authMode: "oauth" } },
   { id: "mcp-notion", name: "Notion", descKey: "mcp.presetNotion", logo: notionLogo, mono: true, lightBadge: true, config: { url: "https://mcp.notion.com/mcp", authMode: "oauth" } },
   { id: "mcp-github", name: "GitHub", descKey: "mcp.presetGitHub", logo: githubLogo, mono: true, lightBadge: true, config: { url: "https://api.githubcopilot.com/mcp/" } },
+  { id: "mcp-google-workspace", name: "Google Workspace", descKey: "mcp.presetGoogleWorkspace", logo: googleLogo, lightBadge: true, config: {} },
 ];
 
 export const configuredGithubClientId = import.meta.env.VITE_GITHUB_OAUTH_CLIENT_ID?.trim() ?? "";

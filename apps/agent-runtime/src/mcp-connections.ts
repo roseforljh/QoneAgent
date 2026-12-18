@@ -83,6 +83,57 @@ export function mcpServerList(services: Pick<Services, "mcp" | "mcpServerRepo" |
     connecting: services.mcp.isConnecting(server.id) || (!server.disabled && services.mcp.isRegistered(server) && queuedDiscovery.has(server.id)) || services.pendingMcpAuthRequests.has(server.id), toolCount: services.mcp.toolCount(server.id) }));
 }
 
+export async function handleOAuthComplete(serverId: string, token: string | undefined, services: Services) {
+  const servers = services.mcpServerRepo.list();
+  const config = servers.find((server) => server.id === serverId);
+  const tokenKey = config?.oauth?.tokenSecretKey;
+  if (token) {
+    const key = tokenKey ?? `mcp.oauth:${serverId}`;
+    services.runtimeSecrets.set(key, token);
+    services.send({ type: "mcp.oauth.token", requestId: "oauth-callback", serverId, key, accessToken: token });
+  }
+  // 共享 tokenSecretKey 的服务在一次授权完成后统一重连。
+  const targets = servers.filter((server) => !server.disabled && (server.id === serverId || (tokenKey && server.oauth?.tokenSecretKey === tokenKey)));
+  for (const target of targets) {
+    await services.mcp.disconnect(target.id);
+    try {
+      await connectMcp(target, services);
+    } catch (error) {
+      services.log.warn("MCP OAuth reconnect failed", { serverId: target.id, err: String(error) });
+      const requestId = services.pendingMcpAuthRequests.get(target.id);
+      if (requestId) services.send({ type: "error", requestId, ...runtimeErrorInfo(error) });
+      services.pendingMcpAuthRequests.delete(target.id);
+    }
+  }
+}
+
+export function handleOAuthTokenRefreshed(
+  config: McpServerConfig,
+  credential: string,
+  services: Pick<Services, "mcp" | "mcpServerRepo" | "runtimeSecrets" | "send">,
+) {
+  const key = config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`;
+  services.runtimeSecrets.set(key, credential);
+  if (config.oauth?.tokenSecretKey) {
+    for (const sibling of services.mcpServerRepo.list()) {
+      if (sibling.id !== config.id && sibling.oauth?.tokenSecretKey === key) services.mcp.setAccessToken(sibling.id, credential);
+    }
+  }
+  services.send({ type: "mcp.oauth.token", requestId: "oauth-refresh", serverId: config.id, key, accessToken: credential });
+}
+
+export function handleOAuthTargetChanged(
+  config: McpServerConfig,
+  services: Pick<Services, "mcpServerRepo" | "runtimeSecrets" | "send">,
+) {
+  const stillUsed = new Set(services.mcpServerRepo.list().filter((server) => server.id !== config.id).flatMap((server) => mcpCredentialKeys(server)));
+  for (const key of [config.oauth?.tokenSecretKey ?? `mcp.oauth:${config.id}`, `mcp.oauth:${config.id}.client`, `mcp.oauth:${config.id}.tokens`]) {
+    if (stillUsed.has(key)) continue;
+    services.runtimeSecrets.delete(key);
+    services.send({ type: "mcp.oauth.invalidated", serverId: config.id, key });
+  }
+}
+
 /** Automatic connections never launch a login; user connections try restored credentials first. */
 export async function connectMcp(config: McpServerInfo, services: Services, requestId?: string, reconnect = false) {
   const current = () => services.mcpServerRepo.list().find(server => server.id === config.id);
@@ -96,6 +147,9 @@ export async function connectMcp(config: McpServerInfo, services: Services, requ
     } catch (error) {
       if (!(error instanceof McpAccountLoginRequiredError) || !requestId || current()?.disabled || !current()) throw error;
       if (services.pendingMcpAuthRequests.has(config.id)) return;
+      const tokenKey = config.oauth?.tokenSecretKey;
+      // 共享 tokenSecretKey 的多个服务只发起一次浏览器授权，成功后由 onOAuthComplete 统一重连。
+      if (tokenKey && services.mcpServerRepo.list().some(server => server.id !== config.id && server.oauth?.tokenSecretKey === tokenKey && services.pendingMcpAuthRequests.has(server.id))) return;
       services.pendingMcpAuthRequests.set(config.id, requestId);
       if (config.authMode === "github-device") {
         const { device } = await services.mcp.connectGitHub(config);

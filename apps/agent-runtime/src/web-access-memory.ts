@@ -110,6 +110,28 @@ function parsedDetails(result: unknown): Record<string, unknown> | undefined {
   } catch { return undefined; }
 }
 
+/** 链接本身不存在：常见于模型猜错 URL，和该域名的抓取途径是否可用无关。 */
+const isMissingPage = (reason: string | undefined) => reason === "not found" || reason === "HTTP 404";
+
+/** 逐个 URL 的抓取结果；批量抓取可能部分失败。 */
+function urlOutcomes(args: unknown, result: unknown): Array<{ url: string; failed: boolean; reason?: string }> {
+  const input = args && typeof args === "object" ? args as Record<string, unknown> : {};
+  const urls = [input.url, ...(Array.isArray(input.urls) ? input.urls : [])].filter((item): item is string => typeof item === "string");
+  const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
+  const urlErrors = perUrlErrorMap(result);
+  const details = parsedDetails(result);
+  return urls.map((url) => {
+    const perError = urlErrors.get(url.trim());
+    if (!isError && !perError) return { url, failed: false };
+    return { url, failed: true, reason: failureReason(perError ? { content: [{ type: "text", text: perError }] } : result, perError ? undefined : details) };
+  });
+}
+
+/** 本次抓取中页面不存在的 URL。 */
+export function notFoundUrls(args: unknown, result: unknown): string[] {
+  return urlOutcomes(args, result).filter((item) => isMissingPage(item.reason)).map((item) => item.url);
+}
+
 function routeLabel(route: WebAccessRoute): string {
   if (route === "direct_web") return "Direct web fetch";
   if (route === "embedded_media_bridge") return "Qone embedded media bridge";
@@ -233,24 +255,16 @@ export class WebAccessMemory {
 
     const directTool = directWebToolLeaf(toolName);
     if (directTool) {
-      const urls = [input.url, ...(Array.isArray(input.urls) ? input.urls : [])].filter((item): item is string => typeof item === "string");
-      const urlErrors = perUrlErrorMap(result);
-      const hostStatus = new Map<string, { ok: boolean; errorText?: string }>();
-      for (const rawUrl of urls) {
-        const host = hostFromUrl(rawUrl);
-        if (!host) continue;
-        const perError = urlErrors.get(rawUrl.trim());
-        const failed = isError || Boolean(perError);
+      const hostStatus = new Map<string, { ok: boolean; reason?: string }>();
+      for (const { url, failed, reason } of urlOutcomes(args, result)) {
+        const host = hostFromUrl(url);
+        // 链接不存在不计入域名路由记忆，否则一个猜错的 URL 会让该域名丢掉可用的首选抓取工具。
+        if (!host || isMissingPage(reason)) continue;
         const existing = hostStatus.get(host);
-        if (!existing || (existing.ok && failed)) {
-          hostStatus.set(host, { ok: !failed, errorText: perError });
-        }
+        if (!existing || (existing.ok && failed)) hostStatus.set(host, { ok: !failed, reason });
       }
       for (const [host, state] of hostStatus) {
-        const reason = state.ok
-          ? undefined
-          : failureReason(state.errorText ? { content: [{ type: "text", text: state.errorText }] } : result, state.errorText ? undefined : details);
-        this.addToSnapshot(snapshot, host, "direct_web", state.ok, reason, at, directTool);
+        this.addToSnapshot(snapshot, host, "direct_web", state.ok, state.reason, at, directTool);
       }
       return hostStatus.size > 0;
     }

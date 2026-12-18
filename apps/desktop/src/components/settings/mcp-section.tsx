@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { LoaderCircle, Plus, Search, X } from "lucide-react";
-import { mcpAvailable, mcpServerIdentity, mcpValueSecretKeys, type McpServerInfo } from "@qone/protocol";
+import { mcpAvailable, mcpCredentialKeys, mcpServerIdentity, type McpServerInfo } from "@qone/protocol";
 import { ClaudeCodeSyncButton } from "./ClaudeCodeSyncButton";
 import { useStore } from "../../store";
 import { useLocale, type MessageKey } from "../../localization";
@@ -14,6 +14,7 @@ import { confirmDestructiveAction } from "../../lib/confirm-action";
 import { useCopyToClipboard } from "../../hooks/use-copy-to-clipboard";
 import { SectionHeader, SettingsPageHeader } from "./settings-chrome";
 import { EMAIL_PRESETS, KEY_PRESETS, MCP_PRESETS, configuredGithubClientId, mcpLogo, presetServer } from "./mcp-presets";
+import { GOOGLE_WORKSPACE_PRESET_ID, GOOGLE_WORKSPACE_SECRET_KEY, GoogleWorkspaceDialog, googleWorkspaceService, isGoogleWorkspaceServer } from "./google-workspace-dialog";
 import { useMcpIcons } from "../../lib/mcp-icons";
 import { McpQuickAdd } from "./mcp-quick-add";
 import { defaultMcpName, type ParsedMcp } from "../../lib/mcp-command";
@@ -51,13 +52,22 @@ export function McpSection() {
   const presetName = (preset: { name: string; nameKey?: MessageKey }) => preset.nameKey ? t(preset.nameKey) : preset.name;
   const icons = useMcpIcons();
   // Custom services show their official icon once resolved, otherwise the MCP mark.
-  const serverIcon = (server: McpServerInfo) => <span className="settings-provider-icon">
-    {icons[server.id] ? <img className="settings-mcp-avatar" src={icons[server.id]} alt="" aria-hidden="true" draggable={false} /> : <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${mcpLogo}")`, WebkitMaskImage: `url("${mcpLogo}")` }} />}
-  </span>;
+  const serverIcon = (server: McpServerInfo) => {
+    const google = googleWorkspaceService(server);
+    if (google) {
+      return <span className="settings-provider-icon" style={{ background: "#fff" }}>
+        <img className="settings-mcp-logo" src={google.icon} alt="" aria-hidden="true" draggable={false} />
+      </span>;
+    }
+    return <span className="settings-provider-icon">
+      {icons[server.id] ? <img className="settings-mcp-avatar" src={icons[server.id]} alt="" aria-hidden="true" draggable={false} /> : <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${mcpLogo}")`, WebkitMaskImage: `url("${mcpLogo}")` }} />}
+    </span>;
+  };
   const [actionCard, setActionCard] = useState<{ server?: McpServerInfo; name: string; icon: ReactNode; status: string; statusError?: boolean; actions: { label: string; primary?: boolean; danger?: boolean; onClick: () => void | Promise<void> }[] } | null>(null);
   const [githubLoginOpen, setGithubLoginOpen] = useState(false);
   const [githubClientId, setGithubClientId] = useState(configuredGithubClientId);
   const [githubSaving, setGithubSaving] = useState(false);
+  const [googleOpen, setGoogleOpen] = useState(false);
   const [query, setQuery] = useState("");
   // 填 key 即用的小对话框：只留 key 输入框，粘贴后直连。
   const [keyDialog, setKeyDialog] = useState<{ preset: (typeof KEY_PRESETS)[number]; fields: { key: string; value: string }[] } | null>(null);
@@ -90,12 +100,10 @@ export function McpSection() {
     if (!await confirmDestructiveAction(t("mcp.deleteConfirm", { name: server.name }))) return;
     try {
       if (hasDesktopBridge()) {
-        const oauthKeys = [server.oauth?.tokenSecretKey ?? `mcp.oauth:${server.id}`, `mcp.oauth:${server.id}.client`, `mcp.oauth:${server.id}.tokens`];
-        await Promise.all(oauthKeys.map((key) => invoke("secret_delete", { key }).catch(() => undefined)));
-        const envKeys = mcpValueSecretKeys(server);
-        for (const key of envKeys) {
-          if (await invoke<string | null>("secret_get", { key }) !== null) await invoke("secret_delete", { key });
-        }
+        const stillUsed = new Set(servers.filter((item) => item.id !== server.id).flatMap((item) => mcpCredentialKeys(item)));
+        const keys = [...new Set([...mcpCredentialKeys(server), server.oauth?.tokenSecretKey ?? `mcp.oauth:${server.id}`, `mcp.oauth:${server.id}.client`, `mcp.oauth:${server.id}.tokens`])]
+          .filter((key) => !stillUsed.has(key));
+        await Promise.all(keys.map((key) => invoke("secret_delete", { key }).catch(() => undefined)));
       }
       await send({ type: "mcp.delete", requestId: crypto.randomUUID(), serverId: server.id });
     } catch (error) {
@@ -118,7 +126,31 @@ export function McpSection() {
     }
   };
 
+  const submitGoogleWorkspace = async (configs: McpServerInfo[], disabledIds: string[], clientSecret?: string) => {
+    try {
+      if (clientSecret) await storeSecret(GOOGLE_WORKSPACE_SECRET_KEY, clientSecret);
+      for (const serverId of disabledIds) {
+        await send({ type: "mcp.disconnect", requestId: crypto.randomUUID(), serverId });
+      }
+      for (const config of configs) {
+        setPendingOn((current) => new Set(current).add(config.id));
+        await connectAsUser(config);
+      }
+    } catch (error) {
+      useStore.setState({ lastError: localizeError(error) });
+    }
+  };
+
   const togglePreset = (preset: (typeof MCP_PRESETS)[number], enabled: boolean) => {
+    if (preset.id === GOOGLE_WORKSPACE_PRESET_ID) {
+      const googleServers = servers.filter(isGoogleWorkspaceServer);
+      if (!googleServers.length) { setGoogleOpen(true); return; }
+      for (const server of googleServers) {
+        if (enabled) void send({ type: "mcp.disconnect", requestId: crypto.randomUUID(), serverId: server.id });
+        else { setPendingOn((current) => new Set(current).add(server.id)); void connectAsUser(server); }
+      }
+      return;
+    }
     const server = presetServer(servers, preset);
     if (enabled) {
       if (server) void send({ type: "mcp.disconnect", requestId: crypto.randomUUID(), serverId: server.id });
@@ -166,7 +198,7 @@ export function McpSection() {
   // Synced services Qone already ships as presets are switched on right away; other imports wait for the user.
   const enableSyncedPresets = () => {
     const { mcpServers: current, mcpConnectingIds } = useStore.getState();
-    for (const preset of [...MCP_PRESETS, ...KEY_PRESETS]) {
+    for (const preset of [...MCP_PRESETS, ...KEY_PRESETS].filter((entry) => entry.id !== GOOGLE_WORKSPACE_PRESET_ID)) {
       const server = presetServer(current, preset);
       if (server && !server.disabled && !server.connecting && !mcpAvailable(server) && !mcpConnectingIds.includes(server.id)) void connectAsUser(server);
     }
@@ -209,7 +241,7 @@ export function McpSection() {
       const taken = new Set(servers.map((server) => server.id));
       for (const item of items) {
         const candidate: McpServerInfo = { id: "", name: item.name, command: item.command, args: item.args, url: item.url, ...(item.url ? { transport: item.transport } : {}) };
-        const preset = [...MCP_PRESETS, ...KEY_PRESETS].find((entry) => presetServer([candidate], entry));
+        const preset = [...MCP_PRESETS, ...KEY_PRESETS].filter((entry) => entry.id !== GOOGLE_WORKSPACE_PRESET_ID).find((entry) => presetServer([candidate], entry));
         const existing = servers.find((server) => mcpServerIdentity(server) === mcpServerIdentity(candidate)) ?? (preset && presetServer(servers, preset));
         const slug = item.name.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "-").replace(/^-|-$/g, "") || "mcp";
         let id = existing?.id ?? preset?.id ?? slug;
@@ -283,6 +315,17 @@ export function McpSection() {
 
   // 预设卡操作框：OAuth/GitHub 类出登录/退出登录，stdio 类出重连/移除。
   const openPresetActions = (preset: (typeof MCP_PRESETS)[number], icon: ReactNode, status: string, statusError: boolean) => {
+    if (preset.id === GOOGLE_WORKSPACE_PRESET_ID) {
+      const googleServers = servers.filter(isGoogleWorkspaceServer);
+      const actions: { label: string; primary?: boolean; danger?: boolean; onClick: () => void | Promise<void> }[] = [
+        { label: t("mcp.googleConfigure"), primary: true, onClick: () => { setActionCard(null); setGoogleOpen(true); } },
+      ];
+      if (googleServers.length) {
+        actions.push({ label: t("mcp.relogin"), onClick: () => { setActionCard(null); void send({ type: "mcp.oauth.begin", requestId: crypto.randomUUID(), serverId: googleServers[0]!.id }); } });
+      }
+      setActionCard({ name: presetName(preset), icon, status, statusError, actions });
+      return;
+    }
     const server = presetServer(servers, preset);
     const isGithub = preset.id === "mcp-github";
     const isAccount = preset.config.authMode === "oauth" || isGithub;
@@ -379,7 +422,7 @@ export function McpSection() {
         ? Object.fromEntries(envText.split("\n").map((line) => line.trim()).filter((line) => line && line.includes("=")).map((line) => { const i = line.indexOf("="); return [line.slice(0, i).trim(), line.slice(i + 1).trim()]; }))
         : undefined;
       await connectAsUser({
-        ...(editing ? { transport: editing.transport, authMode: editing.authMode, oauthClientId: editing.oauthClientId, oauth: editing.oauth, tokenEnv: editing.tokenEnv } : {}),
+        ...(editing ? { transport: editing.transport, authMode: editing.authMode, oauthClientId: editing.oauthClientId, oauth: editing.oauth, tokenEnv: editing.tokenEnv, protocolVersion: editing.protocolVersion } : {}),
         id,
         name: resolvedName,
         ...(mode === "url"
@@ -416,20 +459,33 @@ export function McpSection() {
         </div>
       </SettingsPageHeader>
       <div className="settings-mcp-list">{MCP_PRESETS.filter((preset) => { const q = query.trim().toLowerCase(); return !q || presetName(preset).toLowerCase().includes(q) || t(preset.descKey).toLowerCase().includes(q); }).map((preset) => {
-        const server = presetServer(servers, preset);
+        const isGoogle = preset.id === GOOGLE_WORKSPACE_PRESET_ID;
+        const googleServers = isGoogle ? servers.filter(isGoogleWorkspaceServer) : [];
+        const googleAvailable = googleServers.filter(mcpAvailable);
+        const server = isGoogle ? googleServers[0] : presetServer(servers, preset);
         const serverId = server?.id ?? preset.id;
-        const connecting = pendingOn.has(serverId) || connectingIds.includes(serverId);
+        const connecting = isGoogle
+          ? googleServers.some((item) => pendingOn.has(item.id) || connectingIds.includes(item.id))
+          : pendingOn.has(serverId) || connectingIds.includes(serverId);
         // 已配置但掉线（登录态丢失/连接失败）：开关回落为关 + 卡片爆红提示，点开=重连。
-        const failed = Boolean(server && !server.disabled && !mcpAvailable(server) && !connecting);
-        const enabled = connecting || mcpAvailable(server);
-        const authorization = oauthAuthorization?.serverId === serverId ? oauthAuthorization : undefined;
+        const failed = isGoogle
+          ? googleServers.some((item) => !item.disabled && !mcpAvailable(item) && !pendingOn.has(item.id) && !connectingIds.includes(item.id))
+          : Boolean(server && !server.disabled && !mcpAvailable(server) && !connecting);
+        const enabled = isGoogle ? connecting || googleAvailable.length > 0 : connecting || mcpAvailable(server);
+        const authorization = isGoogle
+          ? oauthAuthorization && googleServers.some((item) => item.id === oauthAuthorization.serverId) ? oauthAuthorization : undefined
+          : oauthAuthorization?.serverId === serverId ? oauthAuthorization : undefined;
         const device = githubDeviceAuthorization?.serverId === serverId ? githubDeviceAuthorization : undefined;
-        const badge = statusBadge(server, connecting, failed);
+        const badge = isGoogle
+          ? googleServers.length ? statusBadge(googleAvailable[0] ?? server, connecting, failed && !googleAvailable.length) : null
+          : statusBadge(server, connecting, failed);
         const subtitle = connecting
           ? authorization ? t("mcp.waitingForLogin") : device ? t("mcp.githubCode", { code: device.userCode }) : t(preset.descKey)
-          : mcpAvailable(server)
-            ? `${server?.toolCount ?? 0} ${t("mcp.tools")}`
-            : t(preset.descKey);
+          : isGoogle && googleAvailable.length
+            ? `${googleAvailable.reduce((sum, item) => sum + (item.toolCount ?? 0), 0)} ${t("mcp.tools")}`
+            : mcpAvailable(server)
+              ? `${server?.toolCount ?? 0} ${t("mcp.tools")}`
+              : t(preset.descKey);
         const icon = <span className="settings-provider-icon" style={preset.lightBadge ? { background: "#fff", color: "#0f0f0f" } : undefined}>
           {preset.mono ? <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${preset.logo}")`, WebkitMaskImage: `url("${preset.logo}")` }} /> : <img className="settings-mcp-logo" src={preset.logo} alt="" aria-hidden="true" draggable={false} />}
         </span>;
@@ -528,6 +584,7 @@ export function McpSection() {
         </div>,
         document.body,
       )}
+      <GoogleWorkspaceDialog open={googleOpen} servers={servers} onClose={() => setGoogleOpen(false)} onSubmit={submitGoogleWorkspace} />
       {actionCard && createPortal(
         <div className="settings-subdialog-layer" onClick={(event) => { if (event.target === event.currentTarget) setActionCard(null); }}>
           <div className="settings-subdialog settings-mcp-action-dialog" role="dialog" aria-modal="true" aria-label={actionCard.name}>

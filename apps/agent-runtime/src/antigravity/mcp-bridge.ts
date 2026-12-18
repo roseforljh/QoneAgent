@@ -33,14 +33,28 @@ interface RegisteredBridgeSession {
   /** Declared tools: listed to agy. */
   tools: Map<string, ToolDefinition>;
   toolList: ToolDefinition[];
-  /** Deferred tools: reachable only through tool_search / call_tool. */
+  /** Deferred tools: hidden from tools/list, found with tool_search. */
   deferred: Map<string, ToolDefinition>;
+  /** 按 bridgeToolKey 索引全部工具；同键多工具时为 null，不猜。 */
+  byKey: Map<string, ToolDefinition | null>;
   resolveCallContext?: (toolName: string) => BridgeCallContext | undefined;
 }
 
-function partitionTools(tools: readonly ToolDefinition[]): Pick<RegisteredBridgeSession, "tools" | "toolList" | "deferred"> {
+/**
+ * 工具名里 `-` 与 `_` 视为同一字符：MCP 工具名保留服务器 id 的连字符（`mcp_claude-abc_x`），
+ * 而命名空间名和 codemode 标识符都换成下划线（`mcp_claude_abc`），模型照着拼出的名字只差这一处。
+ */
+export const bridgeToolKey = (name: string): string => name.replace(/-/g, "_");
+
+function partitionTools(tools: readonly ToolDefinition[]): Pick<RegisteredBridgeSession, "tools" | "toolList" | "deferred" | "byKey"> {
   const toolList = tools.filter((tool) => !isDeferredTool(tool));
+  const byKey = new Map<string, ToolDefinition | null>();
+  for (const tool of tools) {
+    const key = bridgeToolKey(tool.name);
+    byKey.set(key, byKey.has(key) ? null : tool);
+  }
   return {
+    byKey,
     tools: new Map(toolList.map((tool) => [tool.name, tool])),
     toolList,
     deferred: new Map(tools.filter(isDeferredTool).map((tool) => [tool.name, tool])),
@@ -101,6 +115,11 @@ export function buildBridgeDisplayNameMap(tools: readonly ToolDefinition[] | und
   for (const tool of tools ?? []) {
     const logical = (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName;
     if (typeof logical === "string" && logical) map.set(tool.name, logical);
+  }
+  // 下划线写法也映射到同一逻辑名，桥接层按 bridgeToolKey 容错执行后，卡片与审批仍能对上。
+  for (const [name, logical] of [...map]) {
+    const key = bridgeToolKey(name);
+    if (!map.has(key)) map.set(key, logical);
   }
   return map;
 }
@@ -421,20 +440,22 @@ export class QoneAcpMcpBridge {
       }
       // call_tool runs a deferred tool under its own name, so approvals, timeline cards and results match a direct call.
       const viaCallTool = requested === BRIDGE_CALL_TOOL && session.deferred.size > 0;
-      const toolName = viaCallTool ? String(requestedArgs.name ?? "") : requested;
-      const tool = viaCallTool ? session.deferred.get(toolName) ?? session.tools.get(toolName) : session.tools.get(toolName);
+      const requestedTool = viaCallTool ? String(requestedArgs.name ?? "") : requested;
+      // agy 的 call_mcp_tool 会不经 call_tool 直接点名延迟工具，同样执行。
+      const tool = session.tools.get(requestedTool) ?? session.deferred.get(requestedTool) ?? session.byKey.get(bridgeToolKey(requestedTool)) ?? undefined;
       if (!tool) {
         if (viaCallTool) {
-          writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Unknown tool: ${toolName}. Find the exact name with tool_search first.` }], isError: true } });
+          writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Unknown tool: ${requestedTool}. Find the exact name with tool_search first.` }], isError: true } });
           return;
         }
         writeJson(res, 200, {
           jsonrpc: "2.0",
           id,
-          error: { code: -32602, message: `Unknown tool: ${toolName}` },
+          error: { code: -32602, message: `Unknown tool: ${requestedTool}` },
         });
         return;
       }
+      const toolName = tool.name;
       const args = viaCallTool ? asRecord(requestedArgs.arguments) ?? {} : requestedArgs;
       const callCtx = session.resolveCallContext?.(toolName);
       const toolCallId = callCtx?.toolCallId ?? crypto.randomUUID();
