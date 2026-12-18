@@ -429,7 +429,12 @@ function migrate(sqlite: SqliteClient) {
     CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id);
     CREATE INDEX IF NOT EXISTS idx_events_session_type_seq ON events(session_id, type, sequence);
     CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+    CREATE INDEX IF NOT EXISTS idx_runs_session_started ON runs(session_id, started_at);
+    CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
     CREATE INDEX IF NOT EXISTS idx_tool_calls_status ON tool_calls(status);
+    CREATE INDEX IF NOT EXISTS idx_tool_calls_run_started ON tool_calls(run_id, started_at);
+    CREATE INDEX IF NOT EXISTS idx_tool_calls_status_started ON tool_calls(status, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tool_calls_started ON tool_calls(started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_subagent_runs_execution_session ON subagent_runs(execution_session_id);
     CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
     CREATE INDEX IF NOT EXISTS idx_execution_usage_session ON execution_usage(session_id);

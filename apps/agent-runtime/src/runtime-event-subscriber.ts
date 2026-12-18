@@ -43,6 +43,26 @@ const SUBAGENT_TERMINAL_EVENTS = new Set(["agent.completed", "agent.cancelled", 
 const SERVER_TOOL_EVENT_RE = /^tool\.(started|updated|completed|failed)$/;
 const TERMINAL_AGENT_EVENT_RE = /^agent\.(cancelled|completed|failed)$/;
 
+/** 裁剪渲染进程不消费的大体积冗余事件载荷（如 toolResult 原文副本与 turn_end），保留落库与模型上下文完整。 */
+function projectEventForUi(event: AgentEvent): AgentEvent {
+  if (event.type === "turn_end" || event.type === "turn.completed") return { ...event, payload: {} };
+  if (event.type === "message.completed") {
+    const message = (event.payload as { message?: { role?: unknown; toolCallId?: unknown } } | undefined)?.message;
+    if (message && typeof message === "object" && (message.role === "toolResult" || message.role === "user")) {
+      return {
+        ...event,
+        payload: {
+          message: {
+            role: message.role,
+            ...(typeof message.toolCallId === "string" ? { toolCallId: message.toolCallId } : {}),
+          },
+        },
+      };
+    }
+  }
+  return event;
+}
+
 /**
  * Everything the bus subscriber reads or writes. Collections are passed by
  * reference on purpose: the subscriber mutates them in place, exactly as it did
@@ -290,7 +310,7 @@ export function handleRuntimeEvent(
   }
   // Child tokens and tool events have their own compact delta protocol. Sending
   // them again as agent.event only duplicates IPC work and is ignored by the UI.
-  if (!isSubagentExecution) ctx.send({ type: "agent.event", event: agentEvent });
+  if (!isSubagentExecution) ctx.send({ type: "agent.event", event: projectEventForUi(agentEvent) });
   else if (agentEvent.runId && (SERVER_TOOL_EVENT_RE.test(agentEvent.type) && String((agentEvent.payload as { toolName?: string })?.toolName).startsWith("server_")
     || TERMINAL_AGENT_EVENT_RE.test(agentEvent.type))) {
     const child = ctx.subagentRunRepo.get(agentEvent.runId);

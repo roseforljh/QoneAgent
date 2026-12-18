@@ -33,6 +33,11 @@ function ToolShell({ call, title, children }: { call: ToolCall; title: string; c
   </motion.article>;
 }
 
+function callResultText(call: ToolCall): string | undefined {
+  if (call.summary) return call.summary;
+  return call.result !== undefined ? stringify(call.result) : undefined;
+}
+
 function Result({ value }: { value?: string }) {
   const { t } = useLocale();
   if (!value) return null;
@@ -48,7 +53,7 @@ function FileCard({ call }: { call: ToolCall }) {
   return <ToolShell call={call} title={call.toolName === "read" ? t("tool.fileRead") : t("tool.fileCreated")}>
     <div className="text-foreground/80 font-mono">{args?.path ?? t("tool.unknownPath")}</div>
     {args?.content && <pre className="bg-muted text-foreground mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded p-2">{args.content}</pre>}
-    <Result value={call.summary} />
+    <Result value={callResultText(call)} />
   </ToolShell>;
 }
 
@@ -61,7 +66,7 @@ function EditCard({ call }: { call: ToolCall }) {
       <pre className="max-h-40 overflow-auto whitespace-pre-wrap bg-red-500/10 px-2 py-1 text-red-700 dark:bg-red-400/10 dark:text-red-300">{`- ${edit.oldText ?? ""}`}</pre>
       <pre className="max-h-40 overflow-auto whitespace-pre-wrap bg-emerald-500/10 px-2 py-1 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300">{`+ ${edit.newText ?? ""}`}</pre>
     </div>)}
-    <Result value={call.summary} />
+    <Result value={callResultText(call)} />
   </ToolShell>;
 }
 
@@ -73,7 +78,7 @@ function SearchCard({ call }: { call: ToolCall }) {
       {args?.pattern && <code>{args.pattern}</code>}
       {args?.path && <code>{args.path}</code>}
     </div>
-    <Result value={call.summary} />
+    <Result value={callResultText(call)} />
   </ToolShell>;
 }
 
@@ -82,7 +87,7 @@ function CommandCard({ call }: { call: ToolCall }) {
   const args = call.args as { command?: string; timeout?: number } | undefined;
   return <ToolShell call={call} title={t("tool.command")}>
     <pre className="bg-muted text-foreground max-h-56 overflow-auto whitespace-pre-wrap rounded p-3 font-mono">{args?.command ?? ""}</pre>
-    <Result value={call.summary} />
+    <Result value={callResultText(call)} />
   </ToolShell>;
 }
 
@@ -91,7 +96,7 @@ function ExternalCard({ call }: { call: ToolCall }) {
   const title = call.toolName.startsWith("mcp:") ? t("tool.mcp") : call.toolName.startsWith("plugin:") ? t("tool.plugin") : t("tool.title");
   return <ToolShell call={call} title={title}>
     {call.args !== undefined && <pre className="bg-muted text-foreground max-h-36 overflow-auto whitespace-pre-wrap rounded p-2">{stringify(call.args)}</pre>}
-    <Result value={call.summary} />
+    <Result value={callResultText(call)} />
   </ToolShell>;
 }
 

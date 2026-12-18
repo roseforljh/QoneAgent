@@ -9,7 +9,11 @@ const tool = z.object({
   annotations: z.object({ readOnlyHint: z.boolean().optional() }).passthrough().optional(),
 }).passthrough();
 export type McpToolMetadata = z.infer<typeof tool>;
-const catalog = z.object({ fingerprint: z.string(), tools: z.array(tool) });
+const catalog = z.object({ fingerprint: z.string(), tools: z.array(tool), instructions: z.string().optional() });
+export interface McpCatalogEntry {
+  tools: McpToolMetadata[];
+  instructions?: string;
+}
 export interface McpCatalogStore {
   get(key: string): unknown;
   set(key: string, value: unknown): void;
@@ -27,7 +31,12 @@ const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(
 export function configFingerprint(config: McpServerConfig): string {
   return createHash("sha256").update(JSON.stringify(canonical(connectionConfig(config)))).digest("hex");
 }
-export function readCatalog(value: unknown, fingerprint: string): McpToolMetadata[] | undefined {
+export function readCatalogEntry(value: unknown, fingerprint: string): McpCatalogEntry | undefined {
   const parsed = catalog.safeParse(value);
-  return parsed.success && parsed.data.fingerprint === fingerprint ? parsed.data.tools : undefined;
+  if (!parsed.success || parsed.data.fingerprint !== fingerprint) return undefined;
+  const instructions = parsed.data.instructions?.trim() || undefined;
+  return { tools: parsed.data.tools, ...(instructions ? { instructions } : {}) };
+}
+export function readCatalog(value: unknown, fingerprint: string): McpToolMetadata[] | undefined {
+  return readCatalogEntry(value, fingerprint)?.tools;
 }

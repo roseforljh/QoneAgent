@@ -12,7 +12,7 @@ import { HostedMcpOAuth, type HostedOAuthAuthorization, type HostedOAuthCredenti
 import { resolveMcpStdioLaunch } from "./stdio-launch";
 import { McpAccountLoginRequiredError } from "./auth-error";
 import { ToolClocks } from "./tool-clock";
-import { catalogKey, configFingerprint, connectionConfig, readCatalog, type McpCatalogStore, type McpToolMetadata } from "./tool-catalog";
+import { catalogKey, configFingerprint, connectionConfig, readCatalogEntry, type McpCatalogStore, type McpToolMetadata } from "./tool-catalog";
 export { resolveStdioLaunch } from "./stdio-launch";
 export { McpAccountLoginRequiredError } from "./auth-error";
 
@@ -53,6 +53,7 @@ interface Registration {
   config: McpServerConfig;
   fingerprint: string;
   metadata?: McpToolMetadata[];
+  instructions?: string;
   tools: ToolDefinition[];
   used: boolean;
   calls: number;
@@ -93,6 +94,8 @@ export interface QoneMcpToolDefinition extends ToolDefinition {
   qoneToolName?: string;
   /** Human-readable server display name from settings/sync for tool discovery. */
   qoneMcpServerName?: string;
+  /** Optional server-provided MCP InitializeResult instructions for namespace discovery. */
+  qoneMcpServerInstructions?: string;
   /** True when the MCP server launches an external browser process. */
   qoneExternalBrowserMcp?: boolean;
 }
@@ -476,9 +479,9 @@ export class McpManager {
     this.staleConnections.delete(config.id);
     const registration: Registration = { config: structuredClone(normalized), fingerprint, tools: [], used: false, calls: 0 };
     this.registrations.set(config.id, registration);
-    let cached: McpToolMetadata[] | undefined;
-    try { cached = readCatalog(this.lifecycle.catalog?.get(catalogKey(config.id)), fingerprint); } catch { /* Cache is not authoritative. */ }
-    if (cached) this.updateCatalog(registration, cached, false);
+    let cached: ReturnType<typeof readCatalogEntry>;
+    try { cached = readCatalogEntry(this.lifecycle.catalog?.get(catalogKey(config.id)), fingerprint); } catch { /* Cache is not authoritative. */ }
+    if (cached) this.updateCatalog(registration, cached.tools, false, cached.instructions);
     this.onConnectionChange?.();
     return registration.metadata !== undefined;
   }
@@ -487,16 +490,24 @@ export class McpManager {
     return !this.stopped && this.registrations.get(registration.config.id) === registration && (this.lifecycle.canConnect?.(registration.config.id) ?? true);
   }
 
-  private updateCatalog(registration: Registration, metadata: McpToolMetadata[], persist = true) {
+  private updateCatalog(registration: Registration, metadata: McpToolMetadata[], persist = true, instructions = registration.instructions) {
     if (this.stopped || this.registrations.get(registration.config.id) !== registration) return;
-    const changed = !isDeepStrictEqual(registration.metadata, metadata);
+    const normalizedInstructions = instructions?.trim() || undefined;
+    const changed = !isDeepStrictEqual(registration.metadata, metadata) || registration.instructions !== normalizedInstructions;
     registration.metadata = metadata;
+    registration.instructions = normalizedInstructions;
     if (changed) {
       registration.tools = metadata.map(tool => this.adaptTool(registration, tool));
       this.lifecycle.onToolsChanged?.();
     }
     if (persist) {
-      try { this.lifecycle.catalog?.set(catalogKey(registration.config.id), { fingerprint: registration.fingerprint, tools: metadata }); } catch { /* A successful handshake must survive cache write errors. */ }
+      try {
+        this.lifecycle.catalog?.set(catalogKey(registration.config.id), {
+          fingerprint: registration.fingerprint,
+          tools: metadata,
+          ...(normalizedInstructions ? { instructions: normalizedInstructions } : {}),
+        });
+      } catch { /* A successful handshake must survive cache write errors. */ }
     }
   }
 
@@ -606,9 +617,11 @@ export class McpManager {
     controller.signal.addEventListener("abort", close, { once: true });
     try {
       controller.signal.throwIfAborted();
-      const { tools } = await this.authenticated(config, async () => {
+      const { tools, instructions } = await this.authenticated(config, async () => {
         await client.connect(transport, { signal: controller.signal });
-        return client.listTools(undefined, { signal: controller.signal });
+        const listed = await client.listTools(undefined, { signal: controller.signal });
+        const serverInstructions = client.getInstructions()?.trim() || undefined;
+        return { tools: listed.tools, instructions: serverInstructions };
       });
       // A disconnect/delete during the handshake owns the teardown; never let
       // this late connection re-register itself as live.
@@ -618,7 +631,7 @@ export class McpManager {
       }
       registration.authRequired = false;
       this.conns.set(config.id, { config, client });
-      if (this.registrations.get(config.id) === registration && !this.staleConnections.has(config.id)) this.updateCatalog(registration, tools);
+      if (this.registrations.get(config.id) === registration && !this.staleConnections.has(config.id)) this.updateCatalog(registration, tools, true, instructions);
       return registration.tools;
     } catch (error) {
       await client.close().catch(() => {});
@@ -648,6 +661,7 @@ export class McpManager {
       name: exposedName,
       qoneToolName: fullName,
       qoneMcpServerName: config.name,
+      ...(registration.instructions ? { qoneMcpServerInstructions: registration.instructions } : {}),
       qoneExternalBrowserMcp: isExternalBrowserMcp(config) || undefined,
       label: `${serverId} · ${t.name}`,
       description: [routing, t.description ?? `MCP tool ${t.name} from ${serverId}`].filter(Boolean).join(" "),

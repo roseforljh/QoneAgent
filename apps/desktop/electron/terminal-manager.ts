@@ -7,9 +7,16 @@ import { killProcessTree } from "./process-tree";
 import { resolveWindowsShell } from "./system-path";
 import type { AdministratorTerminalHost, TerminalProcess } from "./administrator-terminal-host";
 
+const TERMINAL_BATCH_MS = 8;
+const TERMINAL_BATCH_MAX_CHARS = 64 * 1024;
+
 interface TerminalSession {
   process: TerminalProcess;
   terminalId: string;
+  chunks: string[];
+  bufferedChars: number;
+  timer?: ReturnType<typeof setTimeout>;
+  cooling: boolean;
 }
 
 export class TerminalManager {
@@ -52,7 +59,7 @@ export class TerminalManager {
       // Bundled ConPTY keeps xterm reflow and the console-list helper in sync.
       : this.spawnPty(resolvedShell, shellArgs, { ...options, name: "xterm-256color", useConptyDll: true });
 
-    const session: TerminalSession = { process: child, terminalId };
+    const session: TerminalSession = { process: child, terminalId, chunks: [], bufferedChars: 0, cooling: false };
     this.sessions.set(terminalId, session);
 
     const emit = (channel: string, payload: unknown) => {
@@ -66,9 +73,47 @@ export class TerminalManager {
     // otherwise a late close would drop the new terminal and close its UI.
     const owns = () => this.sessions.get(terminalId) === session;
 
-    child.onData((data) => { if (owns()) emit("terminal:data", { terminalId, data }); });
+    const flush = (fromTimer = false) => {
+      if (session.timer) { clearTimeout(session.timer); session.timer = undefined; }
+      if (!owns()) {
+        session.chunks.length = 0;
+        session.bufferedChars = 0;
+        session.cooling = false;
+        return;
+      }
+      if (session.chunks.length > 0) {
+        const data = session.chunks.length === 1 ? session.chunks[0]! : session.chunks.join("");
+        session.chunks.length = 0;
+        session.bufferedChars = 0;
+        emit("terminal:data", { terminalId, data });
+      }
+      if (fromTimer) session.cooling = false;
+    };
+
+    // 首包零延迟直发保证按键回显跟手；8ms 冷却期内突发高频输出合并成单次 IPC，避免终端洪峰卡死渲染进程。
+    child.onData((data) => {
+      if (!owns() || !data) return;
+      if (!session.cooling) {
+        session.cooling = true;
+        emit("terminal:data", { terminalId, data });
+        session.timer = setTimeout(() => flush(true), TERMINAL_BATCH_MS);
+        session.timer.unref?.();
+        return;
+      }
+      session.chunks.push(data);
+      session.bufferedChars += data.length;
+      if (session.bufferedChars >= TERMINAL_BATCH_MAX_CHARS) {
+        flush(false);
+        session.timer = setTimeout(() => flush(true), TERMINAL_BATCH_MS);
+        session.timer.unref?.();
+      } else if (!session.timer) {
+        session.timer = setTimeout(() => flush(true), TERMINAL_BATCH_MS);
+        session.timer.unref?.();
+      }
+    });
     child.onExit(() => {
       if (!owns()) return;
+      flush(true);
       this.sessions.delete(terminalId);
       emit("terminal:exit", { terminalId });
     });
@@ -95,6 +140,9 @@ export class TerminalManager {
   public kill(terminalId: string): Promise<void> {
     const session = this.sessions.get(terminalId);
     if (!session) return Promise.resolve();
+    if (session.timer) { clearTimeout(session.timer); session.timer = undefined; }
+    session.chunks.length = 0;
+    session.bufferedChars = 0;
     this.sessions.delete(terminalId);
     // A shell's children (builds, REPLs) outlive a plain kill on Windows.
     return killProcessTree(session.process);

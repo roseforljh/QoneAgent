@@ -1,0 +1,126 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { closeDb, ConfigFile, MessageRepo, ModelConfigRepo, openDb, SessionRepo, WorkspaceRepo } from "@qone/database";
+import type { RuntimeCommand, RuntimeEvent } from "@qone/protocol";
+
+test("two conversations of one project see each other and negotiate through live and idle messages", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "qone-peer-e2e-"));
+  const marker = path.join(directory, "note.txt");
+  await Bun.write(marker, "NOTE");
+  let aStep = 0, bStep = 0;
+  let pongSent!: () => void;
+  const bReplied = new Promise<void>((resolve) => { pongSent = resolve; });
+  const observations: string[] = [], errors: string[] = [];
+  const sse = (delta: object, reason = "stop") => new Response([
+    `data: ${JSON.stringify({ id: crypto.randomUUID(), object: "chat.completion.chunk", created: 1, model: "model", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
+    `data: ${JSON.stringify({ id: "finish", object: "chat.completion.chunk", created: 1, model: "model", choices: [{ index: 0, delta: {}, finish_reason: reason }] })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join(""), { headers: { "Content-Type": "text/event-stream" } });
+  const tool = (name: string, args: object) => sse({ role: "assistant", tool_calls: [{ index: 0, id: crypto.randomUUID(), type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
+  const ids = { a: "", b: "" };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (!new URL(request.url).pathname.endsWith("/chat/completions")) return Response.json({ data: [] });
+    try {
+      const body = await request.json() as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+      const users = body.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content)).join("\n");
+      const transcript = JSON.stringify(body.messages);
+      if (users.includes("PEER_PING")) {
+        switch (bStep++) {
+          case 0:
+            expect(users).toContain(`sessionId=${ids.a}`);
+            observations.push("idle-b-woken");
+            return tool("message_session", { sessionId: ids.a, message: "PEER_PONG: I will revert auth.ts" });
+          case 1:
+            pongSent();
+            return sse({ role: "assistant", content: "B_DONE" });
+          default: throw new Error(`unexpected B step ${bStep}`);
+        }
+      }
+      switch (aStep++) {
+        case 0:
+          expect(body.tools?.map((item) => item.function.name)).toEqual(expect.arrayContaining(["project_sessions", "message_session"]));
+          return tool("project_sessions", {});
+        case 1:
+          expect(transcript).toContain(ids.b);
+          expect(transcript).toContain("改测试");
+          expect(transcript).not.toContain("别的项目");
+          return tool("project_sessions", { sessionId: ids.b });
+        case 2:
+          expect(transcript).toContain("重构 auth.ts");
+          observations.push("a-read-b");
+          return tool("message_session", { sessionId: ids.b, message: "PEER_PING: your auth.ts change breaks login.test.ts" });
+        case 3:
+          await bReplied;
+          return tool("read", { path: marker });
+        case 4:
+          expect(users).toContain("PEER_PONG");
+          observations.push("running-a-received-reply");
+          return sse({ role: "assistant", content: "A_DONE" });
+        default: throw new Error(`unexpected A step ${aStep}: ${transcript.slice(-800)}`);
+      }
+    } catch (error) { errors.push(String(error)); pongSent(); return new Response(String(error), { status: 500 }); }
+  } });
+  const database = path.join(directory, "agent.db");
+  const db = openDb(database);
+  const workspace = new WorkspaceRepo(db).upsert("E2E", directory);
+  const sessions = new SessionRepo(db);
+  ids.a = sessions.create("修登录", workspace.id).id;
+  ids.b = sessions.create("改测试", workspace.id).id;
+  sessions.create("别的项目", new WorkspaceRepo(db).upsert("Other", os.tmpdir()).id);
+  new MessageRepo(db).add(ids.b, "user", "重构 auth.ts");
+  new ModelConfigRepo(new ConfigFile(path.join(directory, "settings.json"))).upsert({ provider: "peer-e2e", model: "model", enabled: true, config: {
+    apiType: "openai-compatible", baseUrl: `http://127.0.0.1:${server.port}/v1`, thinking: "none",
+    contextWindow: 128000, maxTokens: 8192, input: ["text"], output: ["text"],
+  } });
+  closeDb(db);
+  const child = Bun.spawn([Bun.which("bun")!, "run", "src/index.ts"], {
+    cwd: path.resolve(import.meta.dir, ".."), stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    env: { ...Bun.env, QONE_DATA_DIR: directory, QONE_DB: database, APPDATA: directory,
+      QONE_LOG_DIR: path.join(directory, "logs"), QONE_PLUGINS_DIR: path.join(directory, "plugins") },
+  });
+  const events: RuntimeEvent[] = [];
+  const output = (async () => {
+    let buffer = "";
+    const decoder = new TextDecoder();
+    for await (const bytes of child.stdout) {
+      buffer += decoder.decode(bytes, { stream: true });
+      const lines = buffer.split("\n"); buffer = lines.pop()!;
+      for (const line of lines) if (line.trim()) {
+        const value = JSON.parse(line);
+        events.push(...(Array.isArray(value) ? value : [value]) as RuntimeEvent[]);
+      }
+    }
+  })();
+  const stderr = new Response(child.stderr).text();
+  const send = async (command: RuntimeCommand) => { child.stdin.write(`${JSON.stringify(command)}\n`); await child.stdin.flush(); };
+  const completed = (sessionId: string) => events.some((event) => event.type === "agent.event" && event.event.type === "agent.completed" && event.event.sessionId === sessionId);
+  const wait = async (predicate: () => boolean) => {
+    const deadline = Date.now() + 20000;
+    while (!predicate()) {
+      if (errors.length || Date.now() > deadline) throw new Error(JSON.stringify({ errors, observations, aStep, bStep }));
+      await Bun.sleep(5);
+    }
+  };
+  try {
+    await send({ type: "secret.set", requestId: "key", key: "model.apiKey:peer-e2e", value: "local-test-only" });
+    await wait(() => events.some((event) => event.type === "secret.saved"));
+    await send({ type: "agent.run", requestId: "start", sessionId: ids.a, message: "PEER_E2E_A: tests fail, find out why", model: "peer-e2e/model", permissionMode: "full" });
+    await wait(() => completed(ids.a) && completed(ids.b));
+    expect(errors).toEqual([]);
+    expect(observations).toEqual(["a-read-b", "idle-b-woken", "running-a-received-reply"]);
+    const check = openDb(database);
+    const messages = new MessageRepo(check);
+    const card = (sessionId: string, text: string) => messages.listForDisplay(sessionId).find((row) => row.content.startsWith(text));
+    expect(JSON.parse(card(ids.b, "PEER_PING")!.communication!)).toMatchObject({ fromId: ids.a, toId: ids.b, peerSessionId: ids.a, fromTitle: "修登录" });
+    const reply = card(ids.a, "PEER_PONG")!;
+    expect(JSON.parse(reply.communication!)).toMatchObject({ fromId: ids.b, peerSessionId: ids.b });
+    expect(typeof JSON.parse(reply.communication!).partIndex).toBe("number");
+    closeDb(check);
+  } finally {
+    pongSent(); child.kill(); await child.exited; await output; await stderr;
+    server.stop(true);
+    await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+}, 60000);

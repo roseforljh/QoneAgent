@@ -47,6 +47,7 @@ import { registerSubagentDispatcher, subagentInfo } from "./subagent-runner.js";
 import { createSubagentPublisher } from "./subagent-publisher.js";
 import { SubagentNotificationCoordinator } from "./subagent-notifications.js";
 import { BackgroundShellJobs, type BackgroundNotice } from "./background-shell.js";
+import { PeerSessions } from "./peer-sessions.js";
 import { ExecutionStats } from "./execution-stats.js";
 import { ExecutionRecorder } from "./execution-recorder.js";
 
@@ -186,8 +187,8 @@ const generatedArtifacts = new GeneratedArtifacts(
 const fileDelivery = new FileDelivery(artifactRepo, (type, payload, sessionId, runId) => emit(type, payload, sessionId, runId), (event) => send(event));
 const permissionRepo = new PermissionRepo(settingsFile);
 const skillRepo = new SkillRepo(db);
-const eventJournal = new SequencedEventJournal<AgentEvent>(settingsRepo.get<number>("event.sequence") ?? 0);
-eventJournal.restore(eventRepo.list());
+// 冷启动仅通过索引读取最大序号，历史事件延迟到首次 replay/prune 时再按需恢复。
+const eventJournal = new SequencedEventJournal<AgentEvent>(Math.max(settingsRepo.get<number>("event.sequence") ?? 0, eventRepo.maxSequence() + 1), 2000, () => eventRepo.list());
 const pendingEvents: AgentEvent[] = [];
 const subagentStreams = new Map<string, string[]>();
 const activeSubagents = new Set<string>();
@@ -444,7 +445,7 @@ const adapter = new PiAdapter((event) => eventBus.emit({
   },
   sideConversationOwner: (sideSessionId) => sideConversations.parent(sideSessionId),
   serverTools: (workspacePath, serverIds, sessionId) => servers.tools(workspacePath, serverIds, (serverId) => secretInputs.env(sessionId, serverId)),
-  deliveryTools: (sessionId, workspacePath, activeRunId) => [fileDelivery.tool(sessionId, workspacePath, activeRunId)],
+  deliveryTools: (sessionId, workspacePath, activeRunId) => [fileDelivery.tool(sessionId, workspacePath, activeRunId), ...peerSessions.tools(sessionId)],
   secrets: secretInputs,
   serverSummary: (serverIds) => servers.summary(serverIds),
   serverTargets: (serverIds) => servers.executionTargets(serverIds),
@@ -618,6 +619,21 @@ const backgroundShell = new BackgroundShellJobs({
   },
 });
 adapter.setBackgroundShell(backgroundShell);
+const peerSessions: PeerSessions = new PeerSessions({
+  sessions: sessionRepo, messages: messageRepo,
+  isSideConversation: (sessionId) => Boolean(sideConversations.metadata(sessionId)),
+  activeRunId: (sessionId) => adapter.activeRunId(sessionId),
+  busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId),
+  liveParts: (runId) => assistantPartsByRun.get(runId),
+  queueLive: (sessionId, prompt, runId) => adapter.queueSubagentUpdateNow(sessionId, prompt, runId),
+  // A conversation not run since startup continues with the sender's model and permissions.
+  wake: (sessionId, fromSessionId, message, content, communication) => runInternal({
+    type: "agent.run", requestId: crypto.randomUUID(), sessionId, message, continuation: true,
+    ...backgroundShell.lastRunOptions(sessionId) ?? { ...backgroundShell.lastRunOptions(fromSessionId), serverIds: undefined },
+    notice: { content, communication },
+  }),
+  publish: (sessionId) => sendMessages(sessionId),
+});
 const publishGoal = (goal: GoalInfo) => send({ type: "goal.updated", goal });
 const currentGoalForTool = (sessionId: string, goalId: string, epoch: number, runId: string) => {
     const goal = goalRepo.get(goalId);
@@ -957,7 +973,7 @@ export function runtimeCommandServices() {
     elicitations,
     runCheckpoints,
     ensureModelsReady,
-    browserReady,
+    get browserReady() { startBackgroundBoot(); return browserReady; },
     approvalRuns,
     approvalToolCalls,
     artifactRepo,
@@ -1043,8 +1059,12 @@ export function runtimeCommandServices() {
 
 async function handle(cmd: RuntimeCommand): Promise<void> {
   if (cmd.type === "ping") historyPageSize = cmd.historyPageSize;
+  if (cmd.type === "agent.run" || cmd.type === "goal.start" || cmd.type.startsWith("mcp.") || cmd.type.startsWith("browser.") || cmd.type.startsWith("reach.") || cmd.type.startsWith("team.")) startBackgroundBoot();
   const services = runtimeCommandServices();
-  if (await handleSessionCommand(cmd, services) || await handleRuntimeCommand(cmd, services)) return;
+  if (await handleSessionCommand(cmd, services) || await handleRuntimeCommand(cmd, services)) {
+    if (cmd.type === "session.snapshot" || cmd.type === "session.messages") setImmediate(startBackgroundBoot);
+    return;
+  }
   send({ type: "error", requestId: cmd.requestId, message: `unhandled command ${cmd.type}` });
 }
 
@@ -1061,20 +1081,23 @@ async function runInternal(cmd: RuntimeCommand): Promise<string | undefined> {
   }
 }
 
-void initializeOptionalIntegrations().catch((error) => {
-  log.error("optional integration initialization failed", { err: String(error) });
-}).then(() => restoreModelKeys(modelConfigRepo.list().filter((config) => config.enabled).map((config) => config.provider), runtimeSecrets,
-  (keys) => requestStoredSecrets(send, "models", keys), (key, value) => adapter.setSecret(key, value),
-).catch((error) => log.warn("stored model keys unavailable", { err: String(error) }))).then(() => {
-  // Automatic turns start once MCP and browser tools and model keys are in place.
-  resumeInterruptedRuns(recoveredRuns, {
-    sessions: sessionRepo, goals: goalRepo, busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId),
-    continueGoal: scheduleGoalContinuation, run: runInternal, warn: (message, meta) => log.warn(message, meta),
-  });
-  schedules.start();
-});
+// 让路给首屏 ping / workspace.list / session.list / session.snapshot，避免 13+ MCP 与浏览器初始化抢占首屏事件循环。
+let backgroundBootStarted = false;
+function startBackgroundBoot() {
+  if (backgroundBootStarted) return;
+  backgroundBootStarted = true;
+  clearTimeout(backgroundBootTimer);
+  void initializeOptionalIntegrations().catch((error) => log.error("optional integration initialization failed", { err: String(error) }))
+    .then(() => restoreModelKeys(modelConfigRepo.list().filter((config) => config.enabled).map((config) => config.provider), runtimeSecrets,
+      (keys) => requestStoredSecrets(send, "models", keys), (key, value) => adapter.setSecret(key, value),
+    ).catch((error) => log.warn("stored model keys unavailable", { err: String(error) }))).then(() => {
+      resumeInterruptedRuns(recoveredRuns, { sessions: sessionRepo, goals: goalRepo, busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId), continueGoal: scheduleGoalContinuation, run: runInternal, warn: (message, meta) => log.warn(message, meta) });
+      schedules.start();
+    });
+  void modelsReady.then(() => { antigravity.warmUp(); return memory.refresh(); }).catch(() => {});
+}
+const backgroundBootTimer = setTimeout(startBackgroundBoot, 150).unref();
 const stopConfigurationWatch = watchConfiguration(settingsFile, runtimeCommandServices);
-void modelsReady.then(() => { antigravity.warmUp(); return memory.refresh(); }).catch(() => { /* initial configuration already logged */ });
 
 // Read NDJSON commands from stdin.
 const decoder = new TextDecoder();

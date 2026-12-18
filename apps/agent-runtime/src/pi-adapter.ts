@@ -1148,14 +1148,15 @@ export class PiAdapter {
     const initialCodemodeEntries = (history ?? [])
       .filter((msg) => msg.role === "custom" && msg.rawMessage)
       .map((msg) => msg.rawMessage);
+    const serverToolNames = serverTools.map((tool) => tool.name);
+    // Same on-demand split as Pi; server tools stay declared because the execution environment names them.
+    // 先挂载 namespace/aliases/instructions，再传入 codemode，使 api({ namespace }) 与 describeNamespace() 可见完整元信息。
+    const loadout = opts.mcpServerId ? { tools: wrappedTools, namespaces: "" } : applyToolExposure(wrappedTools);
     const codemodeTool = createAntigravityCodemodeTool({
-      callableTools: wrappedTools,
+      callableTools: loadout.tools,
       initialEntries: initialCodemodeEntries,
       onCustomEntry: (entry) => this.hooks.onCustomEntry?.(sessionId, entry),
     });
-    const serverToolNames = serverTools.map((tool) => tool.name);
-    // Same on-demand split as Pi; server tools stay declared because the execution environment names them.
-    const loadout = opts.mcpServerId ? { tools: wrappedTools, namespaces: "" } : applyToolExposure(wrappedTools);
     return {
       tools: codemodeTool ? [...loadout.tools, codemodeTool] : loadout.tools,
       serverToolNames,

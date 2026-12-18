@@ -1,4 +1,4 @@
-import { useConversationMessages } from "./lib/use-conversation-messages";
+import { EMPTY_TOOL_CALLS, needsToolCallsForMessages, useConversationMessages } from "./lib/use-conversation-messages";
 import { lastUserTurn } from "./lib/agent-communication";
 import { PendingApprovals } from "./components/assistant-ui/pending-approvals";
 import { bindSessionQueue, hydrateSessionQueue } from "./lib/session-queue-lifecycle";
@@ -97,11 +97,11 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
   const activeRunId = useStore((s) => s.activeRunId);
   const queueItems = useStore((s) => s.queueItems);
   const queueLoadedSessionId = useStore((s) => s.queueLoadedSessionId);
-  const toolCalls = useStore((s) => s.toolCalls);
+  // 仅存在需要回退的旧历史/通知消息时订阅 toolCalls，避免 32ms 流式工具更新反复重建对话 runtime。
+  const toolCalls = useStore((s) => needsToolCallsForMessages(s.messages) ? s.toolCalls : EMPTY_TOOL_CALLS);
   const selectChildImages = useMemo(createSubagentImagesSelector, []);
   const childImagesByRun = useStore(selectChildImages);
-  const selectedModelId = useStore((s) => s.selectedModelId);
-  const modelConfigs = useStore((s) => s.modelConfigs);
+  const selectedModel = useStore((s) => s.modelConfigs.find((config) => config.id === s.selectedModelId));
   const chatRunError = useStore((s) => s.chatRunError);
   const selectSidebarSessions = useMemo(createSidebarSessionsSelector, []);
   // Project rows use our own store. Giving the runtime the full list makes it
@@ -173,7 +173,7 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
 
   const convertedMessages = useConversationMessages({
     messages, streaming, streamingParts, running, activeRunId, currentSessionId,
-    selectedModel: modelConfigs.find((config) => config.id === selectedModelId),
+    selectedModel,
     chatRunError, toolCalls, childImagesByRun,
   }, submittedSteers);
 
@@ -318,6 +318,54 @@ function SidebarFooter({ collapsed, onOpenSettings }: { collapsed: boolean; onOp
   );
 }
 
+const dismissLastError = () => useStore.setState({ lastError: undefined });
+
+/** 独立订阅当前工作区可用性，避免工作区列表刷新触发整棵 ChatPageContent 重渲染。 */
+const NewChatButton = memo(function NewChatButton() {
+  const disabled = useStore((s) => !s.currentWorkspaceId || !s.workspaces.some((workspace) => workspace.id === s.currentWorkspaceId));
+  return (
+    <ThreadListNew
+      disabled={disabled}
+      className={cn(
+        "group h-[30px] overflow-hidden transition-all duration-200",
+        "w-full gap-2 px-2.5",
+      )}
+      labelClassName="overflow-hidden whitespace-nowrap"
+    />
+  );
+});
+
+/** 仅负责新会话创建后派发挂起的首条消息，避免切会话触发侧边栏与主布局壳重渲染。 */
+function PendingRunDispatcher({ pendingRun }: { pendingRun: React.MutableRefObject<PendingRun | null> }) {
+  const currentSessionId = useStore((s) => s.currentSessionId);
+  const runAgent = useStore((s) => s.runAgent);
+  useEffect(() => {
+    if (currentSessionId && pendingRun.current) {
+      const { text, attachments, goal, quote } = pendingRun.current;
+      pendingRun.current = null;
+      runAgent(text, undefined, attachments, undefined, goal, undefined, quote);
+    }
+  }, [currentSessionId, pendingRun, runAgent]);
+  return null;
+}
+
+/** 仅在访问 /chat/:id 或 /workspaces/:id 路由时同步激活态，避免根 App 订阅高频会话列表。 */
+function RouteSessionSync({ pathname }: { pathname: string }) {
+  const sessionMatch = pathname.match(/^\/chat\/([^/]+)/);
+  const workspaceMatch = pathname.match(/^\/workspaces\/([^/]+)/);
+  const routeSessionId = sessionMatch ? decodeURIComponent(sessionMatch[1]!) : undefined;
+  const routeWorkspaceId = workspaceMatch ? decodeURIComponent(workspaceMatch[1]!) : undefined;
+  const canSelectSession = useStore((s) => Boolean(routeSessionId && s.currentSessionId !== routeSessionId && sessionById(s.sessions, routeSessionId)));
+  const canSelectWorkspace = useStore((s) => Boolean(routeWorkspaceId && s.currentWorkspaceId !== routeWorkspaceId && s.workspaces.some((w) => w.id === routeWorkspaceId)));
+  const selectSession = useStore((s) => s.selectSession);
+  const selectWorkspace = useStore((s) => s.selectWorkspace);
+  useEffect(() => {
+    if (routeSessionId && canSelectSession) selectSession(routeSessionId);
+    if (routeWorkspaceId && canSelectWorkspace) selectWorkspace(routeWorkspaceId);
+  }, [routeSessionId, canSelectSession, routeWorkspaceId, canSelectWorkspace, selectSession, selectWorkspace]);
+  return null;
+}
+
 function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialSettingsOpen?: boolean; pendingRun: React.MutableRefObject<PendingRun | null> }) {
   const { t } = useLocale();
   const sidebarCollapsed = useSidebarPreferences((state) => state.collapsed);
@@ -325,12 +373,14 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
   const [dockView, setDockView] = useState<string>();
   const [settingsOpen, setSettingsOpen] = useState(initialSettingsOpen);
   const [searchOpen, setSearchOpen] = useState(false);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const closeSearch = useCallback(() => setSearchOpen(false), []);
+  const openSidebar = useCallback(() => setSidebarCollapsed(false), [setSidebarCollapsed]);
   useEffect(() => {
-    const openSettings = () => setSettingsOpen(true);
     window.addEventListener("qone-open-settings", openSettings);
     return () => window.removeEventListener("qone-open-settings", openSettings);
-  }, []);
+  }, [openSettings]);
   useEffect(() => {
     // 用户在当前会话里有任何交互（点击、按键、滚轮）即视为已读，清掉侧栏完成小圆点。
     // selectSession 传入当前会话 id 时只做"已读"处理，不会触发切换。
@@ -363,9 +413,6 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
     return () => window.removeEventListener("keydown", onShortcut);
   }, []);
   const lastError = useStore((s) => s.lastError);
-  const currentSessionId = useStore((s) => s.currentSessionId);
-  const currentWorkspaceId = useStore((s) => s.currentWorkspaceId);
-  const workspaces = useStore((s) => s.workspaces);
   const importWorkspace = useStore((s) => s.importWorkspace);
   const [sidebarDropActive, setSidebarDropActive] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -376,24 +423,18 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
   const handleSidebarHover = useCallback((active: boolean) => setSidebarDropActive(active), []);
   useNativePathDrop(sidebarRef, handleSidebarPaths, handleSidebarHover);
 
-  const runAgent = useStore((s) => s.runAgent);
   const sidebarLayout = useSidebarPreferences((s) => s.layout);
   const sessionsLoaded = useStore((s) => s.sessionsLoaded);
   const workspacesLoaded = useStore((s) => s.workspacesLoaded);
-
-  useEffect(() => {
-    if (currentSessionId && pendingRun.current) {
-      const { text, attachments, goal, quote } = pendingRun.current;
-      pendingRun.current = null;
-      runAgent(text, undefined, attachments, undefined, goal, undefined, quote);
-    }
-  }, [currentSessionId, runAgent]);
+  const collapsedSidebar = useMemo(
+    () => <CollapsedSidebar collapsed={sidebarCollapsed} onOpenSidebar={openSidebar} onOpenSettings={openSettings} />,
+    [sidebarCollapsed, openSidebar, openSettings],
+  );
 
   return (
       <div className="q-chat-layout relative flex h-full w-full overflow-hidden">
-        <ResizableSidebar collapsed={sidebarCollapsed} onCollapsedChange={setSidebarCollapsed}
-          collapsedContent={<CollapsedSidebar collapsed={sidebarCollapsed} onOpenSidebar={() => setSidebarCollapsed(false)}
-            onOpenSettings={() => setSettingsOpen(true)} />}>
+        <PendingRunDispatcher pendingRun={pendingRun} />
+        <ResizableSidebar collapsed={sidebarCollapsed} onCollapsedChange={setSidebarCollapsed} collapsedContent={collapsedSidebar}>
         <aside
           ref={sidebarRef}
           data-native-folder-drop={sidebarDropActive || undefined}
@@ -426,14 +467,7 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
           </div>
           <ThreadListRoot className="relative min-h-0 w-full flex-1 gap-0 overflow-hidden">
             <div className="flex shrink-0 flex-col gap-0.5 px-2 pb-2">
-              <ThreadListNew
-                disabled={!currentWorkspaceId || !workspaces.some((workspace) => workspace.id === currentWorkspaceId)}
-                className={cn(
-                  "group h-[30px] overflow-hidden transition-all duration-200",
-                  "w-full gap-2 px-2.5",
-                )}
-                labelClassName="overflow-hidden whitespace-nowrap"
-              />
+              <NewChatButton />
               <Link
                 to="/teams"
                 aria-label={t("team.title")}
@@ -469,16 +503,16 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
               {sidebarLayout === "list" && sessionsLoaded && <ThreadListItems />}
             </div>
           </ThreadListRoot>
-          <SidebarFooter collapsed={false} onOpenSettings={() => setSettingsOpen(true)} />
+          <SidebarFooter collapsed={false} onOpenSettings={openSettings} />
         </aside>
         </ResizableSidebar>
 
-        <ChatRuntimeHost dockView={dockView} lastError={lastError} dismissError={() => useStore.setState({ lastError: undefined })} />
+        <ChatRuntimeHost dockView={dockView} lastError={lastError} dismissError={dismissLastError} />
         <ScopedWorkspaceDocks onViewChange={setDockView} />
         {settingsOpen && <Suspense fallback={null}>
           <SettingsDialog open={settingsOpen} onClose={closeSettings} />
         </Suspense>}
-        <ChatSearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
+        {searchOpen && <ChatSearchDialog open onClose={closeSearch} />}
       </div>
   );
 }
@@ -556,26 +590,16 @@ function ManagementPanel({ kind }: { kind: "skills" | "permissions" }) {
 export default function App() {
   const { t } = useLocale();
   const { pathname } = useLocation();
-  const sessions = useStore((s) => s.sessions);
-  const workspaces = useStore((s) => s.workspaces);
-  const currentWorkspaceId = useStore((s) => s.currentWorkspaceId);
-  const currentSessionId = useStore((s) => s.currentSessionId);
-  const selectWorkspace = useStore((s) => s.selectWorkspace);
-  const selectSession = useStore((s) => s.selectSession);
 
   useEffect(() => {
     reportStartup("Application route mounted");
     initBridge();
   }, []);
-  useEffect(() => {
-    const sessionMatch = pathname.match(/^\/chat\/([^/]+)/); const workspaceMatch = pathname.match(/^\/workspaces\/([^/]+)/);
-    if (sessionMatch) { const routeSessionId = decodeURIComponent(sessionMatch[1]); if (currentSessionId !== routeSessionId && sessionById(sessions, routeSessionId)) selectSession(routeSessionId); }
-    if (workspaceMatch) { const routeWorkspaceId = decodeURIComponent(workspaceMatch[1]); if (workspaces.some((workspace) => workspace.id === routeWorkspaceId) && currentWorkspaceId !== routeWorkspaceId) selectWorkspace(routeWorkspaceId); }
-  }, [pathname, sessions, workspaces, currentSessionId, currentWorkspaceId, selectSession, selectWorkspace]);
 
   const pageKey = pageTransitionKey(pathname);
 
   return <AppChrome path={pathname}>
+    <RouteSessionSync pathname={pathname} />
     <PageTransitionStage pageKey={pageKey}>
       {pageKey === "browser"
         ? <Suspense fallback={<ConversationLoadingSkeleton />}><BrowserPage /></Suspense>

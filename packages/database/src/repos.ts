@@ -1010,6 +1010,12 @@ export class EventRepo {
     });
   }
 
+  /** 通过 sequence 唯一索引 O(log N) 读取最大序号，冷启动无需全量解析 2000 条事件载荷。 */
+  maxSequence(): number {
+    const row = this.db.$client.prepare("SELECT MAX(sequence) AS max_seq FROM events").get() as { max_seq?: number | null } | undefined;
+    return typeof row?.max_seq === "number" ? row.max_seq : -1;
+  }
+
   list(limit = 2000): StoredEvent[] {
     return this.db.select().from(events).orderBy(desc(events.sequence)).limit(limit).all().reverse().flatMap((row) => {
       try {

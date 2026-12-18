@@ -52,7 +52,7 @@ import { ComposerQueue } from "./composer-queue";
 import { ComposerGoalBar } from "./composer-goal-bar";
 import { ElicitationPanel } from "../mcp/ElicitationPanel";
 import { useStore } from "../../store";
-import { messageById, workspaceById } from "../../lib/store-indexes";
+import { workspaceById } from "../../lib/store-indexes";
 import { activeThreadAnchorId, createMessageStructureSelector } from "../../lib/thread-message-structure";
 import { useLocale } from "../../localization";
 import { pickNativeAttachmentFiles, pickNativeAttachmentFolder } from "../../lib/native-file-drop";
@@ -87,6 +87,8 @@ type MessageRenderState = {
   pairedUserIds: ReadonlySet<string>;
   daySeparators: ReturnType<typeof messageDaySeparators>;
   pairedUserIdByAssistant: ReturnType<typeof pairMessageIds>;
+  runIdByMessage: ReadonlyMap<string, string>;
+  lastOfRunMessageIds: ReadonlySet<string>;
   latestAssistantId?: string;
   lastMessageId?: string;
   anchorId: ReturnType<typeof activeThreadAnchorId>;
@@ -94,8 +96,32 @@ type MessageRenderState = {
   dayFormatter: Intl.DateTimeFormat;
 };
 const MessageRenderStateContext = createContext<MessageRenderState | null>(null);
+const THREAD_ROOT_STYLE = {
+  ["--composer-bg" as string]: "var(--q-surface)",
+  ["--composer-radius" as string]: "var(--radius-thread)",
+} as const;
 
-const MessageBlock: FC<{ message: ThreadMessage }> = ({ message }) => {
+const EMPTY_TOOL_STARTS: readonly { toolCallId: string; startedAt?: number }[] = [];
+
+function createToolStartTimesSelector() {
+  let previous: readonly { toolCallId: string; startedAt?: number }[] = EMPTY_TOOL_STARTS;
+  return (calls: readonly { toolCallId: string; startedAt?: number }[]) => {
+    if (previous.length === calls.length) {
+      let same = true;
+      for (let i = 0; i < calls.length; i++) {
+        if (calls[i]!.toolCallId !== previous[i]!.toolCallId || calls[i]!.startedAt !== previous[i]!.startedAt) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previous;
+    }
+    previous = calls.map((call) => ({ toolCallId: call.toolCallId, startedAt: call.startedAt }));
+    return previous;
+  };
+}
+
+const MessageBlock: FC<{ message: ThreadMessage }> = memo(({ message }) => {
   const { t } = useLocale();
   const state = useContext(MessageRenderStateContext)!;
   if (message.id === state.sessionBoundary) return <div className="mx-auto w-full q-thread-content border-y border-border/60 py-3 text-center text-xs text-muted-foreground">{t("chat.sideChatBoundary")}</div>;
@@ -112,6 +138,8 @@ const MessageBlock: FC<{ message: ThreadMessage }> = ({ message }) => {
         ? <UserMessage />
         : <AssistantMessage
           userMessageId={state.pairedUserIdByAssistant.get(message.id)}
+          runId={state.runIdByMessage.get(message.id)}
+          lastOfRun={state.lastOfRunMessageIds.has(message.id)}
           compactions={state.compactionMarkersByMessage.within.get(message.id)}
           betweenContent={state.compactionMarkersByMessage.between.get(message.id)?.map((marker) => (
             <ContextCompactionMarker key={marker.id} status={marker.status} source={marker.source} startedAt={marker.startedAt} />
@@ -123,7 +151,7 @@ const MessageBlock: FC<{ message: ThreadMessage }> = ({ message }) => {
       ))}
     </div>
   );
-};
+});
 
 // assistant-ui 的消息项会长期持有挂载时拿到的渲染函数。组件内创建的闭包会连带引用 Thread 当时的整个作用域
 // （messages、toolCalls 等大数组），每次刷新都会被新挂载的消息铉住一份旧副本，长会话下渲染进程最终内存耗尽。
@@ -132,10 +160,13 @@ const renderMessage = ({ message }: { message: ThreadMessage }) => <MessageBlock
 
 export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const { locale, t } = useLocale();
-  const session = useConversationStore(conversationSession);
-  const workspaces = useConversationStore((state) => state.workspaces);
+  // 拆细标量订阅，避免 session.updatedAt 变动或无关工作区更新触发整棵 Thread 重渲。
+  const sessionBoundary = useConversationStore((state) => conversationSession(state)?.sideChat?.boundaryMessageId);
+  const canChat = useConversationStore((state) => {
+    const wsId = conversationSession(state)?.workspaceId ?? state.draftWorkspaceId;
+    return Boolean(wsId && workspaceById(state.workspaces, wsId));
+  });
   const currentSessionId = useConversationStore((state) => state.currentSessionId);
-  const draftWorkspaceId = useConversationStore((state) => state.draftWorkspaceId);
   const creatingSession = useConversationStore((state) => state.creatingSession);
   const sessionsLoaded = useConversationStore((state) => state.sessionsLoaded);
   const workspacesLoaded = useConversationStore((state) => state.workspacesLoaded);
@@ -146,7 +177,15 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const messages = useConversationStore((state) => state.messages);
   const activeRunId = useConversationStore((state) => state.activeRunId);
   const compactions = useConversationStore((state) => state.compactions);
-  const toolCalls = useConversationStore((state) => state.toolCalls);
+  const needsLegacyToolStarts = useMemo(
+    () => messages.some((m) => m.role === "user" && Boolean(m.runId) && Boolean(m.communication)
+      && !m.communication!.backgroundJobId && m.communication!.partIndex === undefined
+      && m.communication!.fromId !== "qone" && !m.communication!.fromId.startsWith("schedule:")),
+    [messages],
+  );
+  const selectToolStarts = useMemo(createToolStartTimesSelector, []);
+  // 仅当存在缺少 partIndex 的旧子代理消息时订阅 toolCalls 启动时间，切断 32ms tool.updated 触发整棵 Thread 重渲。
+  const toolCalls = useConversationStore((state) => needsLegacyToolStarts ? selectToolStarts(state.toolCalls) : EMPTY_TOOL_STARTS);
   const compactionStatus = useConversationStore((state) => state.currentSessionId ? state.compactionStatuses[state.currentSessionId] : undefined);
   const autoCompactionStatus = useConversationStore((state) => state.currentSessionId ? state.autoCompactionStatuses[state.currentSessionId] : undefined);
   const [today, setToday] = useState(() => new Date());
@@ -198,24 +237,36 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
   const threadRunning = useAuiState((state) => state.thread.isRunning);
   const daySeparators = useMemo(() => messageDaySeparators(dayMessages, pairedUserIdByAssistant, today, threadRunning), [dayMessages, pairedUserIdByAssistant, today, threadRunning]);
   const dayFormatter = useMemo(() => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }), [locale]);
+  // 单次 O(N) 反向扫描预计算每条消息的 runId 与每个已完成 run 的最后助手消息，替代每条 AssistantMessage 内的 O(N²) 切片查询。
+  const { runIdByMessage, lastOfRunMessageIds } = useMemo(() => {
+    const runIds = new Map<string, string>();
+    const lastIds = new Set<string>();
+    const seenRuns = new Set<string>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i]!;
+      if (!msg.runId) continue;
+      runIds.set(msg.id, msg.runId);
+      if (msg.role === "assistant" && msg.runId !== activeRunId && !seenRuns.has(msg.runId)) {
+        seenRuns.add(msg.runId);
+        lastIds.add(msg.id);
+      }
+    }
+    return { runIdByMessage: runIds, lastOfRunMessageIds: lastIds };
+  }, [messages, activeRunId]);
   const messageRenderState = useMemo((): MessageRenderState => ({
-    sessionBoundary: session?.sideChat?.boundaryMessageId,
+    sessionBoundary,
     pairedUserIds,
     daySeparators,
     pairedUserIdByAssistant,
+    runIdByMessage,
+    lastOfRunMessageIds,
     latestAssistantId,
     lastMessageId: threadMessages.at(-1)?.id,
     anchorId: activeThreadAnchorId(threadMessages, threadRunning),
     compactionMarkersByMessage,
     dayFormatter,
-  }), [session?.sideChat?.boundaryMessageId, pairedUserIds, daySeparators, pairedUserIdByAssistant,
-    latestAssistantId, threadMessages, threadRunning, compactionMarkersByMessage, dayFormatter]);
-  const canChat = (() => {
-    return Boolean(
-      (session?.workspaceId && workspaceById(workspaces, session.workspaceId)) ||
-      (draftWorkspaceId && workspaceById(workspaces, draftWorkspaceId)),
-    );
-  })();
+  }), [sessionBoundary, pairedUserIds, daySeparators, pairedUserIdByAssistant,
+    runIdByMessage, lastOfRunMessageIds, latestAssistantId, threadMessages, threadRunning, compactionMarkersByMessage, dayFormatter]);
   // Project file loading must not unmount the selected conversation's viewport.
   const initialBootLoading = !sessionsLoaded || !workspacesLoaded;
   const switchingMessages = Boolean(currentSessionId && messagesLoadingSessionId === currentSessionId);
@@ -230,10 +281,7 @@ export const Thread: FC<{ children?: ReactNode }> = ({ children }) => {
       ref={threadRef}
       data-conversation-id={currentSessionId}
       className="aui-root aui-thread-root relative bg-background text-foreground flex h-full flex-col items-stretch px-4 [--q-chat-bg:var(--background)]"
-      style={{
-        ["--composer-bg" as string]: "var(--q-surface)",
-        ["--composer-radius" as string]: "var(--radius-thread)",
-      }}
+      style={THREAD_ROOT_STYLE}
     >
       {canChat && <SelectedTextActions key={currentSessionId} scopeRef={threadRef} />}
       {conversationLoading ? (
@@ -354,10 +402,11 @@ const composerInputClass =
   "aui-composer-input [&_.aui-lexical-placeholder]:text-muted-foreground/60 relative max-h-48 min-h-11 w-full resize-none bg-transparent px-3 py-0 text-sm leading-5 outline-none [&_.aui-lexical-input]:min-h-lh [&_.aui-lexical-input]:outline-none [&_.aui-lexical-placeholder]:pointer-events-none [&_.aui-lexical-placeholder]:absolute [&_.aui-lexical-placeholder]:top-0 [&_.aui-lexical-placeholder]:right-0 [&_.aui-lexical-placeholder]:left-0 [&_.aui-lexical-placeholder]:truncate [&_.aui-lexical-placeholder]:px-3 [&_.aui-lexical-placeholder]:py-0";
 const composerNodes = [ComposerLinkNode, ComposerUnlinkedNode] as const;
 
-const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
+const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
   const aui = useAui();
   const owner = useConversationStoreApi();
-  const session = useConversationStore(conversationSession);
+  // 仅订阅是否为侧边对话布尔值，避免 session.updatedAt/title 变化牵连 Lexical 输入框重渲染。
+  const isSideChat = useConversationStore((state) => Boolean(conversationSession(state)?.sideChat));
   const { t } = useLocale();
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const compactSession = useConversationStore((state) => state.compactSession);
@@ -405,7 +454,7 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
 
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
-      <ComposerQueue allowSideChat={!session?.sideChat} />
+      <ComposerQueue allowSideChat={!isSideChat} />
       <ComposerGoalBar />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <div
@@ -437,9 +486,9 @@ const Composer: FC<{ placeholder: string }> = ({ placeholder }) => {
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
     </ComposerPrimitive.Root>
   );
-};
+});
 
-const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServersOpenChange: (open: boolean) => void }> = ({ toolsMenu, serversOpen, onServersOpenChange }) => {
+const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServersOpenChange: (open: boolean) => void }> = memo(({ toolsMenu, serversOpen, onServersOpenChange }) => {
   const { t } = useLocale();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const stopping = useConversationStore((state) => state.stoppingRunId !== undefined);
@@ -506,13 +555,13 @@ const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServers
       </div>
     </div>
   );
-};
+});
 
 const continueFailedRun = (owner: ReturnType<typeof useConversationStoreApi>, prompt: string) => {
   owner.getState().runAgent(prompt, undefined, undefined, undefined, undefined, undefined, undefined, true);
 };
 
-const AssistantMessage: FC<{ userMessageId?: string; betweenContent?: ReactNode; compactions?: readonly PositionedMarker[] }> = memo(({ userMessageId, betweenContent, compactions }) => {
+const AssistantMessage: FC<{ userMessageId?: string; runId?: string; lastOfRun: boolean; betweenContent?: ReactNode; compactions?: readonly PositionedMarker[] }> = memo(({ userMessageId, runId, lastOfRun, betweenContent, compactions }) => {
   const owner = useConversationStoreApi();
   const { t } = useLocale();
   const messageId = useAuiState((state) => state.message.id);
@@ -522,14 +571,7 @@ const AssistantMessage: FC<{ userMessageId?: string; betweenContent?: ReactNode;
     if (!error || error.sessionId !== state.currentSessionId) return undefined;
     return messageId === chatRunErrorMessageId(error.userMessageId) ? error : undefined;
   });
-  const runId = useConversationStore((state) => messageById(state.messages, messageId)?.runId);
   const runIds = useMemo(() => runId ? [runId] : [], [runId]);
-  // Attach files only to the last saved assistant message after the run ends.
-  const lastOfRun = useConversationStore((state) => {
-    if (!runId || state.activeRunId === runId) return false;
-    const index = state.messages.findIndex((message) => message.id === messageId);
-    return !state.messages.slice(index + 1).some((message) => message.role === "assistant" && message.runId === runId);
-  });
   return (
       <MessagePair
         userMessage=""

@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
-type Namespace = { name: string; description: string };
+type Namespace = { name: string; aliases?: readonly string[]; description: string; instructions?: string };
 
 const REACH_TOOLS = new Set(["qone_bilibili_search", "qone_youtube_search", "qone_github_public", "qone_rss_read", "qone_v2ex", "qone_podcast_transcribe"]);
 const REACH: Namespace = { name: "reach", description: "Public web data without a browser: GitHub API, V2EX, Bilibili and YouTube search, RSS feeds, podcast transcription" };
@@ -71,17 +71,24 @@ function isBuiltInBrowserToolName(name: string): boolean {
  * from codemode scripts, so their schemas cost nothing until they are needed.
  */
 export function namespaceFor(tool: ToolDefinition, servers?: Namespace, directWeb?: ReadonlySet<string>): Namespace | undefined {
-  const meta = tool as ToolDefinition & { qoneMcpServerName?: string; qoneExternalBrowserMcp?: boolean };
+  const meta = tool as ToolDefinition & { qoneMcpServerName?: string; qoneMcpServerInstructions?: string; qoneExternalBrowserMcp?: boolean };
   const mcp = mcpParts(tool);
   if (mcp) {
     const { server } = mcp;
     if (directWeb ? directWeb.has(tool.name) : directWebKind(mcp.rawToolName, tool, mcp.externalBrowser)) return undefined;
     const displayName = meta.qoneMcpServerName?.trim();
     const label = displayName && displayName !== server ? `${displayName} (${server})` : server;
+    const aliases = [...new Set([server, ...(displayName ? [displayName] : [])])];
+    const instructions = meta.qoneMcpServerInstructions?.trim() || undefined;
     const prefix = meta.qoneExternalBrowserMcp
       ? `External browser fallback MCP server ${label} (prefer web search/fetch and Qone built-in browser first; use only when built-in browser cannot support the task)`
       : `MCP server ${label}`;
-    return { name: `mcp_${server.replace(/[^a-zA-Z0-9_]/g, "_")}`, description: prefix };
+    return {
+      name: `mcp_${server.replace(/[^a-zA-Z0-9_]/g, "_")}`,
+      aliases,
+      description: prefix,
+      ...(instructions ? { instructions } : {}),
+    };
   }
   if (isBuiltInBrowserToolName(tool.name)) return BROWSER;
   if (REACH_TOOLS.has(tool.name)) return REACH;
@@ -96,17 +103,67 @@ export function namespaceFor(tool: ToolDefinition, servers?: Namespace, directWe
 export interface ToolLoadout { tools: ToolDefinition[]; namespaces: string }
 
 const firstSentence = (text: string) => text.trim().split(/(?<=[.!?。])\s|\n/)[0]!.trim().slice(0, 160);
+const compactText = (text: string, limit: number) => {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return normalized.length > limit ? `${normalized.slice(0, limit)}…` : normalized;
+};
+
+/** 按工具名首词分桶并轮询抽样代表性原始工具名，避免大型 MCP 摘要被字母表前几个工具垄断。 */
+function representativeToolNames(tools: readonly ToolDefinition[], limit = 12): string[] {
+  const rawNames = [...new Set(tools.map((tool) => mcpParts(tool)?.rawToolName).filter((name): name is string => Boolean(name)))];
+  const buckets = new Map<string, string[]>();
+  for (const name of rawNames) {
+    const token = name.toLowerCase().split(/[_-]/).find(Boolean) ?? name.toLowerCase();
+    const list = buckets.get(token) ?? [];
+    list.push(name);
+    buckets.set(token, list);
+  }
+  for (const list of buckets.values()) list.sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const groups = [...buckets.values()];
+  const picked: string[] = [];
+  for (let round = 0; picked.length < limit; round++) {
+    let added = false;
+    for (const group of groups) {
+      const candidate = group[round];
+      if (!candidate) continue;
+      picked.push(candidate);
+      added = true;
+      if (picked.length >= limit) break;
+    }
+    if (!added) break;
+  }
+  return picked;
+}
 
 /**
  * A server id alone ("mcp-cloudflare-docs") hides what an MCP server can do, so the
- * model never thinks to search it. Its tools' own first sentences name the service
- * and capability; tool_search and codemode index this text with the namespace.
+ * model never thinks to search it. Prefer server instructions and diverse representative
+ * tool names for large servers so the model recognizes core capabilities at a glance.
  */
 function mcpDescription(namespace: Namespace, tools: ToolDefinition[]): Namespace {
-  const sentences = [...new Set(tools.map((tool) => firstSentence(tool.description ?? "")).filter(Boolean))];
-  const summary = sentences.join(" ");
-  const capped = summary.length > 300 ? `${summary.slice(0, 300)}…` : summary;
-  return { ...namespace, description: `${namespace.description}, connected. ${capped}`.trim() };
+  const instructions = namespace.instructions ?? tools
+    .map((tool) => (tool as ToolDefinition & { qoneMcpServerInstructions?: string }).qoneMcpServerInstructions?.trim())
+    .find(Boolean);
+  if (tools.length >= 3) {
+    const samples = representativeToolNames(tools, 12);
+    const sampleText = samples.length ? ` (${tools.length} tools, e.g. ${samples.join(", ")})` : ` (${tools.length} tools)`;
+    const overview = instructions
+      ? compactText(instructions, 220)
+      : compactText([...new Set(tools.map((tool) => firstSentence(tool.description ?? "")).filter(Boolean))].join(" "), 180);
+    return {
+      ...namespace,
+      ...(instructions ? { instructions } : {}),
+      description: `${namespace.description}, connected${sampleText}.${overview ? ` ${overview}` : ""}`.trim(),
+    };
+  }
+  const summary = instructions
+    ? compactText(instructions, 300)
+    : compactText([...new Set(tools.map((tool) => firstSentence(tool.description ?? "")).filter(Boolean))].join(" "), 300);
+  return {
+    ...namespace,
+    ...(instructions ? { instructions } : {}),
+    description: `${namespace.description}, connected. ${summary}`.trim(),
+  };
 }
 
 export function applyToolExposure(tools: ToolDefinition[], servers?: Namespace): ToolLoadout {

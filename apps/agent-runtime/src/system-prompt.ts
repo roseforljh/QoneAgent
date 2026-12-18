@@ -37,6 +37,7 @@ const LEGACY_DEFAULT_HASHES: Record<string, readonly string[]> = {
   "03-execution.md": [
     "3a4d91ed932723914a8a80fd3ee406383ca4e65bbd1975dd7bd0bb8e5eb5b950",
     "befdf6c9f18740381bb4b6d3bc92c5de24b607e808dada07ddd138642ae984ec",
+    "0ceb8129a467854a959af10bbd15f8f59fa87d9405d9ac406773abaa13efe8f1",
   ],
   "04-web-access.md": [
     "72716b8c600d9ce16ff9204e0ec5392afa367d03fbcd466b04d4ca723f38c3b6",

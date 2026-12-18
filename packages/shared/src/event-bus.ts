@@ -24,10 +24,30 @@ export class SequencedEventJournal<E extends { sequence: number; sessionId?: str
   private events: E[] = [];
   private oldest = 0;
   private nextSequence: number;
+  private hydrated: boolean;
 
-  constructor(startSequence = 0, private capacity = 2000) {
+  constructor(startSequence = 0, private capacity = 2000, private loader?: () => readonly E[]) {
     if (!Number.isInteger(capacity) || capacity < 0) throw new RangeError("Journal capacity must be a non-negative integer");
     this.nextSequence = startSequence;
+    this.hydrated = !loader;
+  }
+
+  private ensureHydrated(): void {
+    if (this.hydrated || !this.loader) return;
+    this.hydrated = true;
+    const historical = this.loader();
+    if (!historical.length) return;
+    if (this.events.length === 0) {
+      this.restore(historical);
+      return;
+    }
+    const merged = new Map<number, E>();
+    for (const event of historical) merged.set(event.sequence, event);
+    for (let i = 0; i < this.events.length; i++) {
+      const event = this.events[(this.oldest + i) % this.events.length]!;
+      merged.set(event.sequence, event);
+    }
+    this.restore([...merged.values()]);
   }
 
   record(factory: (sequence: number) => E, retain = true): E {
@@ -42,6 +62,7 @@ export class SequencedEventJournal<E extends { sequence: number; sessionId?: str
   }
 
   replay(afterSequence = -1, sessionId?: string): E[] {
+    this.ensureHydrated();
     const matches: E[] = [];
     for (let i = 0; i < this.events.length; i++) {
       const event = this.events[(this.oldest + i) % this.events.length]!;
@@ -55,6 +76,7 @@ export class SequencedEventJournal<E extends { sequence: number; sessionId?: str
   }
 
   restore(events: readonly E[]): void {
+    this.hydrated = true;
     const ordered = [...events].sort((a, b) => a.sequence - b.sequence);
     this.events = this.capacity > 0 ? ordered.slice(-this.capacity) : [];
     this.oldest = 0;
@@ -64,6 +86,7 @@ export class SequencedEventJournal<E extends { sequence: number; sessionId?: str
 
   /** 按条件原地移除内存日志中的事件，保持其余事件顺序与 nextSequence 不变。 */
   prune(predicate: (event: E) => boolean): void {
+    this.ensureHydrated();
     if (this.events.length === 0) return;
     const kept: E[] = [];
     for (let i = 0; i < this.events.length; i++) {

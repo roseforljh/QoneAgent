@@ -1,7 +1,7 @@
 import { useConversationStore } from "./conversation-context";
 import { lastUserTurn } from "./agent-communication";
 import { useShallow } from "zustand/react/shallow";
-import { useConversationMessages } from "./use-conversation-messages";
+import { EMPTY_TOOL_CALLS, needsToolCallsForMessages, useConversationMessages } from "./use-conversation-messages";
 import { createSubagentImagesSelector } from "./subagent-images";
 import { addComposerHistory } from "./composer-history";
 import { useEffect, useMemo } from "react";
@@ -34,10 +34,10 @@ export function useSideConversationRuntime(sessionId: string) {
     streaming: state.streaming,
     streamingParts: state.streamingParts,
     running: state.running,
-    modelConfigs: state.modelConfigs,
-    selectedModelId: state.selectedModelId,
+    selectedModel: state.modelConfigs.find((model) => model.id === state.selectedModelId),
     chatRunError: state.chatRunError,
-    toolCalls: state.toolCalls,
+    // 仅存在需要回退的旧消息时订阅 toolCalls，避免流式 tool.updated 反复重建侧边对话 runtime。
+    toolCalls: needsToolCallsForMessages(state.messages) ? state.toolCalls : EMPTY_TOOL_CALLS,
   })));
   const connected = useStore((global) => global.connected);
   const workspaceReady = useStore((global) => {
@@ -103,7 +103,7 @@ export function useSideConversationRuntime(sessionId: string) {
     chatRunError: state.chatRunError,
     toolCalls: state.toolCalls,
     childImagesByRun,
-    selectedModel: state.modelConfigs.find((model) => model.id === state.selectedModelId),
+    selectedModel: state.selectedModel,
   }, steers);
   const runtime = useExternalStoreRuntime({
     messages, isRunning: state.running, isDisabled: !ready, convertMessage: convertedMessage,

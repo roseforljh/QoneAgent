@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
 import { BotMessageSquareIcon, FolderTreeIcon, GlobeIcon, ListTodoIcon, PencilIcon, PinIcon, PinOffIcon, PlugIcon, TrashIcon, WandSparklesIcon } from "lucide-react";
 import { sessionById, workspaceById } from "../../lib/store-indexes";
@@ -20,7 +20,7 @@ import { TooltipIconButton } from "./tooltip-icon-button";
 import "./sidebar-menu.css";
 import "./thread-header.css";
 
-export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskToggle }: {
+export const ThreadHeader = memo(function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskToggle }: {
   dockView?: string;
   sidebarCollapsed?: boolean;
   onOpenSidebar?: () => void;
@@ -29,8 +29,13 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
   const { t } = useLocale();
   const hasServers = useStore(state => Boolean((state.currentSessionId ? state.runOptionsBySession[state.currentSessionId] : state.draftRunOptions)?.serverIds?.length) || state.toolCalls.some(isServerOperation));
   const sessionId = useStore((state) => state.currentSessionId);
-  const session = useStore((state) => sessionById(state.sessions, state.currentSessionId));
-  const canCreateSideChat = useStore((state) => Boolean(state.connected && session?.workspaceId && workspaceById(state.workspaces, session.workspaceId) && !session.sideChat));
+  // 拆细标量订阅，避免会话 updatedAt 每次发言变动都触发整个顶栏与下拉菜单重渲染。
+  const hasSession = useStore((state) => Boolean(sessionById(state.sessions, state.currentSessionId)));
+  const sessionTitle = useStore((state) => sessionById(state.sessions, state.currentSessionId)?.title);
+  const canCreateSideChat = useStore((state) => {
+    const current = sessionById(state.sessions, state.currentSessionId);
+    return Boolean(state.connected && current?.workspaceId && workspaceById(state.workspaces, current.workspaceId) && !current.sideChat);
+  });
   const renameSession = useStore((state) => state.renameSession);
   const deleteSession = useStore((state) => state.deleteSession);
   const pinned = useSidebarPreferences((state) => Boolean(sessionId && state.priorityIds.includes(sessionId)));
@@ -54,19 +59,19 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
 
   const startRename = () => {
     cancelRename.current = false;
-    setTitle(session?.title ?? "");
+    setTitle(sessionTitle ?? "");
     setRenaming(true);
   };
   const finishRename = () => {
     if (!cancelRename.current && sessionId) {
       const nextTitle = title.trim();
-      if (nextTitle && nextTitle !== session?.title) renameSession(sessionId, nextTitle);
+      if (nextTitle && nextTitle !== sessionTitle) renameSession(sessionId, nextTitle);
     }
     setRenaming(false);
   };
   const removeSession = async () => {
     if (!sessionId) return;
-    if (await confirmDestructiveAction(t("session.deleteConfirm", { title: session?.title ?? t("sidebar.newChat") }))) {
+    if (await confirmDestructiveAction(t("session.deleteConfirm", { title: sessionTitle ?? t("sidebar.newChat") }))) {
       deleteSession(sessionId);
     }
   };
@@ -102,7 +107,7 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
           aria-label={t("sidebar.renameSession")}
         />
       ) : (
-        <span className="q-thread-header-title" title={session?.title ?? t("sidebar.newChat")}>{session?.title || t("sidebar.newChat")}</span>
+        <span className="q-thread-header-title" title={sessionTitle ?? t("sidebar.newChat")}>{sessionTitle || t("sidebar.newChat")}</span>
       )}
       <div className="q-thread-header-actions">
         <DropdownMenu.Root>
@@ -113,7 +118,7 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content className="q-sidebar-menu" side="bottom" align="end" sideOffset={6} collisionPadding={8}>
-              {session && <DropdownMenu.Item className="q-sidebar-menu-item" disabled={!canCreateSideChat} onSelect={() => void createSideChat()}>
+              {hasSession && <DropdownMenu.Item className="q-sidebar-menu-item" disabled={!canCreateSideChat} onSelect={() => void createSideChat()}>
                 <CodexIcon src={sideChatIcon} className="size-4" /><span>{t("chat.newSideChat")}</span>
               </DropdownMenu.Item>}
               {menuViews.map(({ view, icon: Icon, label }) => (
@@ -168,4 +173,4 @@ export function ThreadHeader({ dockView, sidebarCollapsed, onOpenSidebar, taskTo
       </div>
     </header>
   );
-}
+});

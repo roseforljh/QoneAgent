@@ -4,6 +4,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxRe
 import { Type } from "typebox";
 import { PiAdapter } from "../src/pi-adapter";
 import { applyToolExposure, usedToolNames } from "../src/tool-exposure";
+import { searchDeferredTools } from "../src/antigravity/deferred-tools";
 
 test("durable sessions retain search results without promoting tools or duplicating the catalog", async () => {
   const faux = fauxProvider({ provider: "tool-exposure-restore", models: [{ id: "model" }] });
@@ -321,3 +322,88 @@ test("fixed search and codemode use live approval modes without promoting deferr
     await adapter.disposeSession("exposure");
   }
 }, 60_000);
+
+test("large MCP summaries surface server instructions and diverse representative tool names", () => {
+  const dummy: ToolDefinition["execute"] = async () => ({ content: [], details: {} });
+  const rea = (raw: string, description: string): ToolDefinition => ({
+    name: `mcp_mcp_rea_${raw}`,
+    qoneToolName: `mcp:mcp-rea:${raw}`,
+    qoneMcpServerName: "REA",
+    qoneMcpServerInstructions: "Reverse engineer binaries, Electron apps, APKs and firmware.",
+    label: raw,
+    description,
+    parameters: Type.Object({ path: Type.String() }),
+    execute: dummy,
+  } as ToolDefinition);
+  const tools = [
+    rea("add_type_definition", "Add C struct definitions to the database."),
+    rea("add_bookmark_note", "Add a bookmark note."),
+    rea("add_extra_comment", "Add an extra comment."),
+    rea("open_binary", "Open a local executable or archive."),
+    rea("analyze_javascript_application", "Analyze an Electron ASAR or JavaScript app."),
+    rea("decompile_all", "Export pseudocode for analyzed functions."),
+  ];
+  const loadout = applyToolExposure(tools);
+  expect(loadout.namespaces).toContain("MCP server REA (mcp-rea), connected (6 tools, e.g.");
+  expect(loadout.namespaces).toContain("open_binary");
+  expect(loadout.namespaces).toContain("analyze_javascript_application");
+  expect(loadout.namespaces).toContain("decompile_all");
+  expect(loadout.namespaces).toContain("Reverse engineer binaries, Electron apps, APKs and firmware.");
+  const ns = (loadout.tools[0] as ToolDefinition & { namespace?: { aliases?: readonly string[]; instructions?: string } }).namespace;
+  expect(ns?.aliases).toEqual(["mcp-rea", "REA"]);
+  expect(ns?.instructions).toBe("Reverse engineer binaries, Electron apps, APKs and firmware.");
+});
+
+test("searchDeferredTools supports namespace browsing, filtered search, raw exact lookup, and empty-hit hints", async () => {
+  const dummy: ToolDefinition["execute"] = async () => ({ content: [], details: {} });
+  const rea = (raw: string, description: string): ToolDefinition => ({
+    name: `mcp_mcp_rea_${raw}`,
+    qoneToolName: `mcp:mcp-rea:${raw}`,
+    qoneMcpServerName: "REA",
+    qoneMcpServerInstructions: "Use open_binary or analyze_javascript_application first.",
+    label: raw,
+    description,
+    parameters: Type.Object({ path: Type.String() }),
+    execute: dummy,
+  } as ToolDefinition);
+  const notes: ToolDefinition = {
+    name: "mcp_notes_open_note",
+    qoneToolName: "mcp:notes:open_note",
+    qoneMcpServerName: "Notes",
+    label: "open_note",
+    description: "Open a markdown note.",
+    parameters: Type.Object({ id: Type.String() }),
+    execute: dummy,
+  } as ToolDefinition;
+  const loadout = applyToolExposure([
+    rea("open_binary", "Open a local binary for reverse engineering."),
+    rea("analyze_javascript_application", "Analyze an Electron ASAR application."),
+    rea("decompile_all", "Decompile analyzed procedures to pseudocode."),
+    notes,
+  ]);
+  const deferred = new Map(loadout.tools.map((tool) => [tool.name, tool]));
+
+  // 按别名浏览紧凑目录，包含服务端 instructions 且不展开参数 JSON schema
+  const browse = await searchDeferredTools(deferred, undefined, undefined, (tool) => tool.parameters, "REA");
+  expect(browse.names).toHaveLength(3);
+  expect(browse.text).toContain("Namespace mcp_mcp_rea (3 tools)");
+  expect(browse.text).toContain("Instructions: Use open_binary or analyze_javascript_application first.");
+  expect(browse.text).toContain("- mcp_mcp_rea_open_binary:");
+  expect(browse.text).not.toContain("parameters:");
+
+  // 限定 namespace 搜索时不返回其他 MCP 的工具
+  const filtered = await searchDeferredTools(deferred, "open", 5, (tool) => tool.parameters, "mcp-rea");
+  expect(filtered.names).toContain("mcp_mcp_rea_open_binary");
+  expect(filtered.names).not.toContain("mcp_notes_open_note");
+
+  // 原始 MCP 工具名精确直达
+  const rawExact = await searchDeferredTools(deferred, "open_binary", undefined, (tool) => tool.parameters);
+  expect(rawExact.names).toEqual(["mcp_mcp_rea_open_binary"]);
+
+  // 中文词未命中时给出英文搜索和可用 namespace 引导
+  const miss = await searchDeferredTools(deferred, "逆向 反编译", undefined, (tool) => tool.parameters);
+  expect(miss.names).toEqual([]);
+  expect(miss.text).toContain("English keywords");
+  expect(miss.text).toContain("mcp_mcp_rea");
+  expect(miss.text).toContain("mcp_notes");
+});

@@ -8,6 +8,9 @@ export function observeConversationRail(viewport: HTMLElement, onChange: (value:
   let view: { top: number; bottom: number } | undefined;
   let scrollHeight = viewport.scrollHeight;
   const inset = Number.parseFloat(getComputedStyle(viewport).scrollPaddingTop) || 0;
+  let emitted = false;
+  let lastActiveId: string | undefined;
+  let lastVisibleIds: string[] = [];
   const update = () => {
     if (!view || boxes.size < blocks.length) return;
     const scrollTop = viewport.scrollTop;
@@ -15,7 +18,14 @@ export function observeConversationRail(viewport: HTMLElement, onChange: (value:
     const height = view.bottom - top;
     const remaining = scrollHeight - viewport.clientHeight - scrollTop;
     const line = top + height * Math.min(1, Math.max(0, height > 0 ? (height - remaining) / height : 0)) + 1;
-    onChange(measureConversationRail(measured, view, line));
+    const next = measureConversationRail(measured, view, line);
+    // 滚动微调或流式增高未跨越节点边界时跳过回调，避免每像素触发 React 状态更新。
+    if (emitted && next.activeId === lastActiveId && next.visibleIds.length === lastVisibleIds.length
+      && next.visibleIds.every((id, index) => id === lastVisibleIds[index])) return;
+    emitted = true;
+    lastActiveId = next.activeId;
+    lastVisibleIds = next.visibleIds;
+    onChange(next);
   };
   const intersection = new IntersectionObserver((entries) => {
     for (const entry of entries) {

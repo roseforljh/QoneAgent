@@ -6,6 +6,7 @@ import { closeDb, EventRepo, MessageRepo, openDb, RunRepo, SessionRepo, Settings
 import { SequencedEventJournal } from "@qone/shared";
 import type { AgentEvent } from "@qone/protocol";
 import { handleRuntimeEvent, NOT_REPLAYED } from "../src/runtime-event-subscriber";
+import { createRuntimeOutput } from "../src/runtime-output";
 import { CompactionPositions } from "../src/compaction-position";
 
 // Mirrors index.ts: the journal records every event, the subscriber decides
@@ -78,9 +79,41 @@ describe("replay journal hot path", () => {
       expect(h.journal.replay()[0]!.payload).toEqual({});
       expect(h.sent.at(-2)).toMatchObject({ type: "agent.event", event: { payload: { message: { content: "done" } } } });
       expect(h.persisted[1]!.payload).toEqual({ id: "c1", throughMessageId: "m1" });
-      // The UI still receives every event, including the ones not persisted.
+      // The UI still receives every event, including the ones not persisted,
+      // while redundant 4MB toolResult / turn_end payloads are stripped from the UI wire.
       expect(h.sent).toHaveLength(9);
+      const uiToolResult = (h.sent as Array<{ event?: { type?: string; payload?: unknown } }>).find((item) => item.event?.type === "message.completed");
+      expect(JSON.stringify(uiToolResult?.event?.payload).length).toBeLessThan(200);
+      const uiTurnEnd = (h.sent as Array<{ event?: { type?: string; payload?: unknown } }>).find((item) => item.event?.type === "turn_end");
+      expect(uiTurnEnd?.event?.payload).toEqual({});
     } finally { h.close(); }
+  });
+
+  test("runtime output coalesces high-frequency tool.updated snapshots per toolCallId before IPC", () => {
+    const writes: string[] = [];
+    let flushPending: (() => void) | undefined;
+    const output = createRuntimeOutput({
+      write: (line) => { writes.push(line); },
+      intervalMs: 16,
+      maxEvents: 32,
+      schedule: (cb) => { flushPending = cb; return () => { flushPending = undefined; }; },
+    });
+    for (let i = 1; i <= 50; i++) {
+      output.send({
+        type: "agent.event",
+        event: {
+          eventId: `e-${i}`, sequence: i, timestamp: i, sessionId: "s1", runId: "r1",
+          scope: "conversation", type: "tool.updated",
+          payload: { toolCallId: "call-1", toolName: "powershell", update: `chunk-${i}` },
+        },
+      });
+    }
+    expect(writes).toHaveLength(0);
+    flushPending?.();
+    expect(writes).toHaveLength(1);
+    const batch = JSON.parse(writes[0]!) as Array<{ event: { payload: { update: string } } }>;
+    expect(batch).toHaveLength(1);
+    expect(batch[0]!.event.payload.update).toBe("chunk-50");
   });
 
   test("streamed tokens advance the journal cursor without a row per token", () => {
@@ -208,5 +241,24 @@ describe("event table growth", () => {
       expect(storedBytes).toBeLessThan(2_000);
       expect(h.journal.next).toBe(40 * 56 + 1);
     } finally { h.close(); }
+  });
+
+  test("SequencedEventJournal 惰性恢复仅在首次 replay/prune 时加载历史并保留启动后新事件", () => {
+    let loads = 0;
+    const journal = new SequencedEventJournal<AgentEvent>(5, 2000, () => {
+      loads++;
+      return [{ eventId: "old-1", sequence: 2, type: "agent.completed", sessionId: "s1", timestamp: 1, payload: {}, scope: "conversation" }];
+    });
+    expect(loads).toBe(0);
+    const live = journal.record((sequence) => ({
+      eventId: "new-1", sequence, type: "agent.completed", sessionId: "s1", timestamp: 2, payload: {}, scope: "conversation",
+    }));
+    expect(live.sequence).toBe(5);
+    expect(loads).toBe(0);
+    const replayed = journal.replay(-1, "s1");
+    expect(loads).toBe(1);
+    expect(replayed.map((e) => e.sequence)).toEqual([2, 5]);
+    expect(journal.replay(-1, "s1").map((e) => e.sequence)).toEqual([2, 5]);
+    expect(loads).toBe(1);
   });
 });

@@ -9,14 +9,11 @@ export const stableToolSearch: ExtensionFactory = (pi) => {
   const deferred = () => pi.getAllTools().filter(tool => tool.exposure === "deferred");
   pi.registerTool({
     name: search.name, label: search.name, description: search.description,
-    parameters: Type.Unsafe<{ query: string; limit?: number }>(search.inputSchema),
+    parameters: Type.Unsafe<{ query?: string; namespace?: string; limit?: number }>(search.inputSchema),
     exposure: "model-only", reachesTools: () => "all",
-    async execute(_id, { query, limit }) {
-      const tools = deferred();
-      // An exact lookup only needs one schema. Explicit limits still request ranked alternatives.
-      const exact = limit === undefined && tools.find(tool => tool.name === query.trim());
-      const candidates = new Map((exact ? [exact] : tools).map(tool => [tool.name, tool]));
-      const { text, names } = await searchDeferredTools(candidates, query, limit, tool => tool.parameters);
+    async execute(_id, { query, namespace, limit }) {
+      const candidates = new Map(deferred().map(tool => [tool.name, tool]));
+      const { text, names } = await searchDeferredTools(candidates, query, limit, tool => tool.parameters, namespace);
       // No details.loaded: legacy sessions alone restore promoted tool declarations.
       return { content: [{ type: "text", text }], details: { matches: names } };
     },

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useStore } from "../../store";
 import { sessionById } from "../../lib/store-indexes";
 import { dockScopeKey } from "../../lib/dock-state";
@@ -28,6 +28,15 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
     )));
   }, [sessions, sessionsLoaded, current.key]);
 
+  const handleTabsChange = useCallback((scopeKey: string, hasTabs: boolean, sessionId?: string, workspaceId?: string) => {
+    setRetained((owners) => {
+      const existing = owners.find((item) => item.key === scopeKey);
+      if (!existing) return hasTabs ? [...owners, { key: scopeKey, sessionId, workspaceId, hasTabs }] : owners;
+      if (existing.hasTabs === hasTabs) return owners;
+      return owners.map((item) => item.key === scopeKey ? { ...item, hasTabs } : item);
+    });
+  }, []);
+
   // Render the selected owner immediately, before the retention effect runs.
   const owners = retained.some((owner) => owner.key === current.key) ? retained : [...retained, current];
   return <Suspense fallback={null}>{owners.map((owner) => {
@@ -42,12 +51,7 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
       sessionId={owner.sessionId}
       workspaceId={ownerWorkspaceId}
       onViewChange={active ? onViewChange : undefined}
-      onTabsChange={(hasTabs) => setRetained((owners) => {
-        const existing = owners.find((item) => item.key === owner.key);
-        if (!existing) return hasTabs ? [...owners, { ...owner, hasTabs }] : owners;
-        if (existing.hasTabs === hasTabs) return owners;
-        return owners.map((item) => item.key === owner.key ? { ...item, hasTabs } : item);
-      })}
+      onTabsChange={handleTabsChange}
     />;
   })}</Suspense>;
 }

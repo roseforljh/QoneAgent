@@ -114,3 +114,25 @@ test("cached catalogs spawn only on use, share wakeups, recycle safely and never
     expect(configFingerprint(config)).not.toBe(configFingerprint({ ...config, args: ["changed"] }));
   } finally { await manager.disconnectAll(); rmSync(root, { recursive: true, force: true }); }
 }, 15_000);
+
+test("handshake captures server instructions and restores them from the cached catalog", async () => {
+  const cache = new Map<string, unknown>();
+  const options = { catalog: { get: (k: string) => cache.get(k), set: (k: string, v: unknown) => { cache.set(k, structuredClone(v)); }, delete: (k: string) => { cache.delete(k); } } };
+  const config: McpServerConfig = {
+    id: "instructed", name: "Instructed", command: process.execPath, args: ["run", fixture],
+    env: { QONE_MCP_TEST_INSTRUCTIONS: "Use open_binary first for native binaries." },
+  };
+  const first = new McpManager(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
+  const second = new McpManager(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
+  try {
+    await first.discover(config);
+    expect((first.tools()[0] as { qoneMcpServerInstructions?: string }).qoneMcpServerInstructions).toBe("Use open_binary first for native binaries.");
+    await first.disconnectAll();
+    expect(second.register(config)).toBe(true);
+    expect(second.isConnected(config.id)).toBe(false);
+    expect((second.tools()[0] as { qoneMcpServerInstructions?: string }).qoneMcpServerInstructions).toBe("Use open_binary first for native binaries.");
+  } finally {
+    await first.disconnectAll();
+    await second.disconnectAll();
+  }
+}, 15_000);

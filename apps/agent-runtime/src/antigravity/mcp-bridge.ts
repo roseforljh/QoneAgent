@@ -409,7 +409,9 @@ export class QoneAcpMcpBridge {
       if (requested === BRIDGE_TOOL_SEARCH && session.deferred.size) {
         try {
           const limit = typeof requestedArgs.limit === "number" ? requestedArgs.limit : undefined;
-          const { text } = await searchDeferredTools(session.deferred, String(requestedArgs.query ?? ""), limit, (tool) => sanitizeMcpInputSchema(tool.parameters));
+          const query = typeof requestedArgs.query === "string" ? requestedArgs.query : undefined;
+          const namespace = typeof requestedArgs.namespace === "string" ? requestedArgs.namespace : undefined;
+          const { text } = await searchDeferredTools(session.deferred, query, limit, (tool) => sanitizeMcpInputSchema(tool.parameters), namespace);
           writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
         } catch (error) {
           writeJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true } });

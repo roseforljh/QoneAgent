@@ -71,6 +71,11 @@ export class BackgroundShellJobs {
     this.runOptions.set(sessionId, options);
   }
 
+  /** The options of the session's last turn in this runtime, for other runtime-started turns. */
+  lastRunOptions(sessionId: string): BackgroundRunOptions | undefined {
+    return this.runOptions.get(sessionId);
+  }
+
   list(sessionId: string): BackgroundShellJobInfo[] {
     return [...this.jobs.values()].filter((job) => job.sessionId === sessionId).map((job) => this.info(job));
   }

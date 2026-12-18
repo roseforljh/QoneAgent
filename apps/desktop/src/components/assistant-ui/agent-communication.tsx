@@ -9,7 +9,7 @@ import scheduleIcon from "../../assets/codex-icons/clock-light-16.svg";
 import { useStore } from "../../store";
 import { useConversationStore } from "../../lib/conversation-context";
 import { ToolCall } from "./elements/tool-call";
-import { CodexRobotIcon } from "./execution-icons";
+import { CodexChatBubblesIcon, CodexRobotIcon } from "./execution-icons";
 import { openSubagent } from "./subagent-navigation";
 import { useLocale } from "../../localization";
 import { thinkingLevelOptions } from "../../lib/model-settings";
@@ -22,15 +22,16 @@ export function useAgentCommunication() {
   return useAuiState(state => state.message.metadata.custom?.qoneAgentCommunication as AgentCommunicationInfo | undefined);
 }
 
-/** 子代理发来的消息与“创建子代理”同为单行入口：默认折叠，点标题打开子代理。 */
+/** 子代理或同项目其他会话发来的消息与“创建子代理”同为单行入口：默认折叠，点标题打开来源。 */
 function AgentMessageRow({ communication, children }: { communication: AgentCommunicationInfo; children: ReactNode }) {
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(communication.peerSessionId));
   const { t } = useLocale();
-  const label = t("subagent.messageFrom");
-  return <ToolCall icon={CodexRobotIcon} label={label} activeLabel={label} query={communication.fromTitle}
-    targetAction={sessionId ? { label: communication.fromTitle, ariaLabel: `${label}: ${communication.fromTitle}`,
-      onClick: () => openSubagent(communication.fromId, sessionId) } : undefined}
+  const peer = communication.peerSessionId;
+  const label = t(peer ? "peer.messageFrom" : "subagent.messageFrom");
+  return <ToolCall icon={peer ? CodexChatBubblesIcon : CodexRobotIcon} label={label} activeLabel={label} query={communication.fromTitle}
+    targetAction={peer || sessionId ? { label: communication.fromTitle, ariaLabel: `${label}: ${communication.fromTitle}`,
+      onClick: () => peer ? useStore.getState().selectSession(peer) : openSubagent(communication.fromId, sessionId!) } : undefined}
     result={<div className="q-agent-communication-content">{children}</div>}
     open={open} onOpenChange={setOpen} running={false} className="min-w-0 max-w-none flex-1" />;
 }

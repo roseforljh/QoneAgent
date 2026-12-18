@@ -55,6 +55,9 @@ import {
 } from "./file-change-tracker.js";
 import { resolveAntigravityChildEnv } from "./proxy-env.js";
 import { readAntigravityAccountKey } from "./account.js";
+import { collectEvictableIdleSessions, MAX_IDLE_ACP_SESSIONS, touchSessionLru } from "../session-lru.js";
+
+const DEFAULT_IDLE_ACP_TIMEOUT_MS = 10 * 60_000;
 
 const log = createLogger("antigravity-runtime");
 
@@ -163,6 +166,7 @@ export type { AcpSessionRecord, AcpSessionStore } from "./session-resume.js";
  */
 export class AntigravityAcpRuntime {
   private readonly sessions = new Map<string, AcpSessionSlot>();
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly closingClients = new Set<Promise<void>>();
   private readonly activeTurnsByRun = new Map<string, { sessionId: string; slot: AcpSessionSlot; turn: ActiveTurnState }>();
   private readonly pendingApprovalsBySession = new Map<string, Set<string>>();
@@ -174,19 +178,35 @@ export class AntigravityAcpRuntime {
   private readonly store?: AcpSessionStore;
   /** QoneAgent's own instructions (Qone.md and configuration guide), appended to agy's system prompt. */
   private readonly systemPrompt: () => string;
+  private readonly maxIdleSessions: number;
+  private readonly idleTimeoutMs: number;
 
-  constructor(options: {
-    hooks: AntigravityRuntimeHooks;
-    resolveBinary: () => Promise<string>;
-    getSandbox: () => boolean;
-    store?: AcpSessionStore;
-    systemPrompt?: () => string;
-  }) {
+  constructor(options: { hooks: AntigravityRuntimeHooks; resolveBinary: () => Promise<string>; getSandbox: () => boolean; store?: AcpSessionStore; systemPrompt?: () => string; maxIdleSessions?: number; idleTimeoutMs?: number }) {
     this.hooks = options.hooks;
     this.resolveBinary = options.resolveBinary;
     this.getSandbox = options.getSandbox;
     this.store = options.store;
     this.systemPrompt = options.systemPrompt ?? (() => "");
+    this.maxIdleSessions = options.maxIdleSessions ?? MAX_IDLE_ACP_SESSIONS;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_ACP_TIMEOUT_MS;
+  }
+
+  private clearIdleTimer(sessionId: string): void {
+    const timer = this.idleTimers.get(sessionId);
+    if (timer) { clearTimeout(timer); this.idleTimers.delete(sessionId); }
+  }
+  private isSlotBusy = (sessionId: string, slot: AcpSessionSlot) => Boolean(slot.activeTurn || this.pendingApprovalsBySession.get(sessionId)?.size);
+  /** 空闲超时后释放 agy 子进程，保留 store 恢复记录以便下次 session/resume。 */
+  private scheduleIdleRelease(sessionId: string): void {
+    this.clearIdleTimer(sessionId);
+    if (this.idleTimeoutMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(sessionId);
+      const slot = this.sessions.get(sessionId);
+      if (slot && !this.isSlotBusy(sessionId, slot)) void this.releaseSession(sessionId);
+    }, this.idleTimeoutMs);
+    timer.unref?.();
+    this.idleTimers.set(sessionId, timer);
   }
 
   hasActiveRun(runId: string): boolean {
@@ -276,6 +296,7 @@ export class AntigravityAcpRuntime {
 
   /** Stop the agy process but keep the resume record, e.g. when only its tools or environment changed. */
   private async releaseSession(sessionId: string): Promise<void> {
+    this.clearIdleTimer(sessionId);
     const slot = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
     this.mcpBridge.unregisterSession(sessionId);
@@ -408,6 +429,7 @@ export class AntigravityAcpRuntime {
         await this.disposeSession(sessionId);
       } else {
         this.persistSession(sessionId, slot);
+        this.scheduleIdleRelease(sessionId);
       }
     }
   }
@@ -479,6 +501,8 @@ export class AntigravityAcpRuntime {
     const resolver = this.buildBridgeCallResolver(sessionId);
     const systemPrompt = this.systemPrompt();
     if (!freshContext && existing && existing.client.isAlive && existing.cwd === cwd && existing.sandbox === sandbox && existing.proxyKey === proxyKey && existing.accountKey === accountKey && existing.toolsSignature === toolsSignature && existing.systemPrompt === systemPrompt) {
+      this.clearIdleTimer(sessionId);
+      touchSessionLru(this.sessions, sessionId, existing);
       existing.toolDisplayNames = toolDisplayNames;
       if (bridgedTools.length) this.mcpBridge.updateSession(sessionId, bridgedTools, resolver);
       return { slot: existing, isNew: false };
@@ -529,7 +553,11 @@ export class AntigravityAcpRuntime {
       webContextKey: record?.webContextKey,
       contextUsage: record?.contextUsage,
     };
-    this.sessions.set(sessionId, slot);
+    touchSessionLru(this.sessions, sessionId, slot);
+    // 驱逐超出上限的最旧空闲 agy 进程，保留恢复记录控制常驻内存。
+    for (const staleId of collectEvictableIdleSessions(this.sessions, sessionId, (id, item) => this.isSlotBusy(id, item), this.maxIdleSessions)) {
+      void this.releaseSession(staleId);
+    }
     return { slot, isNew: !record };
   }
 

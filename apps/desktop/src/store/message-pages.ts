@@ -4,7 +4,8 @@ import { alignToolCallIds } from "../lib/tool-call-alignment";
 import { mergeSubagentSnapshots, subagentActivity } from "../lib/subagent-state";
 import { sessionStore } from "../lib/session-execution-state";
 
-export const HISTORY_PAGE_SIZE = 80;
+// 首屏与翻页按 30 条分页加载，避免长会话启动一次性解析数十 MB 历史工具输出。
+export const HISTORY_PAGE_SIZE = 30;
 type History = Extract<RuntimeEvent, { type: "session.messages" }>;
 type Store = Parameters<typeof sessionStore>[0];
 
@@ -33,14 +34,23 @@ export function displayMessage(m: MessageInfo): ChatMessage {
 }
 
 export function displayCall(t: ToolCallInfo): ToolCall {
+  let args: unknown;
+  let argsText: string | undefined;
+  if (t.arguments) {
+    try { args = JSON.parse(t.arguments); } catch { argsText = t.arguments; }
+  }
+  let result: unknown;
+  if (t.resultSummary !== undefined) {
+    try { result = JSON.parse(t.resultSummary); } catch { result = t.resultSummary; }
+  }
   return {
     toolCallId: t.id.startsWith(`${t.runId}:`) ? t.id.slice(t.runId.length + 1) : t.id,
     runId: t.runId, toolName: t.toolName, parentToolCallId: t.parentToolCallId, serverOperation: t.serverOperation, sourceSubagentId: t.sourceSubagentId,
     status: t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : t.status === "running" ? "running" : t.status === "waiting_approval" ? "waiting" : "success",
-    args: (() => { try { return t.arguments ? JSON.parse(t.arguments) : undefined; } catch { return undefined; } })(),
-    argsText: t.arguments ?? undefined,
-    result: (() => { try { return t.resultSummary ? JSON.parse(t.resultSummary) : undefined; } catch { return t.resultSummary; } })(),
-    summary: t.resultSummary, startedAt: t.startedAt, completedAt: t.completedAt, durationMs: t.durationMs,
+    args,
+    ...(argsText !== undefined ? { argsText } : {}),
+    result,
+    startedAt: t.startedAt, completedAt: t.completedAt, durationMs: t.durationMs,
   };
 }
 

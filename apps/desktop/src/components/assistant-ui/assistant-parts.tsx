@@ -25,6 +25,9 @@ import type { RunInfo, SubagentRunInfo } from "@qone/protocol";
 
 const EMPTY_SUBAGENTS: readonly SubagentRunInfo[] = [];
 const EMPTY_MESSAGES: readonly { runId?: string; parts?: readonly { type: string; toolCallId?: string; toolName?: string }[] }[] = [];
+const REASONING_PART_COMPONENTS = { Reasoning };
+const TEXT_PART_COMPONENTS = { Text: MarkdownText };
+const IMAGE_PART_COMPONENTS = { Image };
 
 function regenerateCurrentTurn(messageId: string, owner: ReturnType<typeof useConversationStoreApi>): void {
   const state = owner.getState();
@@ -155,13 +158,13 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
   const awaitingLabel = requestDetail ?? (executionPhase === "provider-processing" ? executionDetail : undefined);
 
   const renderRange = (range: AssistantPartRange, awaitingNext = false) => {
-    if (range.type === "reasoning") return <MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={{ Reasoning }} />;
+    if (range.type === "reasoning") return <MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={REASONING_PART_COMPONENTS} />;
     if (range.type === "text") return (
       <div className="q-assistant-text text-foreground" data-aui-quote-selectable="true" key={`text-${range.index}`}>
-        <MessagePrimitive.PartByIndex index={range.index} components={{ Text: MarkdownText }} />
+        <MessagePrimitive.PartByIndex index={range.index} components={TEXT_PART_COMPONENTS} />
       </div>
     );
-    if (range.type === "image") return <MessagePrimitive.PartByIndex key={`image-${range.index}`} index={range.index} components={{ Image }} />;
+    if (range.type === "image") return <MessagePrimitive.PartByIndex key={`image-${range.index}`} index={range.index} components={IMAGE_PART_COMPONENTS} />;
     if (range.type === "compaction") return <ContextCompactionMarker key={range.marker.id} {...range.marker} />;
     if (range.type === "agent-message") return <InlineAgentMessage key={range.message.id} message={range.message} />;
     if (range.type === "images") {

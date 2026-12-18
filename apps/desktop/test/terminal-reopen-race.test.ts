@@ -111,3 +111,27 @@ test("PTY receives shell dimensions, raw input and resize, and preserves VT outp
     expect(win.sent).toEqual([{ channel: "terminal:data", payload: { terminalId: "pty", data: "\x1b[32m中文\x1b[0m\r\nsecond\r\n" } }]);
   } finally { manager.killAll(); }
 });
+
+test("burst terminal output coalesces within the batch window and flushes completely before exit", async () => {
+  const win = windowStub();
+  const shell = fakeShell();
+  const { manager } = managerWith(win, [shell]);
+  try {
+    manager.spawn("burst");
+    const expected: string[] = [];
+    for (let i = 0; i < 200; i++) {
+      const chunk = `row-${i}\n`;
+      expected.push(chunk);
+      shell.fire("data", chunk);
+    }
+    // 首包立即直发，后续高频碎片合批，不把 200 块全部逐条打到 IPC。
+    expect(win.sent.filter((e) => e.channel === "terminal:data").length).toBeLessThan(10);
+    shell.fire("close");
+    const dataEvents = win.sent.filter((e) => e.channel === "terminal:data");
+    const joined = dataEvents.map((e) => (e.payload as { data: string }).data).join("");
+    expect(joined).toBe(expected.join(""));
+    expect(win.sent.at(-1)).toEqual({ channel: "terminal:exit", payload: { terminalId: "burst" } });
+  } finally {
+    manager.killAll();
+  }
+});

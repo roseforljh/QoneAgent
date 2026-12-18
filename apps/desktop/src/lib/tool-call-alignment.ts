@@ -41,9 +41,18 @@ export function alignToolCallIds(calls: readonly ToolCall[], messages: readonly 
     if (!match) return call;
     runUsed.add(match.toolCallId);
     used.set(call.runId, runUsed);
-    if (match.toolCallId === call.toolCallId) return call;
+    const needsId = match.toolCallId !== call.toolCallId;
+    // 后端对已被消息 parts 覆盖的工具调用省略了重复大载荷，这里零拷贝复用同一 part 引用。
+    const needsArgs = call.args === undefined && call.argsText === undefined && match.args !== undefined;
+    const needsResult = call.result === undefined && match.result !== undefined;
+    if (!needsId && !needsArgs && !needsResult) return call;
     changed = true;
-    return { ...call, toolCallId: match.toolCallId };
+    return {
+      ...call,
+      ...(needsId ? { toolCallId: match.toolCallId } : {}),
+      ...(needsArgs ? { args: match.args } : {}),
+      ...(needsResult ? { result: match.result } : {}),
+    };
   });
   return changed ? aligned : calls as ToolCall[];
 }

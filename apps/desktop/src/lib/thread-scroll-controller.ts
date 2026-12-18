@@ -342,7 +342,7 @@ export function mountThreadScrollController(options: ControllerOptions) {
     releaseAnimation = requestAnimationFrame(step);
   };
   const mutation = new MutationObserver(() => {
-    observeReserve();
+    // 不在高频字符变更回调里同步 querySelector + getBoundingClientRect，统一合并到单帧 rAF 的 refresh() 避免强制回流。
     schedule();
   });
   mutation.observe(content, { childList: true, subtree: true, characterData: true });

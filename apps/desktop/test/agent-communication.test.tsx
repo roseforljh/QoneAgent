@@ -82,6 +82,24 @@ test("main thread folds a subagent message into a single link row", () => {
   expect(markup).not.toContain("q-agent-communication-heading");
 });
 
+test("a message from another conversation of the project opens as a card linking to that conversation", () => {
+  const convert = createMessageConverter();
+  const peer: AgentCommunicationInfo = { fromId: "s2", fromTitle: "改测试", toId: "s1", toTitle: "修登录", peerSessionId: "s2" };
+  const converted = convert({ id: "peer", role: "user", content: "你的改动让 login.test.ts 挂了", communication: peer }, {
+    imagePreviews: {}, toolCallsByRun: new Map(), imageWindows: new Map(), childImagesByRun: new Map(), running: false, imageModel: false,
+  });
+  function InlineMessage() {
+    const value = useAgentCommunication();
+    return value ? <AgentCommunication communication={value} inline /> : null;
+  }
+  const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[converted as ThreadMessage]}>
+    <ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage: InlineMessage }} /></ThreadPrimitive.Viewport>
+  </ReadonlyThreadProvider>);
+  expect(markup).toContain('data-slot="tool-target-link"');
+  expect(markup).toContain("改测试");
+  expect(markup).toContain("你的改动让 login.test.ts 挂了");
+});
+
 test("scheduled task communication renders execution model and thinking effort", () => {
   const convert = createMessageConverter();
   const scheduled: AgentCommunicationInfo = {

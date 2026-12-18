@@ -51,6 +51,11 @@ test("the bridge lists declared tools plus tool_search/call_tool and serves defe
     expect(found).toContain("\"city\"");
     expect(found).not.toContain("list_pages");
 
+    const browsed = (await rpc(spec, "tools/call", { name: "tool_search", arguments: { namespace: "weather" } })).result?.content?.[0]?.text ?? "";
+    expect(browsed).toContain("Namespace mcp_weather (1 tool)");
+    expect(browsed).toContain("- mcp_weather_city_forecast:");
+    expect(browsed).not.toContain("list_pages");
+
     const called = await rpc(spec, "tools/call", { name: "call_tool", arguments: { name: "mcp_weather_city_forecast", arguments: { city: "Paris" } } });
     expect(called.result?.content?.[0]?.text).toBe("forecast:{\"city\":\"Paris\"}");
     expect(contexts).toEqual(["mcp_weather_city_forecast"]);
@@ -143,4 +148,34 @@ test("Antigravity models are never offered as the background memory model", asyn
   const api = { id: "openai/gpt", provider: "openai", model: "gpt", enabled: true, config: { apiType: "openai-compatible" } } as never;
   expect(supportsMemorySummary(agy)).toBe(false);
   expect(supportsMemorySummary(api)).toBe(true);
+});
+
+test("ACP runtime evicts excess idle processes by LRU and releases idle processes on timeout while keeping resume records", async () => {
+  const { launcher, calls } = await mockAgy();
+  const store = memoryStore();
+  const runtime = new AntigravityAcpRuntime({
+    resolveBinary: async () => launcher, getSandbox: () => false, store,
+    hooks: { push: () => {} },
+    maxIdleSessions: 1,
+    idleTimeoutMs: 60,
+  });
+  const base = { model: "antigravity/m", cwd: os.tmpdir(), permissionMode: "full" as const };
+  try {
+    await runtime.run("s1", "hi 1", { ...base, runId: "r1", eventSessionId: "s1" });
+    await runtime.run("s2", "hi 2", { ...base, runId: "r2", eventSessionId: "s2" });
+    await runtime.run("s3", "hi 3", { ...base, runId: "r3", eventSessionId: "s3" });
+    // s1 已被 LRU 驱逐释放进程，但恢复记录仍在，再次运行会走 session/resume。
+    expect(runtime.hasSession("s1")).toBe(false);
+    expect(runtime.hasSession("s2")).toBe(true);
+    expect(runtime.hasSession("s3")).toBe(true);
+    expect(store.get("s1")?.acpSessionId).toBeTruthy();
+
+    await runtime.run("s1", "resume 1", { ...base, runId: "r4", eventSessionId: "s1" });
+    expect(runtime.hasSession("s1")).toBe(true);
+    await Bun.sleep(100);
+    expect(runtime.hasSession("s1")).toBe(false);
+    expect(store.get("s1")?.acpSessionId).toBeTruthy();
+  } finally { await runtime.disposeAll(); }
+  const log = await calls();
+  expect(log.filter((call) => call.method === "session/resume").length).toBeGreaterThanOrEqual(1);
 });

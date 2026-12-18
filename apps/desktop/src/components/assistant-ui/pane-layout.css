@@ -25,7 +25,8 @@
 .q-sidebar-resizer:focus-visible span,
 .q-sidebar-pane[data-resizing] .q-sidebar-resizer span { opacity: 1; }
 :root[data-pane-resizing] { cursor: col-resize; user-select: none; }
-:root[data-pane-resizing] .q-sidebar { pointer-events: none; }
+:root[data-pane-resizing] .q-sidebar,
+:root[data-pane-resizing] .q-chat-shell { pointer-events: none; }
 :root[data-pane-resizing] .q-sidebar-session-title-track { animation: none !important; transform: none !important; }
 .q-chat-layout[data-dock-maximized] > .q-chat-shell {
   flex: none;

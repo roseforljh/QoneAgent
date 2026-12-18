@@ -3,8 +3,13 @@ import { motion } from "motion/react";
 import { useMemo } from "react";
 import { useLocale } from "../../localization";
 import { openRunChanges } from "../../lib/run-changes-navigation";
+import { createRunMessagesSelector, createRunToolsSelector } from "../../lib/store-indexes";
 import { ChangeCounts } from "./elements/change-counts";
 import { collectRunFileChanges } from "./run-file-changes";
+import type { ChatMessage, ToolCall } from "../../store";
+
+const EMPTY_CALLS: readonly ToolCall[] = [];
+const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 
 /** Codex-style current-run summary shown directly above the composer. */
 export function RunFileChangesSummary() {
@@ -12,9 +17,12 @@ export function RunFileChangesSummary() {
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const activeRunId = useConversationStore((state) => state.activeRunId);
   const running = useConversationStore((state) => state.running);
-  const calls = useConversationStore((state) => state.toolCalls);
-  const messages = useConversationStore((state) => state.messages);
-  const changes = useMemo(() => activeRunId ? collectRunFileChanges(activeRunId, calls, messages) : undefined, [activeRunId, calls, messages]);
+  const selectRunTools = useMemo(createRunToolsSelector, []);
+  const selectRunMessages = useMemo(createRunMessagesSelector, []);
+  // 仅在运行期间订阅当前 activeRunId 的工具与消息，空闲或历史轮次变化零重算。
+  const calls = useConversationStore((state) => running && activeRunId ? selectRunTools(state.toolCalls, activeRunId) : EMPTY_CALLS);
+  const messages = useConversationStore((state) => running && activeRunId ? selectRunMessages(state.messages, activeRunId) : EMPTY_MESSAGES);
+  const changes = useMemo(() => running && activeRunId ? collectRunFileChanges(activeRunId, calls, messages) : undefined, [running, activeRunId, calls, messages]);
 
   if (!sessionId || !running || !activeRunId || !changes?.nodes.length) return null;
 

@@ -112,9 +112,12 @@ export class SidecarManager {
         // Resolve only the origin; never send credentials or private query parameters.
         const url = typeof message.origin === "string" ? URL.parse(message.origin) : null;
         if (!url || !["https:", "http:"].includes(url.protocol) || url.origin !== message.origin) return;
-        void session.defaultSession.resolveProxy(url.origin).catch(() => null).then(route => {
-          if (this.generation === currentGen && child.connected) child.send({ type: "network.proxy.resolved", id: message.id, route }, () => {});
-        });
+        void (app.isReady() ? Promise.resolve() : app.whenReady())
+          .then(() => session.defaultSession.resolveProxy(url.origin))
+          .catch(() => null)
+          .then(route => {
+            if (this.generation === currentGen && child.connected) child.send({ type: "network.proxy.resolved", id: message.id, route }, () => {});
+          });
       } else if (host && (message.type === "terminal-host.exec" || message.type === "terminal-host.cancel")) {
         if (message.type === "terminal-host.exec" && (typeof message.command !== "string" || typeof message.cwd !== "string")) return;
         host.shell(child, message, response => {

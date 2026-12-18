@@ -22,24 +22,35 @@ export function sendHistory(services: Services, sessionId: string, requestId: st
     if (row.runId && row.model && !runModelById.has(row.runId)) runModelById.set(row.runId, row.model);
   }
   const live = !beforeMessageId && activeRun ? liveAssistantByRun.get(activeRun.id) : undefined;
+  const coveredTools = page ? new Map<string, Set<string>>() : undefined;
+  const messages = history.map((m) => {
+    const parsed = m.communication ? JSON.parse(m.communication) as AgentCommunicationInfo : undefined;
+    const fallbackModel = parsed?.fromId.startsWith("schedule:") && !parsed.model
+      ? m.model ?? (m.runId ? runModelById.get(m.runId) : undefined)
+      : undefined;
+    const parts = m.parts ? JSON.parse(m.parts) as AssistantMessagePart[] : undefined;
+    if (coveredTools && m.runId && parts?.length) {
+      let ids = coveredTools.get(m.runId);
+      for (const part of parts) {
+        if (part.type !== "tool-call" || part.args === undefined || part.result === undefined) continue;
+        if (!ids) { ids = new Set<string>(); coveredTools.set(m.runId, ids); }
+        ids.add(part.toolCallId);
+      }
+    }
+    return {
+      id: m.id, sessionId: m.sessionId, runId: m.runId ?? undefined,
+      role: m.role, content: m.content,
+      quote: m.quote ? JSON.parse(m.quote) as MessageQuoteInfo : undefined,
+      communication: parsed ? (fallbackModel ? { ...parsed, model: fallbackModel } : parsed) : undefined,
+      parts,
+      attachments: m.attachments ? JSON.parse(m.attachments) : undefined,
+      model: m.model ?? undefined, goalId: m.goalId ?? undefined, createdAt: m.createdAt,
+    };
+  });
   sendEvent({
     type: "session.messages", requestId, sessionId,
-    ...(page ? { page: { hasMore: page.hasMore, beforeMessageId, reset, ...historyRelated(services, sessionId, sessionRuns) } } : {}),
-    messages: history.map((m) => {
-      const parsed = m.communication ? JSON.parse(m.communication) as AgentCommunicationInfo : undefined;
-      const fallbackModel = parsed?.fromId.startsWith("schedule:") && !parsed.model
-        ? m.model ?? (m.runId ? runModelById.get(m.runId) : undefined)
-        : undefined;
-      return {
-        id: m.id, sessionId: m.sessionId, runId: m.runId ?? undefined,
-        role: m.role, content: m.content,
-        quote: m.quote ? JSON.parse(m.quote) as MessageQuoteInfo : undefined,
-        communication: parsed ? (fallbackModel ? { ...parsed, model: fallbackModel } : parsed) : undefined,
-        parts: m.parts ? JSON.parse(m.parts) as AssistantMessagePart[] : undefined,
-        attachments: m.attachments ? JSON.parse(m.attachments) : undefined,
-        model: m.model ?? undefined, goalId: m.goalId ?? undefined, createdAt: m.createdAt,
-      };
-    }),
+    ...(page ? { page: { hasMore: page.hasMore, beforeMessageId, reset, ...historyRelated(services, sessionId, sessionRuns, coveredTools) } } : {}),
+    messages,
     compactions,
     ...(activeRun && live ? { streaming: { runId: activeRun.id, content: live.content, parts: live.parts, messageSequence: live.messageSequence, sequence: live.sequence } } : {}),
   });

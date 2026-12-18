@@ -1,0 +1,37 @@
+/* Server picker: wide, fixed height so search does not resize it; groups as labelled sections of tiles. */
+.nested-dialog.server-picker { width: 780px; height: min(640px, calc(100dvh - 48px)); }
+.server-picker .nested-dialog-body { flex: 1; min-height: 0; gap: 12px; padding-bottom: 0; overflow: hidden; }
+.server-picker > footer { justify-content: space-between; }
+
+.server-picker-search { display: flex; flex: none; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted-foreground); transition: border-color .15s ease; }
+.server-picker-search:focus-within { border-color: var(--ring); }
+.server-picker-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--foreground); font-size: 13px; }
+
+.server-picker-list { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 6px; margin: 0 -8px; padding: 2px 8px 16px; overflow-y: auto; }
+.server-picker-section > header { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 2px 0 0; border-radius: 8px; }
+.server-picker-section > header:hover { background: color-mix(in srgb, var(--q-hover) 60%, transparent); }
+.server-picker-trigger { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0 6px; border: 0; background: transparent; color: var(--foreground); text-align: left; cursor: pointer; }
+.server-picker-trigger:disabled { cursor: default; }
+.server-picker-chevron { flex: none; color: var(--muted-foreground); transition: transform .18s ease; }
+.server-picker-section[data-state="open"] .server-picker-chevron { transform: rotate(90deg); }
+.server-picker-section h3 { margin: 0; overflow: hidden; color: var(--foreground); font-size: 12.5px; font-weight: var(--q-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.server-picker-all { flex: none; padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); font-size: 12px; cursor: pointer; transition: color .15s ease, background .15s ease; }
+.server-picker-all:hover { background: var(--q-surface-muted); color: var(--foreground); }
+.server-picker-content { overflow: hidden; }
+.server-picker-content[data-state="open"] { animation: server-folder-open .2s ease-out; }
+.server-picker-content[data-state="closed"] { animation: server-folder-close .16s ease-in; }
+.server-picker-content > .server-picker-grid { padding: 6px 0 10px; }
+.server-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+
+.server-pick { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 11px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--q-surface); color: var(--foreground); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.server-pick:hover { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); }
+.server-pick.is-selected { border-color: color-mix(in srgb, var(--primary) 70%, var(--border)); background: color-mix(in srgb, var(--primary) 8%, var(--q-surface)); }
+.server-pick-check { display: grid; flex: none; place-items: center; width: 16px; height: 16px; margin-top: 1px; border: 1px solid color-mix(in srgb, var(--foreground) 30%, transparent); border-radius: 5px; color: var(--primary-foreground); transition: background .15s ease, border-color .15s ease; }
+.server-pick.is-selected .server-pick-check { border-color: var(--primary); background: var(--primary); }
+.server-pick-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
+.server-pick-text strong { display: flex; align-items: center; gap: 7px; overflow: hidden; font-size: 13px; font-weight: var(--q-weight-medium); line-height: 18px; white-space: nowrap; }
+.server-pick-text small { overflow: hidden; color: var(--muted-foreground); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.server-pick-text small.is-mono { color: color-mix(in srgb, var(--foreground) 72%, transparent); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
+
+.server-picker-summary { color: var(--muted-foreground); font-size: 12px; }
+.server-picker-empty { margin: 0; padding: 24px 0; color: var(--muted-foreground); font-size: 13px; text-align: center; }

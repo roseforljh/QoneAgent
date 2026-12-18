@@ -11,7 +11,10 @@ const record = (entry: Record<string, unknown>) => {
 };
 
 record({ event: "start", pid: process.pid });
-const server = new McpServer({ name: "qone-test-mcp", version: "1.0.0" });
+const server = new McpServer(
+  { name: "qone-test-mcp", version: "1.0.0" },
+  process.env.QONE_MCP_TEST_INSTRUCTIONS ? { instructions: process.env.QONE_MCP_TEST_INSTRUCTIONS } : undefined,
+);
 
 const echoTool = server.registerTool("echo", {
   description: "Echo text and a structured payload",

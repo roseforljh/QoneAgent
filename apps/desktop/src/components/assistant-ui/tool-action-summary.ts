@@ -35,6 +35,8 @@ const OPERATION_LABELS = new Map<string, readonly [MessageKey, MessageKey]>([
   ["inspect_subagent", ["chat.toolReadingSubagent", "chat.toolReadSubagent"]],
   ["control_subagent", ["chat.toolControllingSubagent", "chat.toolControlledSubagent"]],
   ["wait_subagent", ["chat.toolWaitingSubagent", "chat.toolWaitedSubagent"]],
+  ["project_sessions", ["peer.listing", "peer.listed"]],
+  ["message_session", ["peer.messaging", "peer.messageTo"]],
   [ACTIVITY_TITLE_TOOL, ["chat.toolUpdatingStageTitle", "chat.toolUpdatedStageTitle"]],
   ["read", ["chat.toolReading", "chat.toolRead"]],
   ["read_file", ["chat.toolReading", "chat.toolRead"]],

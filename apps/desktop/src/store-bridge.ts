@@ -68,9 +68,11 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
   registerSessionPrefetcher((sessionId) => requestSessionMessages(sessionId, true));
 
   const pager = createSessionPager();
+  let bootPrefetched = false;
   const receive = (payload: RuntimeEvent | RuntimeEvent[] | string) => {
     for (const raw of runtimeEvents(payload)) {
       if (raw.type === "runtime.exited") {
+      bootPrefetched = false;
       pager.reset();
       cancelDeferredHandshakeCommands();
       clearSessionPrefetchState();
@@ -212,8 +214,11 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         eventStore.setState({ connected: true, runtimeCapabilities: msg.capabilities ?? [], ...(msg.compaction ?? {}) });
         retrySideConversationTransfers();
         pager.start(useStore.getState());
-        s.send({ type: "workspace.list", requestId: rid() });
-        s.send({ type: "model.list", requestId: rid() });
+        if (!bootPrefetched) {
+          s.send({ type: "workspace.list", requestId: rid() });
+          s.send({ type: "model.list", requestId: rid() });
+        }
+        bootPrefetched = false;
         scheduleDeferredHandshakeCommands({
           send: (command) => s.send(command),
           rid,
@@ -1036,9 +1041,14 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
     }
   };
   const ready = listen<RuntimeEvent | RuntimeEvent[] | string>("runtime-event", (event) => receive(event.payload));
-  void ready
-    .then(() => useStore.getState().send({ type: "ping", requestId: rid() }))
-    .catch((error) => {
+  void ready.then(() => {
+    const store = useStore.getState();
+    // 冷启动随 ping 并发预发 workspace.list 与 model.list，减少一轮串行 IPC 往返。
+    bootPrefetched = true;
+    void store.send({ type: "ping", requestId: rid() });
+    void store.send({ type: "workspace.list", requestId: rid() });
+    void store.send({ type: "model.list", requestId: rid() });
+  }).catch((error) => {
       wired = false;
       console.error("runtime listener setup failed", error);
     });

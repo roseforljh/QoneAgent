@@ -957,18 +957,19 @@ function flushNow(sessionId = useStore.getState().currentSessionId) {
   if (!buffer) return;
   clearDelta(sessionId);
   const { text, reasoning, tools } = buffer;
-  sessionStore(useStore, sessionId).setState((st) => ({
-    streaming: st.streaming + text,
-    streamingParts: reasoning && st.activeMessageSequence !== undefined
-      ? applyReasoningDelta(st.streamingParts, reasoning, st.activeMessageSequence) : st.streamingParts,
-    ...(tools ? {
-      toolCalls: st.toolCalls.map((call) => {
-        const pending = tools.get(call.toolCallId);
-        return pending && call.runId === pending.runId && (call.status === "running" || call.status === "waiting")
-          ? { ...call, status: "running" as const, result: pending.update, serverOperation: serverOperationInfo(pending.update) ?? call.serverOperation } : call;
-      }),
-    } : {}),
-  }));
+  sessionStore(useStore, sessionId).setState((st) => {
+    const streaming = text ? st.streaming + text : st.streaming;
+    const streamingParts = reasoning && st.activeMessageSequence !== undefined ? applyReasoningDelta(st.streamingParts, reasoning, st.activeMessageSequence) : st.streamingParts;
+    let changed = false;
+    const toolCalls = tools ? st.toolCalls.map((call) => {
+      const pending = tools.get(call.toolCallId);
+      if (!pending || call.runId !== pending.runId || (call.status !== "running" && call.status !== "waiting")) return call;
+      changed = true;
+      return { ...call, status: "running" as const, result: pending.update, serverOperation: serverOperationInfo(pending.update) ?? call.serverOperation };
+    }) : st.toolCalls;
+    const nextTools = changed ? toolCalls : st.toolCalls;
+    return streaming === st.streaming && streamingParts === st.streamingParts && nextTools === st.toolCalls ? st : { streaming, streamingParts, ...(changed ? { toolCalls } : {}) };
+  });
 }
 function clearDelta(sessionId = useStore.getState().currentSessionId) {
   if (!sessionId) return;

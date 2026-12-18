@@ -69,7 +69,7 @@ export function assistantPartsFromPiMessage(payload: unknown, messageSequence: n
 /** Keep provider reasoning separate from answer text, including interrupted turns. */
 export function applyReasoningDelta(parts: readonly AssistantMessagePart[], payload: unknown, messageSequence: number): AssistantMessagePart[] {
   const event = asRecord(payload);
-  if (!event || (event.complete !== true && (typeof event.delta !== "string" || !event.delta))) return parts.slice();
+  if (!event || (event.complete !== true && (typeof event.delta !== "string" || !event.delta))) return parts as AssistantMessagePart[];
   const delta = typeof event.delta === "string" ? event.delta : "";
   const contentIndex = typeof event.contentIndex === "number" ? event.contentIndex : undefined;
   let index = -1;
@@ -80,7 +80,7 @@ export function applyReasoningDelta(parts: readonly AssistantMessagePart[], payl
       break;
     }
   }
-  if (index < 0) return delta ? [...parts, { type: "reasoning", text: delta, messageSequence, contentIndex, ...(event.complete === true ? { complete: true } : {}) }] : parts.slice();
+  if (index < 0) return delta ? [...parts, { type: "reasoning", text: delta, messageSequence, contentIndex, ...(event.complete === true ? { complete: true } : {}) }] : parts as AssistantMessagePart[];
   const next = parts.slice();
   const existing = next[index]! as Extract<AssistantMessagePart, { type: "reasoning" }>;
   next[index] = { ...existing, text: existing.text + delta, ...(event.complete === true ? { complete: true } : {}) };
@@ -93,7 +93,7 @@ export function applyAssistantToolEvent(
   payload: unknown,
 ): AssistantMessagePart[] {
   const event = asRecord(payload);
-  if (typeof event?.toolCallId !== "string") return parts.slice();
+  if (typeof event?.toolCallId !== "string") return parts as AssistantMessagePart[];
   const targetId = event.toolCallId;
   let matched = false;
   let next: AssistantMessagePart[] | undefined;
@@ -106,5 +106,5 @@ export function applyAssistantToolEvent(
       ? { ...part, toolName: typeof event.toolName === "string" ? event.toolName : part.toolName, args: event.args ?? event.input ?? part.args }
       : { ...part, result: persistedToolResult(event.result ?? event.content), isError: type === "tool.failed" || event.isError === true };
   }
-  return matched ? next! : parts.slice();
+  return matched ? next! : parts as AssistantMessagePart[];
 }

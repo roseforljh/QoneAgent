@@ -368,62 +368,76 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
         ) {
           const isActiveRun = !ev.runId || ev.runId === eventStore.getState().activeRunId;
           if (isActiveRun || ev.sourceSubagentId) flushNow(ev.sessionId);
-          eventStore.setState(st => ({ toolCalls: st.toolCalls.map(call => call.runId === ev.runId && (call.status === "running" || call.status === "waiting")
-            ? { ...call, status: ev.type === "agent.completed" ? "failed" : "cancelled", completedAt: ev.timestamp } : call) }));
-          if (ev.sourceSubagentId) return;
+          if (ev.sourceSubagentId) {
+            eventStore.setState((st) => ({
+              toolCalls: st.toolCalls.map((call) => call.runId === ev.runId && (call.status === "running" || call.status === "waiting")
+                ? { ...call, status: ev.type === "agent.completed" ? "failed" : "cancelled", completedAt: ev.timestamp } : call),
+            }));
+            return;
+          }
           const completedMessage = p?.message;
-          if (
+          const appendedMessage = (
             completedMessage &&
             typeof completedMessage === "object" &&
             typeof (completedMessage as { id?: unknown }).id === "string" &&
             typeof (completedMessage as { content?: unknown }).content === "string"
-          ) {
-            const message = completedMessage as { id: string; role?: string; content: string; parts?: AssistantMessagePart[]; runId?: string; createdAt?: number; communication?: AgentCommunicationInfo };
-            eventStore.setState((st) => ({
-              messages: st.messages.some((item) => item.id === message.id)
-                ? st.messages
-                : [...st.messages, {
-                    id: message.id,
-                    role: message.role ?? "assistant",
-                    content: message.content,
-                    parts: message.parts,
-                    runId: message.runId,
-                    createdAt: message.createdAt,
-                    communication: message.communication,
-                  }],
-            }));
+          ) ? completedMessage as { id: string; role?: string; content: string; parts?: AssistantMessagePart[]; runId?: string; createdAt?: number; communication?: AgentCommunicationInfo } : undefined;
+          if (ev.runId && ev.sessionId) finishStopRequest(ev.sessionId, ev.runId);
+          const sessionId = ev.sessionId ?? eventStore.getState().currentSessionId;
+          if (isActiveRun && sessionId) for (const pending of pendingAgentRuns.values()) {
+            if (pending.sessionId === sessionId && (!pending.runId || pending.runId === ev.runId)) pending.completed = true;
           }
-          if (ev.type === "agent.failed" && isActiveRun) {
-            eventStore.setState((st) => {
-              const userMessage = lastUserTurn(st.messages);
-              return userMessage && st.currentSessionId ? {
+          const terminalRunStatus = ev.type === "agent.completed" ? "completed" : ev.type === "agent.cancelled" ? "cancelled" : "failed";
+          const completedAt = Date.now();
+          // 合并单次终态更新为一次原子 setState，消除完成时连续多次整树重渲与状态浅拷贝。
+          eventStore.setState((st) => {
+            const nextToolCalls: ToolCall[] = st.toolCalls.map((call) => call.runId === ev.runId && (call.status === "running" || call.status === "waiting")
+              ? { ...call, status: ev.type === "agent.completed" ? "failed" : "cancelled", completedAt: ev.timestamp } : call);
+            const nextMessages = appendedMessage && !st.messages.some((item) => item.id === appendedMessage.id)
+              ? [...st.messages, {
+                  id: appendedMessage.id,
+                  role: appendedMessage.role ?? "assistant",
+                  content: appendedMessage.content,
+                  parts: appendedMessage.parts,
+                  runId: appendedMessage.runId,
+                  createdAt: appendedMessage.createdAt,
+                  communication: appendedMessage.communication,
+                }]
+              : st.messages;
+            let errorPatch: Partial<typeof st> = {};
+            if (ev.type === "agent.failed" && isActiveRun) {
+              const userMessage = lastUserTurn(nextMessages);
+              errorPatch = userMessage && st.currentSessionId ? {
                 chatRunError: {
                   sessionId: st.currentSessionId,
                   userMessageId: userMessage.id,
                   detail: typeof p?.message === "string" ? p.message : "",
                 },
               } : { lastError: typeof p?.message === "string" ? p.message : "Agent failed" };
-            });
-          }
-          if (ev.runId) {
-            if (ev.sessionId) finishStopRequest(ev.sessionId, ev.runId);
-            const status = ev.type === "agent.completed" ? "completed" : ev.type === "agent.cancelled" ? "cancelled" : "failed";
-            eventStore.setState((st) => ({ runs: st.runs.map((run) => run.id === ev.runId ? { ...run, status, completedAt: Date.now() } : run) }));
-          }
-          const sessionId = ev.sessionId ?? eventStore.getState().currentSessionId;
-          if (isActiveRun && sessionId) for (const pending of pendingAgentRuns.values()) {
-            if (pending.sessionId === sessionId && (!pending.runId || pending.runId === ev.runId)) pending.completed = true;
-          }
-          if (isActiveRun) {
-            eventStore.setState((st) => ({ streaming: "", streamingParts: [], activeMessageSequence: undefined, preparedToolCallIds: [], waitingSubagents: [], running: false, activeRunId: undefined, executionPhase: undefined, approvals: [], runningSessionIds: ev.sessionId ? st.runningSessionIds.filter((id) => id !== ev.sessionId) : st.runningSessionIds }));
-          }
-          if (ev.sessionId) {
-            eventStore.setState((st) => ({ completedSessionIds: st.completedSessionIds.includes(ev.sessionId!) ? st.completedSessionIds : [...st.completedSessionIds, ev.sessionId!] }));
-          }
-          if (ev.type === "agent.cancelled") {
-            const cancelledSessionId = ev.sessionId ?? eventStore.getState().currentSessionId;
-            eventStore.setState((st) => ({ titleGeneratingSessionIds: st.titleGeneratingSessionIds.filter((id) => id !== cancelledSessionId) }));
-          }
+            }
+            return {
+              toolCalls: nextToolCalls,
+              messages: nextMessages,
+              ...errorPatch,
+              ...(ev.runId ? { runs: st.runs.map((run) => run.id === ev.runId ? { ...run, status: terminalRunStatus, completedAt } : run) } : {}),
+              ...(isActiveRun ? {
+                streaming: "",
+                streamingParts: [],
+                activeMessageSequence: undefined,
+                preparedToolCallIds: [],
+                waitingSubagents: [],
+                running: false,
+                activeRunId: undefined,
+                executionPhase: undefined,
+                approvals: [],
+                runningSessionIds: ev.sessionId ? st.runningSessionIds.filter((id) => id !== ev.sessionId) : st.runningSessionIds,
+              } : {}),
+              ...(ev.sessionId && !st.completedSessionIds.includes(ev.sessionId) ? { completedSessionIds: [...st.completedSessionIds, ev.sessionId] } : {}),
+              ...(ev.type === "agent.cancelled" ? {
+                titleGeneratingSessionIds: st.titleGeneratingSessionIds.filter((id) => id !== (ev.sessionId ?? st.currentSessionId)),
+              } : {}),
+            };
+          });
           if (sessionId) {
             const state = eventStore.getState();
             requestSessionMessages(sessionId);

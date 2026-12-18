@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
 import { Popover } from "radix-ui";
 import { openPath } from "../../lib/desktop-bridge";
 import { motion, useMotionValueEvent, useReducedMotion } from "motion/react";
@@ -80,13 +80,13 @@ const isDockView = (value: unknown): value is DockView =>
 
 const rid = () => crypto.randomUUID();
 
-export function WorkspaceDock({ scopeKey, scopeActive, sessionId, workspaceId, onViewChange, onTabsChange }: {
+export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive, sessionId, workspaceId, onViewChange, onTabsChange }: {
   scopeKey: string;
   scopeActive: boolean;
   sessionId?: string;
   workspaceId?: string;
   onViewChange?: (view: DockView | undefined) => void;
-  onTabsChange?: (hasTabs: boolean) => void;
+  onTabsChange?: (scopeKey: string, hasTabs: boolean, sessionId?: string, workspaceId?: string) => void;
 }) {
   const { t } = useLocale();
   const workspaces = useStore((state) => state.workspaces);
@@ -110,7 +110,7 @@ export function WorkspaceDock({ scopeKey, scopeActive, sessionId, workspaceId, o
   const openTabsRef = useRef(openTabs);
   openTabsRef.current = openTabs;
   useLayoutEffect(() => onViewChange?.(view), [view, onViewChange]);
-  useEffect(() => onTabsChange?.(openTabs.length > 0), [openTabs.length, onTabsChange]);
+  useEffect(() => onTabsChange?.(scopeKey, openTabs.length > 0, sessionId, workspaceId), [scopeKey, openTabs.length, sessionId, workspaceId, onTabsChange]);
   useEffect(() => {
     if (!serversLoaded) return;
     const removed = openTabsRef.current.filter(tab => tab.serverId && !servers.some(server => server.id === tab.serverId));
@@ -727,4 +727,4 @@ export function WorkspaceDock({ scopeKey, scopeActive, sessionId, workspaceId, o
       </Popover.Portal>
     </Popover.Root>
   );
-}
+});

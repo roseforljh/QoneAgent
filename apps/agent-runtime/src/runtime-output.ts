@@ -35,7 +35,7 @@ export function createRuntimeOutput(options: {
   const flush = () => {
     cancel?.(); cancel = undefined;
     if (!pending.length) return;
-    const batch = pending.map(({ message, chunks }) => chunks.length === 1 ? message
+    const batch = pending.map(({ message, chunks }) => chunks.length <= 1 ? message
       : { ...message, event: { ...message.event, payload: { ...(message.event.payload as object), delta: chunks.join("") } } });
     pending = [];
     options.write(encode(batch));
@@ -47,7 +47,33 @@ export function createRuntimeOutput(options: {
       if (messages.length) options.write(encode(messages));
     },
     send(message: RuntimeEvent) {
-      if (message.type !== "agent.event" || (message.event.type !== "message.delta" && message.event.type !== "message.reasoning.delta")) {
+      if (message.type !== "agent.event") {
+        flush(); options.write(encode(message)); return;
+      }
+      const eventType = message.event.type;
+      if (eventType === "tool.updated") {
+        const toolCallId = (message.event.payload as { toolCallId?: unknown } | undefined)?.toolCallId;
+        if (typeof toolCallId === "string" && toolCallId) {
+          // 实时工具更新为覆盖快照：同一批处理窗口内仅保留每个工具调用的最新状态，避免高频输出击穿 IPC。
+          let matched: { message: StreamEvent; chunks: string[] } | undefined;
+          for (let i = pending.length - 1; i >= 0; i--) {
+            const entry = pending[i]!;
+            const prev = entry.message.event;
+            if (prev.type === "tool.updated" && prev.sessionId === message.event.sessionId
+              && prev.runId === message.event.runId && prev.scope === message.event.scope
+              && (prev.payload as { toolCallId?: unknown } | undefined)?.toolCallId === toolCallId) {
+              matched = entry;
+              break;
+            }
+          }
+          if (matched) matched.message = message;
+          else pending.push({ message, chunks: [] });
+          if (pending.length >= options.maxEvents) flush();
+          else if (!cancel) cancel = schedule(flush, options.intervalMs);
+          return;
+        }
+      }
+      if (eventType !== "message.delta" && eventType !== "message.reasoning.delta") {
         flush(); options.write(encode(message)); return;
       }
       // Concurrent runs interleave their tokens; merge into this run's latest

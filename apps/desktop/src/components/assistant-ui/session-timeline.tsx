@@ -1,6 +1,6 @@
 import { useConversationStore } from "../../lib/conversation-context";
-import { CodexBoltIcon as BoltIcon, CodexBrowserIcon as BrowserIcon, CodexFileSearchIcon as FileSearchIcon, CodexPenLineIcon as PenLineIcon, CodexSearchIcon as SearchIcon, CodexTerminalIcon as TerminalIcon, CodexWrenchIcon as WrenchIcon, type ExecutionIcon } from "./execution-icons";
-import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useState, type FC } from "react";
+import { CodexBoltIcon as BoltIcon, CodexBrowserIcon as BrowserIcon, CodexChatBubblesIcon as ChatBubblesIcon, CodexFileSearchIcon as FileSearchIcon, CodexPenLineIcon as PenLineIcon, CodexSearchIcon as SearchIcon, CodexTerminalIcon as TerminalIcon, CodexWrenchIcon as WrenchIcon, type ExecutionIcon } from "./execution-icons";
+import { lazy, memo, Suspense, useDeferredValue, useEffect, useMemo, useState, type FC } from "react";
 import { MessagePrimitive, useAuiState, type PartState } from "@assistant-ui/react";
 import {
   ToolTimeline,
@@ -21,6 +21,7 @@ import { ACTIVITY_TITLE_TOOL, toolFileChanges, type McpServerInfo, type Subagent
 import { selectActiveToolIndex } from "./tool-timeline-state";
 import { isSubagentTool, shouldRenderSubagentTool, subagentForTool } from "./subagent-navigation";
 import { SubagentToolCall } from "./subagent-tool-call";
+import { isPeerSessionTool, PeerSessionToolCall } from "./peer-session-tool-call";
 import { failureResult, toolFileActivities } from "./file-change-activity-data";
 import { FileChangeActivityRow } from "./file-change-activity";
 import { integrationIcon, toolIntegration, type ToolIntegration } from "./tool-integration";
@@ -30,7 +31,7 @@ import { Reasoning } from "./reasoning";
 import { useReasoningPreview } from "./reasoning-preview";
 import { ContextCompactionMarker } from "./context-compaction-marker";
 import { InlineAgentMessage } from "./agent-communication";
-import { messageById, toolCallById } from "../../lib/store-indexes";
+import { createPartToolsSelector, messageById, toolCallById } from "../../lib/store-indexes";
 import { backgroundJobLink, backgroundJobLinks } from "../../lib/background-job-links";
 import { BackgroundJobRow } from "./background-job-view";
 import { isBuiltInBrowserTool, nestedBrowserActivitiesByParent } from "../../lib/browser-navigation";
@@ -70,6 +71,8 @@ const TOOL_META: Record<string, ToolMeta> = {
   inspect_subagent: { verb: { zh: "读取子代理结果", en: "Read subagent result" }, icon: FileSearchIcon },
   control_subagent: { verb: { zh: "操作子代理", en: "Control subagent" }, icon: WrenchIcon },
   wait_subagent: { verb: { zh: "等待子代理", en: "Wait for subagent" }, icon: WrenchIcon },
+  project_sessions: { verb: { zh: "查看其他会话", en: "Check conversations" }, icon: ChatBubblesIcon },
+  message_session: { verb: { zh: "给会话发消息", en: "Message conversation" }, icon: ChatBubblesIcon },
   [ACTIVITY_TITLE_TOOL]: { verb: { zh: "更新执行阶段", en: "Update execution stage" }, icon: WrenchIcon },
   read: { verb: { zh: "读取", en: "Read" }, icon: FileSearchIcon },
   write: { verb: { zh: "写入", en: "Write" }, icon: PenLineIcon },
@@ -167,6 +170,7 @@ const ToolCallEntry: FC<ToolCallEntryProps> = (props) => {
   const job = backgroundJobLink(call?.args, call?.result) ?? backgroundJobLink(part.args, part.result);
   if (part.toolName === "finalize_response") return null;
   if (isSubagentTool(part.toolName)) return <SubagentToolCall {...props} />;
+  if (isPeerSessionTool(part.toolName)) return <PeerSessionToolCall {...props} />;
   if (isBuiltInBrowserTool(part.toolName)) return <BrowserToolCall {...props} />;
   if (job) return <BackgroundJobRow jobId={job.id} command={job.command} showIcon={showIcon} shimmer={props.shimmer} />;
   if (isFileReadTool(part.toolName) || (part.toolName === "qone_media_extract_audio" && extractFileReadTarget(part.toolName, call?.args ?? part.args, call?.result ?? part.result))) {
@@ -240,7 +244,7 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
       query={partiallyApplied ? "" : step.chip}
       fullTarget={partiallyApplied ? undefined : step.fullTarget}
       stat={stat && (stat.added > 0 || stat.removed > 0) ? stat : undefined}
-      request={formatToolPayload(call?.argsText || part.argsText || part.args)}
+      request={formatToolPayload(call?.argsText || call?.args || part.argsText || part.args)}
       resultHasOwnFrame={visiblePresentation !== undefined && visiblePresentation.kind !== "text"}
       result={<>
         <MediaExecutionInfo toolName={part.toolName} result={result} call={call} locale={locale} />
@@ -263,7 +267,12 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   return partiallyApplied ? <div className="flex min-w-0 flex-1 flex-col gap-2">{fileRows}{toolCall}</div> : toolCall;
 };
 
-export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activityRanges?: readonly AssistantPartRange[]; title?: string; awaitingNext?: boolean; awaitingLabel?: string }> = ({ startIndex, endIndex, activityRanges, title, awaitingNext = false, awaitingLabel }) => {
+const EMPTY_TIMELINE_MESSAGES: readonly { runId?: string; parts?: readonly { type: string; toolCallId?: string; toolName?: string }[] }[] = [];
+const EMPTY_TIMELINE_SUBAGENTS: readonly SubagentRunInfo[] = [];
+const EMPTY_PREPARED_IDS: readonly string[] = [];
+const EMPTY_PREPARED_SET: ReadonlySet<string> = new Set();
+
+const SessionTimelineImpl: FC<{ startIndex: number; endIndex: number; activityRanges?: readonly AssistantPartRange[]; title?: string; awaitingNext?: boolean; awaitingLabel?: string }> = ({ startIndex, endIndex, activityRanges, title, awaitingNext = false, awaitingLabel }) => {
   const { locale, t } = useLocale();
   // Running and completed keep separate choices, but the lane must follow the
   // turn, not the momentary tool state. Switching lanes whenever one tool
@@ -277,14 +286,21 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
   const parts = useAuiState((state) => state.message.parts);
   const messageId = useAuiState((state) => state.message.id);
   const messageRunning = useAuiState((state) => state.message.status?.type === "running");
-  const liveToolCalls = useConversationStore((state) => state.toolCalls);
-  const conversationMessages = useConversationStore((state) => state.messages);
-  const subagents = useConversationStore((state) => state.subagents);
-  const sessionId = useConversationStore((state) => state.currentSessionId);
+  const rangeParts = useMemo(() => parts.slice(startIndex, endIndex), [parts, startIndex, endIndex]);
+  const hasSubagentPart = useMemo(
+    () => rangeParts.some((part) => part.type === "tool-call" && isSubagentTool(part.toolName)),
+    [rangeParts],
+  );
+  const selectRangeTools = useMemo(createPartToolsSelector, []);
+  // 仅订阅当前工具区间内的工具记录，避免流式 tool.updated 触发全部历史工具组雪崩重渲染。
+  const liveToolCalls = useConversationStore((state) => selectRangeTools(state.toolCalls, rangeParts));
+  const conversationMessages = useConversationStore((state) => hasSubagentPart ? state.messages : EMPTY_TIMELINE_MESSAGES);
+  const subagents = useConversationStore((state) => hasSubagentPart ? state.subagents : EMPTY_TIMELINE_SUBAGENTS);
+  const sessionId = useConversationStore((state) => hasSubagentPart ? state.currentSessionId : undefined);
   const parentRunId = useConversationStore((state) => messageId === "streaming" ? state.activeRunId : messageById(state.messages, messageId)?.runId);
   const mcpServers = useConversationStore((state) => state.mcpServers);
-  const preparedToolCallIds = useConversationStore((state) => state.preparedToolCallIds);
-  const preparedIds = useMemo(() => new Set(preparedToolCallIds), [preparedToolCallIds]);
+  const preparedToolCallIds = useConversationStore((state) => messageRunning ? state.preparedToolCallIds : EMPTY_PREPARED_IDS);
+  const preparedIds = useMemo(() => preparedToolCallIds.length ? new Set(preparedToolCallIds) : EMPTY_PREPARED_SET, [preparedToolCallIds]);
   const liveCallsById = useMemo(
     () => new Map(liveToolCalls.map((call) => [call.toolCallId, call])),
     [liveToolCalls],
@@ -402,6 +418,8 @@ export const SessionTimeline: FC<{ startIndex: number; endIndex: number; activit
     />
   );
 };
+
+export const SessionTimeline = memo(SessionTimelineImpl);
 
 export const GenerativeUIPresentation: FC<{ index: number }> = ({ index }) => {
   const part = useAuiState((state) => state.message.parts[index]);

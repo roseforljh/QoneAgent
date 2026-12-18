@@ -42,10 +42,13 @@ test("scroll and streamed height updates use observer geometry without synchrono
     height = 500;
     resizeCallback([{ target: blocks[0]!, borderBoxSize: [{ blockSize: 200 }] }] as ResizeObserverEntry[], {} as ResizeObserver);
     expect(updates.at(-1)).toEqual({ activeId: "b", visibleIds: ["a", "b", "c"] });
+    const beforeStreamUpdates = updates.length;
     for (let index = 0; index < 200; index++) {
       height++; resizeCallback([{ target: blocks[3]!, borderBoxSize: [{ blockSize: 101 + index }] }] as ResizeObserverEntry[], {} as ResizeObserver);
       viewport.dispatchEvent(new dom.window.Event("scroll"));
     }
+    // 流式高度持续增长但未跨越消息边界时应去重，不再触发数百次无效状态回调。
+    expect(updates.length - beforeStreamUpdates).toBeLessThanOrEqual(2);
     expect(rectangles).toBe(0); expect(queries).toBe(1);
     blocks[0]!.remove(); rail.refresh();
     expect(intersections.has(blocks[0]!)).toBe(false); expect(resizes.has(blocks[0]!)).toBe(false);

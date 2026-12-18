@@ -7,8 +7,8 @@ import { acquireNativeOverlayLock } from "../../lib/dock-browser-session";
 import "./nested-dialog.css";
 
 /** Settings closes on Escape; a nested dialog must only close itself. */
-export function NestedDialog({ open, onOpenChange, title, description, children, footer, wide, focusContent }: {
-  open: boolean; onOpenChange: (open: boolean) => void; title: ReactNode; description?: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean; focusContent?: boolean;
+export function NestedDialog({ open, onOpenChange, title, description, children, footer, wide, focusContent, className }: {
+  open: boolean; onOpenChange: (open: boolean) => void; title: ReactNode; description?: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean; focusContent?: boolean; className?: string;
 }) {
   const { t } = useLocale();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -17,7 +17,7 @@ export function NestedDialog({ open, onOpenChange, title, description, children,
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="nested-dialog-overlay" />
-        <Dialog.Content ref={contentRef} tabIndex={-1} className={cn("nested-dialog", wide && "is-wide")}
+        <Dialog.Content ref={contentRef} tabIndex={-1} className={cn("nested-dialog", wide && "is-wide", className)}
           onOpenAutoFocus={focusContent ? (event) => { event.preventDefault(); contentRef.current?.focus(); } : undefined}
           onEscapeKeyDown={(event) => event.stopPropagation()} aria-describedby={undefined}>
           <header>

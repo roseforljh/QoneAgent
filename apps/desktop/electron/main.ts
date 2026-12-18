@@ -264,15 +264,38 @@ function createMainWindow(): AppWindow {
     if (isMainFrame && !isInPlace) browserDock.setUnderlay(false);
   });
 
-  // 渲染进程崩溃（如内存耗尽）后视图只剩背景色，重新加载界面；会话数据在运行时进程里，不受影响。
-  // 刚加载就再次崩溃时不重载，避免死循环。
+  // 渲染进程崩溃（如内存耗尽）或长时间无响应（假死）后自动重载界面；会话数据在运行时进程里，不受影响。
+  // 刚加载就再次触发时不重载，避免死循环。
   let lastLoadAt = Date.now();
+  let unresponsiveTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearUnresponsiveTimer = () => {
+    if (unresponsiveTimer) {
+      clearTimeout(unresponsiveTimer);
+      unresponsiveTimer = undefined;
+    }
+  };
   win.webContents.on("render-process-gone", (_event, details) => {
+    clearUnresponsiveTimer();
     console.error("[window] renderer gone:", details.reason, details.exitCode);
     if (details.reason === "clean-exit" || win.isDestroyed() || Date.now() - lastLoadAt < 10_000) return;
     lastLoadAt = Date.now();
     win.webContents.reload();
   });
+  win.webContents.on("unresponsive", () => {
+    console.error("[window] renderer unresponsive");
+    if (unresponsiveTimer || win.isDestroyed()) return;
+    unresponsiveTimer = setTimeout(() => {
+      unresponsiveTimer = undefined;
+      if (win.isDestroyed() || Date.now() - lastLoadAt < 15_000) return;
+      console.error("[window] renderer stayed unresponsive for 15s, reloading");
+      lastLoadAt = Date.now();
+      win.webContents.reload();
+    }, 15_000);
+  });
+  win.webContents.on("responsive", () => {
+    clearUnresponsiveTimer();
+  });
+  win.on("closed", clearUnresponsiveTimer);
 
   win.webContents.on("did-finish-load", () => {
     win.show();
@@ -330,6 +353,8 @@ function startDesktop(): void {
         terminal.administratorHost = sidecar.administratorHost = host;
       })
     : Promise.resolve();
+  // 在 app.whenReady 之前立即并行拉起 sidecar，把运行时冷启动隐藏在窗口初始化与前端模块加载期间。
+  void sidecar.start(Promise.all([systemPathReady, administratorReady]).then(() => {}), proxyReady);
   app.on("second-instance", () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -383,7 +408,6 @@ function startDesktop(): void {
       restricted: restricted || administratorRequested, systemPathReady, administratorReady, administratorSupported,
     }, updateTrayMenu);
 
-    void sidecar.start(Promise.all([systemPathReady, administratorReady]).then(() => {}), proxyReady);
     mainWindow = createMainWindow();
     createTray();
 
