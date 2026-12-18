@@ -8,11 +8,11 @@ import { cn } from "../../../lib/utils";
 import { sendMemoryCommand, useMemoryStore } from "../../../lib/memory-state";
 import { useLocale } from "../../../localization";
 import { SectionHeader, SettingsPageHeader } from "../settings-chrome";
-import { MemoryAutomaticPreferences, MemoryNotes, MemoryOverview, MemorySummaries, SummaryDialog } from "./memory-panels";
+import { MemoryAutomaticPreferences, MemoryExperiences, MemoryNotes, MemoryOverview, MemorySummaries, SummaryDialog } from "./memory-panels";
 import { MemoryModelSetting } from "./memory-model-setting";
 import "./memory.css";
 
-type Tab = "preferences" | "summaries" | "notes" | "overview";
+type Tab = "preferences" | "summaries" | "experiences" | "notes" | "overview";
 
 export function MemorySection({ onOpenExecution, onResumed }: { onOpenExecution: () => void; onResumed: () => void }) {
   const { t, locale } = useLocale();
@@ -48,6 +48,7 @@ export function MemorySection({ onOpenExecution, onResumed }: { onOpenExecution:
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "preferences", label: t("memory.preferences"), count: preferences.length + automatic.length },
     { id: "summaries", label: t("memory.conversations"), count: state?.summaries.length },
+    { id: "experiences", label: t("memory.experiences"), count: state?.experiences?.length ?? 0 },
     { id: "notes", label: t("memory.notes"), count: notes.length },
     { id: "overview", label: t("memory.overview") },
   ];
@@ -90,6 +91,11 @@ export function MemorySection({ onOpenExecution, onResumed }: { onOpenExecution:
               <p className="memory-hint">{t("memory.summariesDescription")}</p>
               <MemorySummaries summaries={state.summaries} relative={relative} onOpen={setOpenSummary}
                 onDelete={(id) => void run({ type: "memory.summary.delete", id })} />
+            </Tabs.Content>
+            <Tabs.Content value="experiences" className="memory-tab-panel">
+              <p className="memory-hint">{t("memory.experiencesDescription")}</p>
+              <MemoryExperiences experiences={state.experiences ?? []} summaries={state.summaries} workspaces={workspaces} relative={relative} busy={busy}
+                onOpenSummary={setOpenSummary} onDelete={(workspaceId, slug) => run({ type: "memory.experience.delete", workspaceId, slug })} />
             </Tabs.Content>
             <Tabs.Content value="notes" className="memory-tab-panel">
               <p className="memory-hint">{t("memory.notesDescription")}</p>

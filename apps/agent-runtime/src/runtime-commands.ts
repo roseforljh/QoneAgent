@@ -1,11 +1,11 @@
 import { acknowledgeMcpCredentials, applyMcpCredential, connectMcp, mcpServerList } from "./mcp-connections";
-import { runtimeText, runtimeError, runtimeErrorInfo } from "./runtime-localization";
+import { runtimeText, runtimeErrorInfo } from "./runtime-localization";
 import { syncClaudeCode } from "./claude-code/sync";
 import { resendMcpIcons } from "./mcp-icons";
 import { acknowledgeClaudeCredentials } from "./claude-code/credentials";
 import { repeatedUserMessageId, mcpCredentialKeys } from "@qone/protocol";
 import type { RuntimeCommand, PermissionDecision, MessageAttachmentInfo } from "@qone/protocol";
-import { thinkingLevelsForApi, composerRuntimePrompt, parseMcpCommand, supportsMemorySummary } from "@qone/protocol";
+import { thinkingLevelsForApi, composerRuntimePrompt, parseMcpCommand } from "@qone/protocol";
 import path from "node:path";
 import { createLocalSkill, createResourceLoader, deleteLocalSkill, installLocalSkill, readLocalSkill, updateLocalSkill } from "./skills.js";
 import { installCloudSkill, listCloudSkills } from "./skill-catalog.js";
@@ -17,6 +17,7 @@ import { withDeterministicCompactionSnapshot, type SessionCompactionCheckpoint }
 import { globalInstructionsDirectory, globalInstructionsPath, readGlobalInstructions, writeGlobalInstructions } from "./global-instructions.js";
 import type { runtimeCommandServices } from "./index.js";
 import { settleFailedGoalRun } from "./goal-policy.js";
+import { handleMemoryCommand } from "./memory/memory-commands.js";
 
 /** A conversation turn is starting, running or compacting; a new turn must wait. */
 export function sessionHasActiveRun(services: ReturnType<typeof runtimeCommandServices>, sessionId: string): boolean {
@@ -187,34 +188,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     case "memory.note.delete":
     case "memory.preference.edit":
     case "memory.summary.delete":
-      try {
-        const store = services.memory.store;
-        if (cmd.type === "memory.enabled.set") {
-          services.preferencesRepo.set("memory.enabled", cmd.enabled);
-          // The memory tool only exists while memory is on, so sessions rebuild their tool set.
-          if (store.setEnabled(cmd.enabled)) await services.adapter.invalidateSessions();
-        } else if (cmd.type === "memory.model.set") {
-          if (cmd.modelId === null) services.preferencesRepo.delete("memory.model");
-          else {
-            const model = services.modelConfigRepo.list().find(config => config.id === cmd.modelId);
-            if (!model || !supportsMemorySummary(model)) throw runtimeError("memory.model_unavailable");
-            services.preferencesRepo.set("memory.model", model.id);
-          }
-        } else if (cmd.type === "memory.note.save") {
-          const workspace = cmd.preference?.workspaceId;
-          if (workspace && !services.workspaceRepo.get(workspace)) throw runtimeError("memory.workspace_unavailable");
-          store.saveNote(cmd.content, { id: cmd.id, preference: cmd.preference });
-        } else if (cmd.type === "memory.preference.edit") {
-          const workspace = cmd.value?.preference.workspaceId;
-          if (workspace && !services.workspaceRepo.get(workspace)) throw runtimeError("memory.workspace_unavailable");
-          services.memory.editAutomaticPreference(cmd.id, cmd.value);
-        } else if (cmd.type === "memory.note.delete") store.deleteNote(cmd.id);
-        else if (cmd.type === "memory.summary.delete") store.forgetSummary(cmd.id);
-        services.send({ type: "memory.state", requestId: cmd.requestId, state: services.memory.state() });
-        if (cmd.type !== "memory.get") void services.memory.refresh();
-      } catch (error) {
-        services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
-      }
+    case "memory.experience.delete":
+      await handleMemoryCommand(cmd, services);
       return true;
 
     case "stats.get":

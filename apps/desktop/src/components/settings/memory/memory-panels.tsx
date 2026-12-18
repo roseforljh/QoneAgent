@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import ReactMarkdown from "react-markdown";
 import { Search } from "lucide-react";
-import { MEMORY_PREFERENCE_MAX_LENGTH, type MemoryAutomaticPreference, type MemoryNoteInfo, type MemoryPreferenceScope, type MemoryStateInfo, type MemorySummaryInfo, type WorkspaceInfo } from "@qone/protocol";
+import { MEMORY_PREFERENCE_MAX_LENGTH, type MemoryAutomaticPreference, type MemoryExperienceInfo, type MemoryNoteInfo, type MemoryPreferenceScope, type MemoryStateInfo, type MemorySummaryInfo, type WorkspaceInfo } from "@qone/protocol";
 import { cn } from "../../../lib/utils";
 import { confirmDestructiveAction } from "../../../lib/confirm-action";
 import { useLocale, type MessageKey } from "../../../localization";
@@ -258,4 +258,58 @@ function NoteEditor({ note, options, busy, saveLabel, onSave, onCancel }: { note
 
 function Empty({ title, body }: { title: string; body: string }) {
   return <div className="memory-empty"><strong>{title}</strong><p>{body}</p></div>;
+}
+
+const CONFIDENCE: Record<string, MessageKey> = {
+  high: "memory.experienceConfidence.high", medium: "memory.experienceConfidence.medium", low: "memory.experienceConfidence.low",
+};
+
+const STAGE: Record<string, MessageKey> = {
+  active: "memory.experienceStage.active", candidate: "memory.experienceStage.candidate", archived: "memory.experienceStage.archived",
+};
+const STAGE_ORDER: Record<string, number> = { active: 0, candidate: 1, archived: 2 };
+const stageOf = (item: MemoryExperienceInfo) => item.stage ?? (item.sourceIds.length >= 2 ? "active" : "candidate");
+
+export function MemoryExperiences({ experiences, summaries, workspaces, relative, busy, onOpenSummary, onDelete }: {
+  experiences: MemoryExperienceInfo[]; summaries: MemorySummaryInfo[]; workspaces: WorkspaceInfo[]; relative: Relative; busy: boolean;
+  onOpenSummary: (id: string) => void; onDelete: (workspaceId: string, slug: string) => Promise<boolean>;
+}) {
+  const { t } = useLocale();
+  if (!experiences.length) return <Empty title={t("memory.experiencesEmptyTitle")} body={t("memory.experiencesEmptyBody")} />;
+  const sorted = [...experiences].sort((a, b) => STAGE_ORDER[stageOf(a)]! - STAGE_ORDER[stageOf(b)]! || b.updatedAt - a.updatedAt);
+  return <section className="memory-automatic-list" aria-label={t("memory.experiences")}>
+    {sorted.map((item) => {
+      const stage = stageOf(item);
+      const feedback = item.feedback;
+      return <article className="memory-automatic-preference memory-experience" key={`${item.workspaceId}/${item.slug}`}>
+        <p>{item.description}</p>
+        {feedback && <p className="memory-hint memory-experience-feedback">
+          {t("memory.experienceFeedback", { offered: feedback.offered, read: feedback.read, succeeded: feedback.succeeded, failed: feedback.failed })}
+          {feedback.lastUsedAt ? ` · ${t("memory.experienceLastUsed", { time: relative(feedback.lastUsedAt) })}` : ""}
+        </p>}
+        <footer>
+          <span className="memory-chip">{workspaces.find((workspace) => workspace.id === item.workspaceId)?.name ?? t("memory.scopeMissing")}</span>
+          <span className={cn("memory-chip", `is-${stage}`)}>{t(STAGE[stage]!)}</span>
+          <span className="memory-chip">{t("memory.experienceSources", { count: item.sourceIds.length })}</span>
+          {item.confidence && CONFIDENCE[item.confidence] && <span className="memory-chip">{t("memory.experienceConfidence", { level: t(CONFIDENCE[item.confidence]!) })}</span>}
+          <time className="memory-hint">{relative(item.updatedAt)}</time>
+          <button type="button" className="memory-button" disabled={busy}
+            onClick={async () => { if (await confirmDestructiveAction(t("memory.experienceDeleteConfirm"))) await onDelete(item.workspaceId, item.slug); }}>
+            {t("memory.experienceDelete")}
+          </button>
+        </footer>
+        <details className="memory-preference-sources">
+          <summary>{t("memory.experienceSkill")}</summary>
+          <div className="memory-markdown"><ReactMarkdown>{item.skill}</ReactMarkdown></div>
+          <div><strong>{t("memory.experienceLesson")}</strong><p>{item.lesson}</p></div>
+          <div><strong>{t("memory.experienceEvidence")}</strong>{item.evidence.map((quote) => <blockquote key={quote}>{quote}</blockquote>)}</div>
+          <div>{t("memory.sources", { count: item.sourceIds.length })}{" "}
+            {item.sourceIds.map((id) => <button key={id} type="button" className="memory-conv-link" onClick={() => onOpenSummary(id)}>
+              {summaries.find((summary) => summary.id === id)?.title || t("memory.untitled")}
+            </button>)}
+          </div>
+        </details>
+      </article>;
+    })}
+  </section>;
 }

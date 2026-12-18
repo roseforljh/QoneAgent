@@ -7,7 +7,8 @@ import { runtimeError } from "../runtime-localization.js";
 import { parseAutomaticPreferences, type PreferenceEvidence } from "./memory-automatic-preferences.js";
 import { applyObservationUpdates, formatObservationsForConsolidation, pruneObservations, type ObservationSourceRef } from "./memory-observations.js";
 import { applyPageUpdates, formatPagesForConsolidation, projectPagesFromOverview, prunePages, type PageSourceRef } from "./memory-pages.js";
-import { buildChunkSummaryPrompt, commitFrozenChunks, planFrozenAppend, type StoredSessionChunks } from "./memory-chunks.js";
+import { buildChunkSummaryPrompt, commitFrozenChunks, planFrozenAppend, questionOnlyAppend, type StoredSessionChunks, type TranscriptLine } from "./memory-chunks.js";
+import { pruneExperiences, reflectExperience, type ExperienceOptions } from "./memory-experience.js";
 
 export type MemoryComplete = (system: string, user: string, maxTokens: number) => Promise<{ text: string; tokens: number }>;
 
@@ -15,7 +16,7 @@ export interface MemoryCandidate { id: string; title: string; updatedAt: number;
 export interface MemorySource {
   /** Every conversation that may be summarized; excludes side chats and subagent runs. */
   candidates(): MemoryCandidate[];
-  transcript(id: string): { role: string; content: string }[];
+  transcript(id: string): TranscriptLine[];
   exists?(id: string): boolean;
 }
 
@@ -70,6 +71,8 @@ export class MemoryConsolidator {
     private chunkMaxChars?: number,
     /** Minimum gap between overview rebuilds. */
     private consolidateIntervalMs = 0,
+    /** Procedure learning from execution contrasts; absent when no trajectory source exists. */
+    private experience?: ExperienceOptions,
   ) {}
 
   async runOnce(complete: MemoryComplete, version: number, signal?: AbortSignal): Promise<{ changed: boolean; more: boolean; retryAt?: number }> {
@@ -84,8 +87,37 @@ export class MemoryConsolidator {
     const chunks = this.store.allChunks();
     const progress = await this.summarizeSettled(call, version, chunks);
     if (progress.more || signal?.aborted || !this.store.authorized(version)) return progress;
+    const backfill = await this.backfillExperiences(call, version);
+    if (backfill.more || signal?.aborted || !this.store.authorized(version)) return { changed: progress.changed || backfill.changed, more: backfill.more };
     const merged = await this.consolidate(call, version, chunks);
-    return { changed: progress.changed || merged, more: false, retryAt: this.deferredUntil };
+    return { changed: progress.changed || backfill.changed || merged, more: false, retryAt: this.deferredUntil };
+  }
+
+  /**
+   * Conversations summarized before procedure learning existed (or while it failed) are
+   * reflected once, oldest first, so the per-workspace cap keeps the most recent lessons.
+   * Fresh conversations are reflected as they are summarized, not here.
+   */
+  private async backfillExperiences(call: (s: string, u: string, n: number) => Promise<string>, version: number): Promise<{ changed: boolean; more: boolean }> {
+    const options = this.experience;
+    if (!options) return { changed: false, more: false };
+    const time = this.now();
+    const unseen = this.source.candidates()
+      .filter((item) => item.workspaceId && !item.active && item.updatedAt > time - MEMORY_SOURCE_WINDOW_MS
+        && !(item.id in this.store.experienceCursor()) && this.store.summary(item.id))
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    let changed = false, calls = 0;
+    for (const item of unseen) {
+      if (calls >= PHASE1_LIMIT) return { changed, more: true };
+      const summary = this.store.summary(item.id);
+      if (!summary) continue;
+      const outcome = await reflectExperience(call, this.store, options, version,
+        { id: item.id, title: summary.title, workspaceId: item.workspaceId! }, this.source.transcript(item.id), summary.content, time);
+      if (!this.store.authorized(version)) return { changed, more: false };
+      if (outcome !== "skipped") calls++;
+      if (outcome === "learned") changed = true;
+    }
+    return { changed, more: false };
   }
 
   private async summarizeSettled(call: (s: string, u: string, n: number) => Promise<string>, version: number, chunks: Record<string, StoredSessionChunks>) {
@@ -103,7 +135,8 @@ export class MemoryConsolidator {
       this.store.putChunks(chunks);
       changed = true;
     }
-
+    // A deleted chat, or a chat whose memory the user forgot, no longer backs a learned procedure.
+    if (this.experience && pruneExperiences(this.store, new Set(candidates.filter((item) => !kept[item.id]?.forgotten).map((item) => item.id)), this.experience.root, time)) changed = true;
     const pending = candidates.filter((item) => {
       if (item.active || item.updatedAt <= time - MEMORY_SOURCE_WINDOW_MS) return false;
       const summary = kept[item.id];
@@ -115,6 +148,19 @@ export class MemoryConsolidator {
     for (const item of pending.slice(0, PHASE1_LIMIT)) {
       const lines = this.source.transcript(item.id);
       const previous = chunks[item.id];
+      const prior = kept[item.id];
+      if ((previous || !prior?.content) && questionOnlyAppend(lines, previous)) {
+        // Verify the source without freezing unsummarized text or changing the overview fingerprint.
+        // A later task can still refer to these answers (e.g. choosing one of the alternatives).
+        if (previous) {
+          chunks[item.id] = { ...previous, sourceUpdatedAt: item.updatedAt };
+          this.store.putChunks(chunks);
+        } else {
+          const marker = prior ?? { id: item.id, title: "", content: "", generatedAt: time };
+          this.store.putSummaries({ ...this.store.allSummaries(), [item.id]: { ...marker, sourceUpdatedAt: item.updatedAt } });
+        }
+        continue;
+      }
       const plan = planFrozenAppend(lines, previous, this.chunkMaxChars);
       if (previous && kept[item.id] && plan.incremental && !plan.changed.length) {
         // Only metadata changed. Advance the verification cursor, not the summary or overview fingerprint.
@@ -144,6 +190,12 @@ export class MemoryConsolidator {
         this.store.putChunks(chunks);
       }
       changed = true;
+      // A conversation worth no summary teaches no procedure; only fresh summaries reflect.
+      if (this.experience && item.workspaceId && parsed.summary && summary.content) {
+        await reflectExperience(call, this.store, this.experience, version,
+          { id: item.id, title: summary.title, workspaceId: item.workspaceId }, lines, summary.content, time);
+        if (!this.store.authorized(version)) return { changed, more: false };
+      }
     }
     return { changed, more: pending.length > PHASE1_LIMIT };
   }

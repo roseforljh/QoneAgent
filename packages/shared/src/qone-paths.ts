@@ -33,6 +33,8 @@ export const qonePluginDataDir = () => path.join(qoneDataDir(), "plugins", "data
 export const qoneProjectsDir = () => path.join(qoneDataDir(), "projects");
 export const qoneLogsDir = () => path.join(qoneDataDir(), "logs");
 export const qoneCacheDir = () => path.join(qoneDataDir(), "cache");
+/** On-demand skills memory distilled from earlier work; a projection of the memory store. */
+export const qoneExperienceDir = () => path.join(qoneDataDir(), "memory", "experience");
 /** Working directory for chats that do not belong to an imported project. */
 export const qoneChatsDir = () => path.join(qoneDataDir(), "chats");
 

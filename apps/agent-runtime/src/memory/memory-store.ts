@@ -4,6 +4,7 @@ import { MEMORY_PREFERENCE_MAX_LENGTH, MEMORY_AUTOMATIC_PREFERENCES_PER_SCOPE, t
 import { runtimeError } from "../runtime-localization.js";
 import type { StoredAutomaticPreference } from "./memory-automatic-preferences.js";
 import type { StoredSessionChunks } from "./memory-chunks.js";
+import type { ExperienceEntry } from "./memory-experience.js";
 
 export const MEMORY_SOURCE_WINDOW_MS = 30 * 24 * 60 * 60_000;
 
@@ -36,6 +37,8 @@ export function validateMemory(content: string): string {
 interface Settings { enabled: boolean; version: number }
 interface Overview { content: string; generatedAt: number; fingerprint: string; automaticPreferences?: StoredAutomaticPreference[] }
 interface Stats { calls: number; tokens: number }
+// Old numbers count loose pairs. New reviews count only strict matches after that legacy boundary.
+type ExperienceCursor = Record<string, number | { legacy: number; reviewed: number }>;
 
 const KEY = {
   settings: "memory.settings",
@@ -46,6 +49,8 @@ const KEY = {
   pages: "memory.pages",
   chunks: "memory.chunks",
   reviewed: "memory.reviewedPreferences",
+  experiences: "memory.experiences",
+  experienceCursor: "memory.experienceCursor",
   stats: "memory.stats",
 } as const;
 
@@ -207,6 +212,34 @@ export class MemoryStore {
     this.repo.set(KEY.pages, items);
   }
 
+  /** Procedures distilled from execution contrasts, delivered as on-demand skills. */
+  experiences(): ExperienceEntry[] {
+    return this.readCached<ExperienceEntry[]>(KEY.experiences) ?? [];
+  }
+
+  setExperiences(items: ExperienceEntry[]) {
+    this.repo.set(KEY.experiences, items);
+  }
+
+  /** A user deletion: advancing the version discards any reflection already in flight, so it cannot write the entry back. */
+  deleteExperience(workspaceId: string, slug: string): ExperienceEntry[] {
+    const entries = this.experiences();
+    const next = entries.filter((entry) => entry.workspaceId !== workspaceId || entry.slug !== slug);
+    if (next.length === entries.length) throw runtimeError("memory.deleted");
+    this.setExperiences(next);
+    this.advance();
+    return next;
+  }
+
+  /** Contrasts already reviewed per conversation, so unchanged evidence is never reflected twice. */
+  experienceCursor(): ExperienceCursor {
+    return this.readCached<ExperienceCursor>(KEY.experienceCursor) ?? {};
+  }
+
+  setExperienceCursor(value: ExperienceCursor) {
+    this.repo.set(KEY.experienceCursor, value);
+  }
+
   allChunks(): Record<string, StoredSessionChunks> {
     // 分块历史体积较大且仅后台增量摘要时读取，不常驻解析缓存。
     return this.repo.get<Record<string, StoredSessionChunks>>(KEY.chunks) ?? {};
@@ -274,6 +307,7 @@ export class MemoryStore {
       automaticPreferences: this.automaticPreferences(isLive).map(({ keys: _keys, ...item }) => item),
       observations,
       pages,
+      experiences: this.experiences(),
       stats: {
         ...stats,
         lastUpdatedAt: Math.max(

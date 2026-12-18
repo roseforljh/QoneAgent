@@ -18,6 +18,7 @@ import { workspaceInstructions } from "./workspace-instructions.js";
 import { toolPromptContextExtension } from "./tool-prompt-context.js";
 import { stableToolSearch } from "./stable-tool-search.js";
 import { mcpOutputLimitExtension } from "./mcp-output-limit.js";
+import { harnessSurfaceExtension } from "./harness-surface.js";
 import { assertUserSkillName, isBuiltinSkillName } from "./builtin-skills/identity.js";
 import { SKILL_PUBLISHER_FILE } from "./skill-catalog.js";
 import { listBuiltinSkills } from "./builtin-skills/manager.js";
@@ -380,7 +381,8 @@ function extensionFactories(enableCodemode: boolean | "stable") {
 export async function sessionResourceLoader(shared: ResourceLoader, cwd: string, enableCodemode: boolean | "stable" = true, extensions: ExtensionFactory[] = [], extraExtensions: ExtensionFactory[] = []): Promise<ResourceLoader> {
   const own = new DefaultResourceLoader({
     cwd, agentDir: qoneAgentDir(), noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
-    noExtensions: true, systemPrompt: "", appendSystemPrompt: [], extensionFactories: [...extensionFactories(enableCodemode), ...extensions, ...extraExtensions],
+    // The surface report runs last so it measures the sections every other extension added.
+    noExtensions: true, systemPrompt: "", appendSystemPrompt: [], extensionFactories: [...extensionFactories(enableCodemode), ...extensions, ...extraExtensions, harnessSurfaceExtension],
   });
   await own.reload();
   return {

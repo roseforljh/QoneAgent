@@ -1,0 +1,69 @@
+{
+  "generatedAt": "2026-12-18T06:46:17.791Z",
+  "subagentHandoff": {
+    "dispatches": 81,
+    "inlineLimitChars": 8000,
+    "before": {
+      "p50": 4852,
+      "p90": 11450,
+      "max": 15890,
+      "total": 478911
+    },
+    "after": {
+      "p50": 4852,
+      "p90": 8224,
+      "max": 8251,
+      "total": 375447
+    },
+    "spilled": 31,
+    "lossless": 31
+  },
+  "experience": {
+    "sessions": 162,
+    "withAnyFailure": 148,
+    "contrastPairs": 2522,
+    "eligibleSessions": 134,
+    "reflectionInputChars": {
+      "p50": 9378,
+      "max": 19862
+    }
+  },
+  "surface": {
+    "budget": 40960,
+    "preambleGuardedBytes": 10171,
+    "loaderBytes": 22565,
+    "components": [
+      {
+        "name": "preamble",
+        "owner": "qone",
+        "bytes": 10161
+      },
+      {
+        "name": "addendum",
+        "owner": "user",
+        "bytes": 6162
+      },
+      {
+        "name": "skills",
+        "owner": "user",
+        "bytes": 5279
+      },
+      {
+        "name": "project_context",
+        "owner": "user",
+        "bytes": 931
+      },
+      {
+        "name": "cwd",
+        "owner": "runtime",
+        "bytes": 32
+      }
+    ],
+    "brokenSkills": []
+  },
+  "selection": {
+    "declaredSchemaBytes": 845,
+    "deferredNamespaceBytes": 164,
+    "exposure": "deferred"
+  }
+}

@@ -2,7 +2,7 @@ import { and, desc, eq, gt, inArray, isNotNull, notExists, sql } from "drizzle-o
 import { sessions, messages, runs, subagentRuns, subagentNotifications, subagentMessages, turns, toolCalls, workspaces, events, artifacts, plugins, skills, goals, goalEvents } from "./schema.js";
 import type { Db } from "./index.js";
 import { loadSearchableSessions, notifyMessageInserted, searchConversationsRanked, searchSessionMessages, type MemoryConversationSearchOptions } from "./search-index.js";
-import { persistedToolResult, type AgentCommunicationInfo, type CompactionMarkerInfo, type AssistantMessagePart, type GoalInfo, type GoalStatus, type MessageAttachmentInfo, type QueueItemInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentNotificationInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
+import { ACTIVITY_TITLE_TOOL, persistedToolResult, type AgentCommunicationInfo, type CompactionMarkerInfo, type AssistantMessagePart, type GoalInfo, type GoalStatus, type MessageAttachmentInfo, type QueueItemInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentNotificationInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
 
 import { listCompactions } from "./compaction-markers.js";
 export { TeamRepo } from "./team-repo.js";
@@ -255,7 +255,12 @@ export class MessageRepo {
 
   /** Memory needs only visible conversation text; tool transcripts and UI notices are not input. */
   visibleTextBySession(sessionId: string) {
-    return this.db.select({ role: messages.role, content: messages.content }).from(messages)
+    return this.db.select({ role: messages.role, content: messages.content,
+      // Only expose a work signal. Tool arguments/results never enter the summary transcript.
+      hasWork: sql<boolean>`(${messages.goalId} IS NOT NULL OR ${messages.attachments} IS NOT NULL OR ${messages.quote} IS NOT NULL
+        OR EXISTS (SELECT 1 FROM tool_calls t WHERE t.run_id = ${messages.runId}
+          AND t.tool_name != ${ACTIVITY_TITLE_TOOL} AND t.status IN ('success', 'failed')))`.mapWith(Boolean),
+    }).from(messages)
       .where(and(
         eq(messages.sessionId, sessionId),
         inArray(messages.role, ["user", "assistant"]),

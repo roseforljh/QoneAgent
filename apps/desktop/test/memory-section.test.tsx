@@ -36,7 +36,18 @@ test("memory settings show active automatic preferences, keep notes separate, an
       { id: "suggested", content: "先跑定向测试", preference: { workspaceId: "beta" }, sources: [{ id: "past", quote: "以后先跑定向测试" }] },
       { id: "ignored", content: "按优先级列结果", preference: {}, sources: [{ id: "past", quote: "以后按优先级列结果" }] },
     ],
-    stats: { calls: 0, tokens: 0, lastUpdatedAt: at } };
+    stats: { calls: 0, tokens: 0, lastUpdatedAt: at },
+    experiences: [
+      { slug: "active-explicit", workspaceId: "beta", description: "正式经验（显式阶段）", skill: "用 `systemctl restart shop-web`", lesson: "单元名不是 shop",
+        evidence: ["Unit shop.service not found"], confidence: "high", sourceIds: ["past"], createdAt: at, updatedAt: at - 2000, stage: "active" },
+      { slug: "candidate-skill", workspaceId: "beta", description: "候选经验", skill: "先跑定向测试", lesson: "全量测试太慢",
+        evidence: ["timeout"], confidence: "low", sourceIds: ["past"], createdAt: at, updatedAt: at - 1000 },
+      { slug: "active-legacy", workspaceId: "beta", description: "正式经验（旧条目）", skill: "先看源码", lesson: "注释会过期",
+        evidence: ["old note"], confidence: "medium", sourceIds: ["past", "past2"], createdAt: at, updatedAt: at - 3000 },
+      { slug: "archived-skill", workspaceId: "alpha", description: "归档经验", skill: "旧命令", lesson: "命令已换",
+        evidence: ["deprecated"], confidence: "medium", sourceIds: ["past", "past2"], createdAt: at, updatedAt: at, stage: "archived",
+        feedback: { offered: 5, read: 2, succeeded: 1, failed: 1, lastUsedAt: at - 60_000 } },
+    ] };
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   let resumed = 0;
@@ -124,6 +135,41 @@ test("memory settings show active automatic preferences, keep notes separate, an
     await reply();
     expect(host.querySelector("textarea")).toBeNull();
     expect(host.querySelector(".memory-note-card .memory-chip")?.textContent).toBe("beta");
+    await act(async () => selectTab("学到的技能"));
+    expect(host.textContent).toContain("最多保留 12 条正式技能");
+    expect(host.textContent).toContain("按需提示");
+    const cards = () => [...host.querySelectorAll<HTMLElement>(".memory-experience")];
+    expect(cards().map((node) => node.querySelector("p")?.textContent)).toEqual(["正式经验（显式阶段）", "正式经验（旧条目）", "候选经验", "归档经验"]);
+    expect([...cards()[0]!.querySelectorAll(".memory-chip")].map((node) => node.textContent)).toEqual(["beta", "正式", "独立来源 1", "可信度：高"]);
+    expect([...cards()[1]!.querySelectorAll(".memory-chip")].map((node) => node.textContent)).toEqual(["beta", "正式", "独立来源 2", "可信度：中"]);
+    expect([...cards()[2]!.querySelectorAll(".memory-chip")].map((node) => node.textContent)).toEqual(["beta", "候选", "独立来源 1", "可信度：低"]);
+    const learned = cards()[0]!;
+    await act(async () => learned.querySelector("summary")!.click());
+    expect(learned.querySelector("blockquote")?.textContent).toBe("Unit shop.service not found");
+    await act(async () => button("以前的任务", learned).click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("完成 A");
+    await act(async () => document.querySelector<HTMLButtonElement>(".nested-dialog-close")!.click());
+    const archived = cards()[3]!;
+    expect([...archived.querySelectorAll(".memory-chip")].map((node) => node.textContent)).toEqual(["alpha", "归档", "独立来源 2", "可信度：中"]);
+    expect(archived.querySelector(".memory-experience-feedback")?.textContent).toContain("使用反馈（关联统计，非因果）：提示 5 · 读取 2 · 成功 1 · 失败 1");
+    expect(archived.querySelector(".memory-experience-feedback")?.textContent).toContain("最近使用");
+    const sentBeforeDelete = sent.length;
+    await act(async () => button("删除这条技能", cards()[2]!).click());
+    await act(async () => resolveConfirmation(false));
+    expect(sent).toHaveLength(sentBeforeDelete);
+    await act(async () => button("删除这条技能", cards()[2]!).click());
+    await act(async () => resolveConfirmation(true));
+    expect(sent.at(-1)).toMatchObject({ type: "memory.experience.delete", workspaceId: "beta", slug: "candidate-skill" });
+    state.experiences = state.experiences!.filter((item) => item.slug !== "candidate-skill");
+    await reply();
+    expect(cards().map((node) => node.querySelector("p")?.textContent)).toEqual(["正式经验（显式阶段）", "正式经验（旧条目）", "归档经验"]);
+    await act(async () => button("删除这条技能", cards()[2]!).click());
+    await act(async () => resolveConfirmation(true));
+    expect(sent.at(-1)).toMatchObject({ type: "memory.experience.delete", workspaceId: "alpha", slug: "archived-skill" });
+    state.experiences = [];
+    await reply();
+    expect(host.querySelector(".memory-experience")).toBeNull();
+    expect(host.textContent).toContain("还没有学到技能");
     await act(async () => selectTab("笔记"));
     expect(host.textContent).toContain("按需查的笔记");
     expect(host.textContent).not.toContain("先确认根因");

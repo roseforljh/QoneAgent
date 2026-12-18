@@ -62,6 +62,8 @@ export {
 } from "./image-model";
 export type { ImageApiFormat, ImageModelDetection, ImageModelDetectionInput, ImageModelDetectionSource } from "./image-model";
 export { supportsMemorySummary } from "./memory-model";
+export * from "./memory-entries";
+import type { MemoryExperienceInfo, MemoryObservationInfo, MemoryPageInfo } from "./memory-entries";
 export { EXECUTION_STATS_RANGES, accumulate, emptyStats, executionModelKey, finishStats, newStats, normalizeUsage, outputSpeed, rangeStart } from "./execution-stats";
 import type { ExecutionStatsInfo, ExecutionStatsRange } from "./execution-stats";
 export type {
@@ -154,6 +156,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "memory.note.delete"; requestId: string; id: string }
   | { type: "memory.preference.edit"; requestId: string; id: string; value: { content: string; preference: MemoryPreferenceScope } | null }
   | { type: "memory.summary.delete"; requestId: string; id: string }
+  | { type: "memory.experience.delete"; requestId: string; workspaceId: string; slug: string }
   | { type: "stats.get"; requestId: string; range: ExecutionStatsRange }
   | { type: "stats.record.set"; requestId: string; record: boolean }
   | { type: "stats.memoryAccess.set"; requestId: string; enabled: boolean }
@@ -438,28 +441,6 @@ export interface MemoryAutomaticPreference {
 export interface MemoryNoteInfo { id: string; content: string; origin: "manual" | "chat"; createdAt: number; updatedAt: number; preference?: MemoryPreferenceScope }
 /** One idle conversation's task summary; the id is the session id. */
 export interface MemorySummaryInfo { id: string; title: string; content: string; sourceUpdatedAt: number; generatedAt: number; workspaceId?: string }
-/** 观察条目的一条来源证据，指向会话或笔记。 */
-export interface MemoryObservationEvidence { id: string; quote: string; at: number }
-/** 带证据计数的增量观察，支持随新对话不断强化或修正。 */
-export interface MemoryObservationInfo {
-  id: string;
-  topic: string;
-  content: string;
-  workspaceId?: string;
-  proofCount: number;
-  evidence: MemoryObservationEvidence[];
-  firstSeenAt: number;
-  updatedAt: number;
-}
-/** 按主题拆分的常驻记忆页面，读取无需调用模型。 */
-export interface MemoryPageInfo {
-  slug: string;
-  title: string;
-  content: string;
-  workspaceId?: string;
-  sourceIds: string[];
-  updatedAt: number;
-}
 export interface MemoryStateInfo {
   enabled: boolean;
   modelId?: string;
@@ -469,6 +450,7 @@ export interface MemoryStateInfo {
   automaticPreferences?: MemoryAutomaticPreference[];
   observations?: MemoryObservationInfo[];
   pages?: MemoryPageInfo[];
+  experiences?: MemoryExperienceInfo[];
   stats: { calls: number; tokens: number; lastUpdatedAt: number };
 }
 
@@ -1056,6 +1038,7 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
   "memory.preference.edit": z.object({ type: z.literal("memory.preference.edit"), ...request, id,
     value: z.object({ content: z.string().max(MEMORY_PREFERENCE_MAX_LENGTH * 2), preference: z.object({ workspaceId: id.optional() }).strict() }).strict().nullable() }),
   "memory.summary.delete": z.object({ type: z.literal("memory.summary.delete"), ...request, id }),
+  "memory.experience.delete": z.object({ type: z.literal("memory.experience.delete"), ...request, workspaceId: id, slug: z.string().regex(/^[a-z0-9][a-z0-9-]{2,63}$/) }),
   "stats.get": z.object({ type: z.literal("stats.get"), ...request, range: z.enum(["today", "7d", "30d"]) }),
   "stats.record.set": z.object({ type: z.literal("stats.record.set"), ...request, record: z.boolean() }).strict(),
   "stats.memoryAccess.set": z.object({ type: z.literal("stats.memoryAccess.set"), ...request, enabled: z.boolean() }),

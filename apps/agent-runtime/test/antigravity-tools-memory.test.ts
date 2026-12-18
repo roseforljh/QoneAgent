@@ -7,6 +7,7 @@ import { computeBridgeToolsSignature, QoneAcpMcpBridge } from "../src/antigravit
 import { formatDeferredToolCatalog } from "../src/antigravity/deferred-tools.js";
 import { applyToolExposure } from "../src/tool-exposure.js";
 import { supportsMemorySummary } from "@qone/protocol";
+import { ExperienceRun } from "../src/memory/experience-run.js";
 import { memoryStore, mockAgy as createMockAgy, promptText } from "./antigravity-mock.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -62,6 +63,27 @@ test("the bridge lists declared tools plus tool_search/call_tool and serves defe
 
     const unknown = await rpc(spec, "tools/call", { name: "call_tool", arguments: { name: "nope" } });
     expect(unknown.result?.isError).toBe(true);
+  } finally { await bridge.close(); }
+});
+
+test("bridge appends one relevant skill on failure and tracks subsequent reads without replacing tool output", async () => {
+  const item = { slug: "invoice-sync", workspaceId: "w", skill: "verify invoice sync", description: "invoice sync",
+    lesson: "verify invoice sync", sourceIds: ["a", "b"], evidence: [], createdAt: 1, updatedAt: 1 };
+  const run = new ExperienceRun([item], os.tmpdir(), 1);
+  const bridge = new QoneAcpMcpBridge();
+  try {
+    const spec = await bridge.registerSession("s", [tool("read", "read"), tool("server_exec", "execute", {}, args => {
+      if ((args as { command: string }).command === "check") throw new Error("invoice sync missing");
+      return "ok";
+    })], () => ({ toolCallId: crypto.randomUUID(), experience: () => run }));
+    const failed = await rpc(spec, "tools/call", { name: "server_exec", arguments: { command: "check" } });
+    expect(failed.result?.isError).toBe(true);
+    expect(failed.result?.content?.[0]?.text).toBe("invoice sync missing");
+    expect(failed.result?.content?.[1]?.text).toContain("invoice-sync");
+    await rpc(spec, "tools/call", { name: "read", arguments: { path: run.refs[item.slug]!.skill } });
+    const retry = await rpc(spec, "tools/call", { name: "server_exec", arguments: { command: "invoice sync" } });
+    expect(retry.result?.content).toEqual([{ type: "text", text: "ok" }]);
+    expect(run.apply([item])[0]?.feedback).toMatchObject({ offered: 1, read: 1, succeeded: 1 });
   } finally { await bridge.close(); }
 });
 

@@ -7,6 +7,9 @@ import { MemoryConsolidator, type MemoryComplete, type MemorySource } from "./me
 import { runtimeError } from "../runtime-localization.js";
 import { clampTokenBudget, estimateTokens, hybridSearch, parseTimeRange, takeWithinTokenBudget, tokenize, type RetrievalDocument, type TimeRange } from "./memory-retrieval.js";
 import { toPageSlug } from "./memory-pages.js";
+import { materializeExperiences, type ExperienceOptions } from "./memory-experience.js";
+import { ExperienceRun } from "./experience-run.js";
+import { rankExperiences } from "./experience-lifecycle.js";
 
 export const MEMORY_TOOL = "qone_memory";
 export const MEMORY_EXPLORE_TOOL = "qone_memory_explore";
@@ -105,6 +108,8 @@ export interface MemoryServiceOptions {
   consolidateIntervalMs?: number;
   /** Minimum gap between long-term rebuilds (overview, preferences, topic pages); defaults to consolidateIntervalMs. */
   overviewIntervalMs?: number;
+  /** Procedure learning from execution contrasts (tool trajectories); off when absent. */
+  experience?: ExperienceOptions;
 }
 
 type SearchArgs = {
@@ -130,6 +135,7 @@ export class MemoryService {
   private nextTurnAt = 0;
   private retryTimer?: { at: number; timer: ReturnType<typeof setTimeout> };
   private preferredModel?: string;
+  private experienceRuns = new Map<string, ExperienceRun>();
   /** The user text of the run that owns each session's tool; save/forget evidence must quote it. */
   private userTexts = new Map<string, { text: string; version: number }>();
   private searchDocsCache?: {
@@ -145,7 +151,7 @@ export class MemoryService {
   };
 
   constructor(private options: MemoryServiceOptions) {
-    this.consolidator = new MemoryConsolidator(options.store, options.source, options.now, undefined, options.overviewIntervalMs ?? options.consolidateIntervalMs);
+    this.consolidator = new MemoryConsolidator(options.store, options.source, options.now, undefined, options.overviewIntervalMs ?? options.consolidateIntervalMs, options.experience);
   }
 
   get store() { return this.options.store; }
@@ -171,6 +177,12 @@ export class MemoryService {
     this.store.editAutomaticPreference(id, value, (item) => !workspaceOf || this.isLivePreference(item, workspaceOf));
   }
 
+  /** Removes the entry and its SKILL.md; conversations already reviewed are not reflected again. */
+  deleteExperience(workspaceId: string, slug: string) {
+    const next = this.store.deleteExperience(workspaceId, slug);
+    if (this.options.experience) materializeExperiences(this.options.experience.root, next);
+  }
+
   continuation(_workspaceId: string, id: string): MemorySummaryInfo | undefined {
     // 允许跨项目续接任意有效项目中的历史会话摘要，不再限制于同一 workspaceId。
     return this.enabled && (!this.options.workspaceOf || Boolean(this.options.workspaceOf(id))) ? this.store.summary(id) : undefined;
@@ -184,8 +196,39 @@ export class MemoryService {
     const selected = this.options.pendingContinuation?.(sessionId, runId);
     const automatic = this.store.automaticPreferences((item) => (!item.preference.workspaceId || item.preference.workspaceId === workspace)
       && this.isLivePreference(item, workspaceOf)).map((item) => ({ ...item, automatic: true as const }));
-    return memoryAddition(delivery, [...this.store.notes(), ...automatic], workspace,
-      selected ? { summary: this.continuation(workspace, selected) } : undefined);
+    const root = this.options.experience?.root;
+    const active = root ? this.store.experiences().filter(entry => entry.workspaceId === workspace && entry.stage === "active") : [];
+    const run = root && active.length ? new ExperienceRun(active, root, this.store.settings().version) : undefined;
+    const relevant = run?.select(this.userTexts.get(sessionId)?.text ?? "");
+    const addition = memoryAddition(delivery, [...this.store.notes(), ...automatic], workspace,
+      selected ? { summary: this.continuation(workspace, selected) } : undefined, run?.refs, relevant);
+    if (run && relevant) {
+      run.offeredAtStart(relevant, addition?.experiences);
+      this.experienceRuns.set(runId, run);
+    }
+    return addition;
+  }
+
+  experienceRun(runId: string) {
+    const run = this.experienceRuns.get(runId);
+    return run && this.store.authorized(run.version) ? run : undefined;
+  }
+
+  finishExperienceRun(runId: string) {
+    const run = this.experienceRun(runId);
+    this.experienceRuns.delete(runId);
+    if (!run) return;
+    try {
+      const current = this.store.experiences();
+      const updated = run.apply(current);
+      if (updated === current) return;
+      const ranked = rankExperiences(updated, (this.options.now ?? Date.now)());
+      this.store.setExperiences(ranked);
+      if (this.options.experience && ranked.some((item, index) => item.stage !== current[index]?.stage)) {
+        materializeExperiences(this.options.experience.root, ranked);
+      }
+      this.options.onChange(this.state());
+    } catch (error) { this.options.onError(error); }
   }
 
   /** Only turn events wait for a batch. Startup, edits and explicit refreshes bypass it. */
@@ -234,7 +277,7 @@ export class MemoryService {
     this.retryTimer = { at, timer };
   }
 
-  close() { clearTimeout(this.retryTimer?.timer); this.controller.abort(); }
+  close() { clearTimeout(this.retryTimer?.timer); this.experienceRuns.clear(); this.controller.abort(); }
 
   context(sessionId: string, message: string, modelName?: string): string {
     const settings = this.options.store.settings();

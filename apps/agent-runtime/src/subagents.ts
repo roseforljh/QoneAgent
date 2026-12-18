@@ -1,4 +1,6 @@
 import { runtimeText } from "./runtime-localization";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { isRuntimeMessageKey, builtinSubagentId, builtinSubagentLogo, CAPABILITY_IDS, DEFAULT_SUBAGENT_RUNTIME, DELEGATION_LEVELS, isBuiltinSubagentId, REMOVED_BUILTIN_SUBAGENT_IDS, SUBAGENT_LOGO_IDS, type CapabilityId, type CapabilityRouting, type SubagentConfigInfo, type SubagentProfileInfo, type SubagentRuntimeConfig } from "@qone/protocol";
 
 export interface ResolvedSubagent {
@@ -155,4 +157,32 @@ export function subagentCatalog(config: SubagentConfigInfo) {
 export function buildSubagentPrompt(subagent: ResolvedSubagent, message: string, context = ""): string {
   const inherited = context.trim() ? `\n<parent-context>\n${context.trim()}\n</parent-context>\n` : "";
   return `<subagent-task name="${subagent.name.replace(/[<>\"]+/g, "")}">\n${subagent.instructions}\n</subagent-task>${inherited}\n${message.trim()}`;
+}
+
+/** Characters of parent context inlined into a child's first message (about 2.5k tokens). */
+export const SUBAGENT_INLINE_CONTEXT = 8_000;
+const chars = (text: string) => Array.from(text).length;
+
+/**
+ * Short parent context is inlined unchanged. Longer context keeps its newest whole messages
+ * inline and the complete text on disk, so the child pays only for what it reads.
+ */
+export function subagentContextHandoff(context: string, file: string | undefined, limit = SUBAGENT_INLINE_CONTEXT): string {
+  const text = context.trim();
+  if (!file || chars(text) <= limit) return text;
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${text}\n`, "utf8");
+  const messages = text.split(/\n\n(?=(?:user|assistant|system|tool): )/);
+  const tail: string[] = [];
+  let size = 0;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const length = chars(messages[index]!) + 2;
+    if (size + length > limit) break;
+    tail.unshift(messages[index]!);
+    size += length;
+  }
+  // A single newest message longer than the limit keeps its end, where the latest state is.
+  if (!tail.length) tail.push(`[…]${Array.from(messages.at(-1)!).slice(-limit).join("")}`);
+  const shown = file.replaceAll("\\", "/");
+  return `[The complete parent context (${messages.length} messages) is saved at ${shown}; only the newest ${tail.length} are shown below. Read that file when the task depends on earlier details.]\n\n${tail.join("\n\n")}`;
 }

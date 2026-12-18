@@ -5,6 +5,7 @@ import path from "node:path";
 import { closeDb, ConfigFile, MessageRepo, ModelConfigRepo, openDb, PreferencesRepo, SessionRepo, SettingsRepo, WorkspaceRepo } from "@qone/database";
 import type { RuntimeCommand, RuntimeEvent } from "@qone/protocol";
 import { MemoryStore } from "../src/memory/memory-store";
+import { experiencePath, type ExperienceEntry } from "../src/memory/memory-experience";
 import { parseAutomaticPreferences } from "../src/memory/memory-automatic-preferences";
 
 type Payload = { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
@@ -58,6 +59,7 @@ test("scoped preference deltas and explicit continuation preserve serialized req
   const directory = await mkdtemp(path.join(os.tmpdir(), "qone-memory-delivery-"));
   const database = path.join(directory, "agent.db");
   const requests: Payload[] = [];
+  let skillPath = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (!new URL(request.url).pathname.endsWith("/chat/completions")) return Response.json({ data: [] });
     const payload = await request.json() as Payload;
@@ -65,7 +67,12 @@ test("scoped preference deltas and explicit continuation preserve serialized req
     const stream = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     const lookup = payload.tools?.some((tool) => tool.function.name === "qone_memory")
       && latest(payload)?.includes("Bring the old validation evidence forward") && payload.messages.at(-1)?.role === "user";
-    const result = lookup ? stream({ role: "assistant", tool_calls: [{ index: 0, id: "old-validation", type: "function",
+    const scripted = payload.tools && latest(payload)?.includes("Run fixture sequence");
+    const sequence = ["unrelated-missing-file", skillPath, "billing-ledger.txt"];
+    const step = payload.messages.slice(payload.messages.findLastIndex(msg => msg.role === "user")).filter(msg => msg.role === "tool").length;
+    const result = scripted && step < sequence.length ? stream({ role: "assistant", tool_calls: [{ index: 0, id: `read-${step}`, type: "function",
+      function: { name: "read", arguments: JSON.stringify({ path: sequence[step] }) } }] }, null) + stream({}, "tool_calls")
+      : lookup ? stream({ role: "assistant", tool_calls: [{ index: 0, id: "old-validation", type: "function",
       function: { name: "qone_memory", arguments: JSON.stringify({ action: "search_conversations", query: "previous validation" }) } }] }, null) + stream({}, "tool_calls")
       : stream({ role: "assistant", content: "Verified response" }, null) + stream({}, "stop");
     return new Response(result + "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } });
@@ -94,6 +101,12 @@ test("scoped preference deltas and explicit continuation preserve serialized req
     const memory = new MemoryStore(new SettingsRepo(db));
     memory.putSummaries(Object.fromEntries([oldA, oldB].map((old, i) => [old.id, { id: old.id, title: old.title,
       content: `PENDING_TASK_${i}: verify remaining test`, generatedAt: Date.now(), sourceUpdatedAt: old.updatedAt }])));
+    const billing: ExperienceEntry = { workspaceId: a!.id, slug: "billing-ledger", description: "billing ledger or unrelated missing file",
+      skill: "BILLING_PROCEDURE_BODY", lesson: "Read the correct billing ledger.", sourceIds: [oldA.id, currentA.id],
+      createdAt: Date.now(), updatedAt: Date.now(), evidence: ["billing ledger"] };
+    memory.setExperiences([billing, { ...billing, slug: "pending-procedure", skill: "Still pending", sourceIds: [oldA.id] }]);
+    skillPath = experiencePath(path.join(directory, "memory", "experience"), billing);
+    await writeFile(path.join(workA, "billing-ledger.txt"), "Ledger verified");
     const evidence = "previous validation EVIDENCE_ONLY_A";
     const automatic = parseAutomaticPreferences([{ content: "AUTOMATIC_PREFERENCE", scope: "workspace", basis: "explicit",
       evidence: [{ id: oldA.id, quote: evidence }] }], new Map([[oldA.id, { id: oldA.id, workspaceId: a!.id, excerpts: [evidence] }]]))[0]!;
@@ -187,6 +200,27 @@ test("scoped preference deltas and explicit continuation preserve serialized req
     const revoked = await turn(currentA.id, "Check the updated defaults");
     assertPrefix(revoked, afterRestart);
     expect(latest(revoked)).toContain(`\\"${preferenceId}\\":null`);
+    expect(JSON.stringify(first)).not.toContain("billing-ledger");
+    expect(latest(await turn(currentB.id, "billing ledger"))).not.toContain("billing-ledger");
+    const matching = await turn(currentA.id, "billing ledger");
+    expect(latest(matching)).toContain("billing-ledger");
+    expect(latest(matching)).not.toContain("pending-procedure");
+    expect(latest(matching)).not.toContain("BILLING_PROCEDURE_BODY");
+    const unrelated = await turn(currentA.id, "different topic");
+    assertPrefix(unrelated, matching);
+    expect(latest(unrelated)).not.toContain("billing-ledger");
+    const at = requests.length;
+    await runtime.request({ type: "agent.run", requestId: "dynamic", sessionId: resume.session.id, message: "Run fixture sequence", model: "local/m", permissionMode: "full" },
+      "agent.event", e => e.event.type === "agent.completed" && e.event.sessionId === resume.session.id);
+    const sequence = requests.slice(at);
+    expect(sequence).toHaveLength(4);
+    expect(latest(sequence[0]!)).not.toContain("billing-ledger");
+    expect(JSON.stringify(sequence[1]!.messages.at(-1))).toContain("billing-ledger");
+    expect(JSON.stringify(sequence[2]!.messages.at(-1))).toContain("BILLING_PROCEDURE_BODY");
+    expect(JSON.stringify(sequence[3]!.messages.at(-1))).toContain("Ledger verified");
+    for (let i = 1; i < sequence.length; i++) assertPrefix(sequence[i]!, sequence[i - 1]!);
+    const stats = await runtime.request({ type: "memory.get", requestId: "feedback" }, "memory.state", e => e.requestId === "feedback");
+    expect(stats.state.experiences?.find(item => item.slug === billing.slug)?.feedback).toMatchObject({ offered: 2, read: 1, succeeded: 1, failed: 0 });
     const off = await runtime.request({ type: "memory.enabled.set", requestId: "off", enabled: false }, "memory.state", (event) => event.requestId === "off");
     expect(off.state.enabled).toBe(false);
     expect(latest(await turn(currentA.id, "No new memories here"))).not.toContain("<qone-memory>");

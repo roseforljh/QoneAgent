@@ -79,6 +79,7 @@ export interface AntigravityRuntimeHooks {
   executionModel?: (runId: string, model: string) => void;
   usageObserved?: (sessionId: string | undefined, usage: ProviderUsageReport, source: "chat" | "memory" | "other") => void;
   executionAdvice?: ExecutionAdvice;
+  experienceRun?: import("../memory/experience-run.js").ExperienceLookup;
 }
 
 export interface AntigravityRunOptions {
@@ -477,6 +478,7 @@ export class AntigravityAcpRuntime {
           this.hooks.push("tool.updated", { toolCallId, toolName: displayName, update: partial }, turn.eventSessionId, turn.runId);
           this.hooks.onTool?.(turn.eventSessionId, turn.runId, "update", displayName, undefined, partial, toolCallId);
         },
+        experience: () => this.hooks.experienceRun?.(turn.runId),
         onCompleted: (result) => {
           if (matched) matched.bridgeResult = result;
         },

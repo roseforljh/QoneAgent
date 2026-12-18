@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MessageAttachmentInfo } from "@qone/protocol";
 import type { PersistedPiMessage } from "../pi-attachments.js";
-import type { MemoryAddition } from "../memory/memory-context.js";
+import { memoryMetadata, type MemoryAddition } from "../memory/memory-context.js";
 import { buildAntigravityHistoryContext } from "./history.js";
 
 /** Per-ACP-session delivery state; everything here survives agy restarts through the session record. */
@@ -67,7 +67,7 @@ export function buildTurnInput(state: TurnDeliveryState, opts: TurnInputOptions,
   // ponytail: with attachments the raw user message would drop them for Pi replays, so memory is
   // sent but not recorded; the next turn then re-sends unchanged preferences once.
   const userMessage = addition && !opts.hasAttachments
-    ? { role: "user", content: userText, timestamp: Date.now(), ...(addition.preferences && { qoneMemoryPreferences: addition.preferences }) }
+    ? { role: "user", content: userText, timestamp: Date.now(), ...memoryMetadata(addition) }
     : undefined;
   return { text: [opts.extraContext?.trim(), catalog, webContext, historyBlock, userText].filter(Boolean).join("\n\n"), userMessage };
 }

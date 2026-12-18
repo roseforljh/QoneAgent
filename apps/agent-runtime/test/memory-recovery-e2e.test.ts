@@ -24,6 +24,7 @@ test("the selected memory provider is used after a turn and after restart withou
   const suggestion = "Run a focused check before reporting completion.";
   const requests: { kind: "summary" | "overview"; text: string; route: string }[] = [];
   const chatRoutes: string[] = [];
+  let transientFailures = 0;
   const interruptedReply = Promise.withResolvers<void>();
   const stream = (delta: object, finish = "stop") => new Response(
     `data: ${JSON.stringify({ id: crypto.randomUUID(), object: "chat.completion.chunk", created: 1, model: "fixture", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`,
@@ -42,6 +43,8 @@ test("the selected memory provider is used after a turn and after restart withou
         evidence: [{ id: session.id, quote: enduring }] }] }));
     }
     if (system.includes("part of Qone's memory system")) {
+      // The first memory request fails like a busy provider; background memory must retry it.
+      if (!transientFailures++) return new Response("upstream overloaded", { status: 503 });
       requests.push({ kind: "summary", text: prompt, route });
       return text(JSON.stringify({ title: "Fixture", summary: "A recorded conversation outcome." }));
     }
@@ -135,6 +138,7 @@ test("the selected memory provider is used after a turn and after restart withou
     await child.wait(e => e.type === "memory.state" && e.state.automaticPreferences?.some(item => item.content === suggestion
       && item.preference.workspaceId === workspace.id && item.sources[0]?.quote === enduring) === true);
     expect(requests.map(r => r.kind)).toEqual(["summary", "overview"]);
+    expect(transientFailures).toBe(2);
     expect(requests.every(r => r.route.startsWith("/memory-provider/"))).toBe(true);
     run("force-close-case");
     await child.wait(e => e.type === "agent.event" && e.event.type === "tool.failed");
@@ -143,14 +147,17 @@ test("the selected memory provider is used after a turn and after restart withou
     await child.stop();
     interruptedReply.resolve();
 
+    const restartedAt = Date.now();
     child = spawn();
     await authenticate("chat-provider");
     await authenticate("memory-provider");
-    await child.wait(e => e.type === "memory.state" && e.state.modelId === memoryModel && Boolean(e.state.overview));
+    // The interrupted turn is summarized again and saved; the overview is not rebuilt, because
+    // long-term memory rebuilds at most daily and that time survives restarts.
+    await child.wait(e => e.type === "memory.state" && e.state.summaries.some(item => item.id === session.id && item.generatedAt >= restartedAt));
     expect(rows()).toMatchObject([{ tool: null, outcome: "interrupted", reason: "outcome-unknown" }, { tool: "powershell", outcome: "failed" }]);
-    expect(requests.map(r => r.kind)).toEqual(["summary", "overview", "summary", "overview"]);
-    expect(requests[3]!.text).not.toContain("outcome-unknown");
-    expect(requests[3]!.text).not.toContain("nonzero-exit");
+    expect(requests.map(r => r.kind)).toEqual(["summary", "overview", "summary"]);
+    expect(requests[2]!.text).not.toContain("outcome-unknown");
+    expect(requests[2]!.text).not.toContain("nonzero-exit");
     expect(JSON.stringify(requests)).not.toContain(privateOutput);
     expect(requests.every(r => r.route.startsWith("/memory-provider/"))).toBe(true);
     expect(chatRoutes.every(route => route.startsWith("/chat-provider/"))).toBe(true);
@@ -164,7 +171,7 @@ test("the selected memory provider is used after a turn and after restart withou
     await child.wait(e => e.type === "memory.state" && e.requestId === "auto" && e.state.modelId === undefined);
     expect(new ConfigFile(config.file).read<Record<string, unknown>>("preferences")?.["memory.model"]).toBeUndefined();
     await Bun.sleep(250);
-    expect(requests).toHaveLength(4);
+    expect(requests.map(r => r.kind)).toEqual(["summary", "overview", "summary"]);
     expect(rows()).toHaveLength(2);
   } finally {
     interruptedReply.resolve();

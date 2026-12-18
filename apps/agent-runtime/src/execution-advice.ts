@@ -2,10 +2,12 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { FailureFeedback, type ExecutionAdvice } from "./execution-feedback.js";
 import { ExecutionRepairs, type ExecutionExperience } from "./execution-repairs.js";
 import { LearnedFixes } from "./learned-fixes.js";
+import type { ExperienceRun } from "./memory/experience-run.js";
 
 /** Nested calls have no model-visible result of their own. Deliver their specific
  * diagnosis on the parent instead of adding another tip for the propagated error. */
-export function executionAdviceExtension(find: ExecutionAdvice, learning?: () => ExecutionExperience | undefined): ExtensionFactory {
+export function executionAdviceExtension(find: ExecutionAdvice, learning?: () => ExecutionExperience | undefined,
+  run?: () => ExperienceRun | undefined): ExtensionFactory {
   return (pi) => {
     let feedback = new FailureFeedback();
     let repairs: ExecutionRepairs | undefined;
@@ -15,6 +17,7 @@ export function executionAdviceExtension(find: ExecutionAdvice, learning?: () =>
       feedback = new FailureFeedback(); fixes = new LearnedFixes(); pending.clear(); repairs = undefined;
     });
     pi.on("tool_call", (event, { model, cwd }) => {
+      try { run?.()?.prepare(event.toolCallId, event.toolName, event.input); } catch { /* Advice never blocks execution. */ }
       if (event.toolName === "edit" || event.toolName === "read") repairs?.start(event.toolCallId);
       const experience = model ? learning?.() : undefined;
       const note = experience && fixes.prepare(event, cwd, experience);
@@ -39,6 +42,10 @@ export function executionAdviceExtension(find: ExecutionAdvice, learning?: () =>
           model ? (tool, reason, args) => find(model.provider, model.id, tool, reason, args) : undefined);
         if (note) notes.add(note);
       }
+      try {
+        const skill = run?.()?.finish(event.toolCallId, event.isError, event.content, event.details);
+        if (skill) notes.add(skill);
+      } catch { /* Memory outages cannot turn a successful action into a failure. */ }
       if (!notes.size) return;
       const owner = event.parentToolCallId;
       if (owner) {

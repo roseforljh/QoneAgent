@@ -71,6 +71,14 @@
 .memory-preference-sources > div { margin-top: 8px; }
 .memory-preference-sources .memory-conv-link { margin: 0; text-align: start; overflow-wrap: anywhere; }
 .memory-preference-sources blockquote { margin: 4px 0 0; padding-inline-start: 8px; border-inline-start: 2px solid var(--border); overflow-wrap: anywhere; }
+.memory-experience > footer .memory-chip { margin-inline-end: 0; }
+.memory-experience > footer time { margin-inline-end: auto; }
+.memory-experience-feedback { line-height: 1.5; }
+.memory-chip.is-active { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--foreground); }
+.memory-chip.is-candidate { background: color-mix(in srgb, var(--foreground) 8%, var(--q-surface-muted)); color: var(--foreground); }
+.memory-chip.is-archived { opacity: .65; }
+.memory-experience .memory-preference-sources p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.memory-experience .memory-preference-sources strong { color: var(--foreground); font-weight: var(--q-weight-medium); }
 .memory-composer { border: 1px solid var(--border); border-radius: 12px; background: var(--background); transition: border-color .15s ease, box-shadow .15s ease; }
 .memory-composer:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 16%, transparent); }
 .memory-composer textarea, .memory-note-card textarea { display: block; width: 100%; min-height: 56px; padding: 11px 13px 4px; border: 0; outline: 0; resize: vertical; background: transparent; color: var(--foreground); font: inherit; font-size: 13px; line-height: 1.6; }

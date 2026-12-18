@@ -7,6 +7,7 @@ import type { SubagentController } from "./subagent-runner.js";
 import { subagentResultForModel } from "./subagent-result.js";
 import { delegationGuidance, type DelegationTurn } from "./subagent-delegation.js";
 import { subagentProfileSchema, subagentTargetSchema, type SubagentSelection, type SubagentWorkflowStep } from "./subagent-selection.js";
+import { createSelectTool } from "./subagent-select.js";
 
 interface SubagentToolOptions {
   controller: () => SubagentController | undefined;
@@ -21,6 +22,8 @@ interface SubagentToolOptions {
   permissionMode: () => RunPermissionMode;
   serverIds?: string[];
   mediaMimeType: (runId: string, mediaPath: string) => string | undefined;
+  /** One text completion on the parent's model; enables anonymous best-of-N selection. */
+  completeText?: (preferredModel: string | undefined, system: string, user: string, maxTokens: number, signal: AbortSignal) => Promise<{ text: string }>;
 }
 
 /** Model-facing delegation contract; routing and task execution stay in the runner. */
@@ -201,5 +204,11 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
       };
     },
   }] : [];
-  return [...inspectTools, ...workflowTool, ...controlTools, ...listTool, ...delegateTool, ...messageTool];
+  const completeText = options.completeText;
+  const selectTool: ToolDefinition[] = canDelegate && controller && completeText ? [createSelectTool({
+    query: (runId) => controller.query(runId),
+    check: checkChild,
+    complete: (system, user, maxTokens, signal) => completeText(modelName, system, user, maxTokens, signal),
+  })] : [];
+  return [...inspectTools, ...workflowTool, ...controlTools, ...listTool, ...delegateTool, ...messageTool, ...selectTool];
 }

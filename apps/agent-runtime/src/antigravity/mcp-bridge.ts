@@ -23,6 +23,7 @@ export interface BridgeCallContext {
   signal?: AbortSignal;
   onUpdate?: (partial: unknown) => void;
   onCompleted?: (result: BridgeNativeToolResult) => void;
+  experience?: () => import("../memory/experience-run.js").ExperienceRun | undefined;
   /** Text appended to a failed result before agy sees it. */
   feedback?: (args: unknown, result: BridgeNativeToolResult) => string | undefined;
 }
@@ -437,6 +438,14 @@ export class QoneAcpMcpBridge {
       const args = viaCallTool ? asRecord(requestedArgs.arguments) ?? {} : requestedArgs;
       const callCtx = session.resolveCallContext?.(toolName);
       const toolCallId = callCtx?.toolCallId ?? crypto.randomUUID();
+      try { callCtx?.experience?.()?.prepare(toolCallId, toolName, args); } catch { /* Optional advice. */ }
+      const resultNote = (result: BridgeNativeToolResult) => {
+        const note = result.isError ? callCtx?.feedback?.(args, result) : undefined;
+        try {
+          const skill = callCtx?.experience?.()?.finish(toolCallId, Boolean(result.isError), result.content, result.details);
+          return [note, skill].filter(Boolean).join("\n");
+        } catch { return note; }
+      };
       try {
         const rawResult = await tool.execute(
           toolCallId,
@@ -447,7 +456,7 @@ export class QoneAcpMcpBridge {
         );
         const normalized = normalizeNativeResult(rawResult);
         callCtx?.onCompleted?.(normalized);
-        const note = normalized.isError ? callCtx?.feedback?.(args, normalized) : undefined;
+        const note = resultNote(normalized);
         writeJson(res, 200, {
           jsonrpc: "2.0",
           id,
@@ -463,7 +472,7 @@ export class QoneAcpMcpBridge {
           isError: true,
         };
         callCtx?.onCompleted?.(failed);
-        const note = callCtx?.feedback?.(args, failed);
+        const note = resultNote(failed);
         writeJson(res, 200, {
           jsonrpc: "2.0",
           id,

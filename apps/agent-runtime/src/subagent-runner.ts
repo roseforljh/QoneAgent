@@ -2,7 +2,7 @@ import { runtimeText } from "./runtime-localization";
 import { detectImageModel, type AgentCommunicationInfo, type AssistantMessagePart, type MessageAttachmentInfo, type SubagentConfigInfo, type SubagentRunInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
 import type { RunRepo, SessionRepo, SubagentRunRepo, WorkspaceRepo } from "@qone/database";
 import type { PersistedPiMessage, PiAdapter } from "./pi-adapter.js";
-import { buildSubagentPrompt, subagentCatalog } from "./subagents.js";
+import { buildSubagentPrompt, subagentCatalog, subagentContextHandoff } from "./subagents.js";
 import { SUBAGENT_AGENT_MESSAGE_MARKER } from "./subagent-notifications.js";
 import { resolveSubagentSelection, type SubagentWorkflowStep } from "./subagent-selection.js";
 import { SubagentScheduler } from "./subagent-scheduler.js";
@@ -126,6 +126,8 @@ export function registerSubagentDispatcher(options: {
   activeSubagents: Set<string>;
   contextProvider?: (sessionId: string, limit: number) => string;
   subagentContextProvider?: (runId: string, limit: number) => string;
+  /** File for parent context too long to inline; it lives in the parent session's folder. */
+  contextFile?: (parentSessionId: string, runId: string) => string;
   /** Original attachments from the root user run, shared by reference with delegated agents. */
   attachmentsProvider?: (sessionId: string, runId: string) => MessageAttachmentInfo[];
   runtime?: () => SubagentConfigInfo["runtime"];
@@ -451,12 +453,13 @@ export function registerSubagentDispatcher(options: {
     const context = count ? inherited
       ? options.subagentContextProvider?.(inherited.runId, count) ?? ""
       : options.contextProvider?.(parentSessionId, count) ?? "" : "";
+    // Resolved on first use, after the child run exists: older context goes to a file named by its run id.
+    let handoff: string | undefined;
     const promptForTask = (task: string) => buildSubagentPrompt(agent
       ? { id: agent.id, name: agent.name, instructions: agent.instructions }
       : { id: "delegate", name: input.title, instructions: runtimeText("subagent-runner.complete_the_delegated_task_parent_context_is_provided_for") },
       `${task}\n\n父模型委派原因：${input.reason}\n必须返回的具体结果：${input.expectedResult}`,
-      context);
-    const prompt = promptForTask(input.task);
+      handoff ??= subagentContextHandoff(context, options.contextFile?.(parentSessionId, child.id)));
     const inheritedAttachments = originalAttachments(parentSessionId, input.parentRunId);
     const attachments = input.mediaAttachment && !inheritedAttachments.some((item) => item.localPath === input.mediaAttachment?.localPath)
       ? [...inheritedAttachments, input.mediaAttachment] : inheritedAttachments;

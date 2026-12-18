@@ -10,6 +10,8 @@ const FULL_TRANSCRIPT_TAIL = 10_000;
 export interface TranscriptLine {
   role: string;
   content: string;
+  /** Absent for sources that cannot rule out tool activity or other task context. */
+  hasWork?: boolean;
 }
 
 export interface StoredTranscriptChunk {
@@ -43,10 +45,12 @@ export interface FrozenAppendPlan {
 
 const hashText = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 24);
 
+const visibleLine = (line: TranscriptLine) => (line.role === "user" || line.role === "assistant") && Boolean(line.content.trim());
+
 /** 规范化单条可见对话行，与既有 renderTranscript 口径一致。 */
 export function normalizeTranscriptLines(lines: readonly TranscriptLine[]): string[] {
   return lines
-    .filter((line) => (line.role === "user" || line.role === "assistant") && line.content.trim())
+    .filter(visibleLine)
     .map((line) => `${line.role === "user" ? "User" : "AI"}: ${takeChars(redactMemory(line.content.trim()), LINE_LIMIT)}`);
 }
 
@@ -143,6 +147,34 @@ export function planFrozenAppend(
     lineCount: formatted.length,
     incremental: false,
   };
+}
+
+/** Only defer standalone questions. Mixed requests, decisions and uncertain wording go to the normal summarizer. */
+function standaloneQuestion(text: string): boolean {
+  const body = text.trim().replace(/[?？]+$/u, "");
+  if (!body || /[\r\n\p{Sentence_Terminal},，;；:：]/u.test(body)) return false;
+  // A question mark alone isn't evidence: requests and preferences can be questions too.
+  const request = /(?:你|请|帮我|能否|能不能|可以|以后|今后|下次|默认|记住)|\b(?:you|please|always|remember)\b/iu;
+  if (request.test(body)) return false;
+  return body !== text.trim() || /[吗呢]$|^(?:什么|为什么|怎么|如何|为啥)|(?:是|有)(?:什么|啥|多少)|^(?:what|why|how|where|when|who|which)\b/iu.test(body);
+}
+
+/** A frozen-append plan can re-send old tail text. Test only the genuinely new turns, after verifying the old prefix. */
+export function questionOnlyAppend(lines: readonly TranscriptLine[], previous?: StoredSessionChunks): boolean {
+  let start = 0;
+  if (previous) {
+    let count = 0;
+    while (start < lines.length && count < previous.lineCount) {
+      if (visibleLine(lines[start]!)) count++;
+      start++;
+    }
+  }
+  const delta = lines.slice(start);
+  if (!delta.some(line => line.role === "user" && visibleLine(line)) || !delta.some(line => line.role === "assistant" && visibleLine(line))) return false;
+  if (delta.some(line => line.hasWork !== false || (line.role === "user" && !standaloneQuestion(line.content)))) return false;
+  if (!previous) return true;
+  const prefix = planFrozenAppend(lines.slice(0, start), previous);
+  return prefix.incremental && !prefix.changed.length;
 }
 
 /** 构造提交给摘要模型的上下文：增量场景仅发送冻结块摘要 + 末尾变更块原文，大幅减少重复 token。 */

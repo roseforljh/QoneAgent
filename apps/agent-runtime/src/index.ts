@@ -152,7 +152,7 @@ const executionStats: ExecutionStats = new ExecutionStats({
   onError: (error) => log.warn("execution statistics failed", { err: String(error) }),
 });
 const runtimeMemory: ReturnType<typeof createRuntimeMemory> = createRuntimeMemory({
-  db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo,
+  db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo, toolCallRepo,
   modelId: () => preferencesRepo.get<string | null>("memory.model") ?? undefined,
   complete: (modelId, signal, preferredModel) => (system, user, maxTokens) => adapter.completeText(modelId, preferredModel, system, user, maxTokens, signal),
   onChange: (state) => send({ type: "memory.state", state }),
@@ -434,7 +434,7 @@ const adapter = new PiAdapter((event) => eventBus.emit({
   memoryContext: (sessionId, message, modelName) => memory.context(sessionId, message, modelName),
   memoryAddition: (sessionId, runId, delivery) => memory.addition(sessionId, runId, delivery),
   memoryTools: (sessionId) => memory.tools(sessionId),
-  // Every provider request lands here once, whether it came from a chat or a summary call.
+  experienceRun: runId => memory.experienceRun(runId),
   usageObserved: (sessionId, usage, source) => executionStats.observe(sessionId, usage, source),
   executionAdvice: (...args) => memory.enabled ? executionStats.advice(...args) : undefined,
   executionLearning: () => memory.enabled && executionStats.memoryAccess() && executionStats.recordEnabled() ? executionStats : undefined,
@@ -580,6 +580,8 @@ subagentController = registerSubagentDispatcher({
   assistantBuffers, streamBuffers: assistantStreamBuffers, subagentStreams, activeSubagents,
   contextProvider: (sessionId, limit) => messageRepo.listMetaBySession(sessionId).slice(-limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
   subagentContextProvider: (runId, limit) => subagentRunRepo.listMessages(runId).slice(-limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
+  // Inside the session folder, so deleting the conversation removes it.
+  contextFile: (sessionId, runId) => path.join(projectResources.sessionDirectory(sessionRepo.get(sessionId)?.workspaceId, sessionId), "subagent-context", `${runId}.md`),
   attachmentsProvider: (sessionId, runId) => messageRepo.listMetaBySession(sessionId).flatMap((message) =>
     message.runId === runId && message.role === "user" && message.attachments ? JSON.parse(message.attachments) as MessageAttachmentInfo[] : []),
   runtime: () => subagentConfig.runtime,

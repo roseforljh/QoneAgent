@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
+import { retryAssistantCall, type RetryPolicy } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
 import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
 import { createLogger } from "@qone/shared";
@@ -66,6 +67,8 @@ import { formatDeferredToolCatalog } from "./antigravity/deferred-tools.js";
 import { readGlobalInstructions } from "./global-instructions.js";
 
 const log = createLogger("pi-adapter");
+/** Pi's default retry settings (settings.retry), applied to background completions. */
+const BACKGROUND_RETRY: RetryPolicy = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 };
 export const PI_REQUEST_OVERRIDES = { httpIdleTimeoutMs: 0 } as const;
 export { compactionReserveTokens, DEFAULT_PI_COMPACTION_PREFERENCES, normalizePiCompactionPreferences } from "./pi-compaction.js";
 export type { PiCompactionPreferences } from "./pi-compaction.js";
@@ -103,6 +106,7 @@ interface PiAdapterHooks {
   /** Raw provider usage for the execution statistics page; exactly once per completed model request. */
   usageObserved?: (sessionId: string | undefined, usage: ProviderUsageReport, source: "chat" | "memory" | "other") => void;
   executionAdvice?: ExecutionAdvice;
+  experienceRun?: import("./memory/experience-run.js").ExperienceLookup;
   executionLearning?: Parameters<typeof executionAdviceExtension>[1];
   executionModel?: (runId: string, model: string) => void;
   /** The chat a side conversation was opened from, so its usage is not lost or misattributed. */
@@ -343,6 +347,8 @@ export class PiAdapter {
       controller: () => this.subagentController, delegate: this.delegateSubagent, push: this.push.bind(this),
       permissionMode: () => this.runModes.get(sessionId) ?? "ask",
       mediaMimeType: (runId: string, path: string) => this.downloadedVideoPaths.get(runId)?.get(path),
+      completeText: (preferredModel: string | undefined, system: string, user: string, maxTokens: number, signal: AbortSignal) =>
+        this.completeText(undefined, preferredModel, system, user, maxTokens, signal),
     };
   }
 
@@ -363,6 +369,7 @@ export class PiAdapter {
       executionModel: this.hooks.executionModel,
       usageObserved: this.hooks.usageObserved,
       executionAdvice: this.hooks.executionAdvice,
+      experienceRun: this.hooks.experienceRun,
     };
   }
 
@@ -706,12 +713,14 @@ export class PiAdapter {
     // The same per-request rule as a chat turn: the request's own chunks mark the
     // cache flag and the final response carries the numbers, reported once.
     let cache: CacheObservation = "unknown";
-    const response = await runtime.completeSimple(model, {
+    // Transient provider failures (dropped streams, resets) are retried like chat turns and
+    // Pi's compaction, with Pi's default policy; each attempt gets its own timeout.
+    const response = await retryAssistantCall(() => runtime.completeSimple(model, {
       systemPrompt,
       messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
     }, { maxTokens, cacheRetention: "none", signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]), onProviderStreamEvent: (data) => {
       if (cache === "unknown" && cacheReportedIn(String(model.api), data)) cache = "reported";
-    } });
+    } }), BACKGROUND_RETRY, signal);
     try {
       const usage = usageFromResponse(model, response.usage, cache);
       if (usage) this.hooks.usageObserved?.(undefined, usage, "memory");
@@ -965,7 +974,8 @@ export class PiAdapter {
           },
         }),
         notices.extension, grep.extension,
-        ...(this.hooks.executionAdvice ? [executionAdviceExtension(this.hooks.executionAdvice, this.hooks.executionLearning)] : []),
+        ...(this.hooks.executionAdvice ? [executionAdviceExtension(this.hooks.executionAdvice, this.hooks.executionLearning,
+          () => this.hooks.experienceRun?.(this.activeRunIds.get(sessionId) ?? ""))] : []),
         chunkedCompactionExtension(() => session.agent.streamFunction),
         contextDedupeExtension(() => session.messages, [MEMORY_GUIDANCE]),
         ...(this.hooks.memoryAddition ? [memoryDeliveryExtension(() => {
