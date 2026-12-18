@@ -16,3 +16,4 @@ work
 dist-electron/
 release/
 apps/desktop/binaries/
+/.work/h2/
