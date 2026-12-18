@@ -1,4 +1,5 @@
 import { createLogger } from "@qone/shared";
+import { googleVerificationUrl } from "@qone/protocol";
 import {
   isAcpAuthRequiredError,
   type AcpMcpServerSpec,
@@ -69,7 +70,7 @@ export async function openAcpSession(
       return { created: { ...created, sessionId: created.sessionId || record.acpSessionId }, record };
     } catch (error) {
       if (isAcpAuthRequiredError(error)) throw error;
-      log.warn("antigravity session resume failed, starting a new session", { sessionId, error: String(error) });
+      log.warn("antigravity session resume failed, starting a new session", { sessionId, error: googleVerificationUrl(String(error)) ? "Google verification required" : String(error) });
     }
   }
   if (record) store?.set(sessionId, undefined);

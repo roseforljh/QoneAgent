@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { ANTIGRAVITY_PROVIDER_ID, type AntigravityStatusInfo, type ModelConfigInfo } from "@qone/protocol";
 import { providerProfilesFromModelConfigs, PROVIDERS_STORAGE_KEY, readPickerProviders } from "../src/lib/model-picker-data";
-import { dispatchAntigravityStatus, getCachedAntigravityStatus, syncAntigravityProviderProfile } from "../src/lib/antigravity";
+import { dispatchAntigravityStatus, getCachedAntigravityStatus, parseAntigravityLoginInput, syncAntigravityProviderProfile } from "../src/lib/antigravity";
 import {
+  groupAccountQuotaBuckets,
   resolveRingGradient,
   resolveQuotaRingStage,
   selectDualQuotaBuckets,
@@ -10,6 +11,13 @@ import {
 } from "../src/components/assistant-ui/antigravity-quota";
 import { detectToolPresentation } from "../src/components/assistant-ui/tool-presentation";
 import { isIntegrationTool } from "../src/components/assistant-ui/tool-activity-category";
+
+test("Google sign-in handles account verification, a fresh code, plan choice and cancellation", async () => {
+  // Radix detects the DOM at import time; load it after JSDOM, independently of other tests.
+  const child = Bun.spawn([process.execPath, "antigravity-login.dom.tsx"], { cwd: import.meta.dir, stderr: "pipe" });
+  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect(code, stderr).toBe(0);
+});
 
 describe("Antigravity frontend provider profile sync", () => {
   const storage = new Map<string, string>();
@@ -28,6 +36,17 @@ describe("Antigravity frontend provider profile sync", () => {
       dispatchEvent: () => { changeEvents++; return true; },
     };
     (globalThis as unknown as { window: unknown }).window = mockWindow;
+  });
+
+  test("accepts the Google page code or the complete callback for this sign-in only", () => {
+    const redirect = "https://antigravity.google/oauth-callback";
+    const login = `https://accounts.google.com/o/oauth2/auth?redirect_uri=${encodeURIComponent(redirect)}&state=now`;
+    const callback = `${redirect}?code=4%2Fexample&state=now`;
+    expect(parseAntigravityLoginInput(callback, login)).toEqual({ code: callback });
+    expect(parseAntigravityLoginInput(" 4/example ", login)).toEqual({ code: "4/example" });
+    for (const invalid of [login, redirect, `${redirect}?code=test`, callback.replace("now", "old"), callback.replace(".google", ".invalid"), "4%0Aextra"]) {
+      expect(parseAntigravityLoginInput(invalid, login)).toHaveProperty("error");
+    }
   });
 
   test("syncs enabled authenticated Antigravity models into ModelPicker providers and removes when disabled", () => {
@@ -121,6 +140,14 @@ describe("Antigravity frontend provider profile sync", () => {
     );
     expect(weeklyOnly.fiveHour).toBeUndefined();
     expect(weeklyOnly.weekly?.id).toBe("3p-weekly");
+
+    // Saved accounts show every group, even when different groups have the lowest 5h and weekly values.
+    const groups = groupAccountQuotaBuckets([...buckets, { id: "off-5h", label: "Off", windowLabel: "5h", remainingFraction: 0, disabled: true }]);
+    expect(Array.from(groups, ([label, row]) => [label, row.fiveHour?.id, row.weekly?.id])).toEqual([
+      ["Gemini Models", "gemini-5h", "gemini-weekly"],
+      ["Claude and GPT models", "3p-5h", "3p-weekly"],
+    ]);
+    expect(groupAccountQuotaBuckets(buckets.slice(0, 3)).get("Claude and GPT models")).toEqual({ weekly: buckets[2] });
 
     expect(resolveQuotaRingStage(0.8)).toBe("high");
     expect(resolveQuotaRingStage(0.31)).toBe("medium");

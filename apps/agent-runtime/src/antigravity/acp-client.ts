@@ -5,6 +5,13 @@ import { resolveAntigravityChildEnv } from "./proxy-env.js";
 
 const log = createLogger("antigravity-acp");
 
+export function spawnAntigravityCli(binaryPath: string, args: string[], env: NodeJS.ProcessEnv, cwd = process.cwd()) {
+  const batch = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(binaryPath);
+  return spawn(batch ? process.env.ComSpec || "cmd.exe" : binaryPath,
+    batch ? ["/d", "/s", "/c", binaryPath, ...args] : args,
+    { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+}
+
 export interface AcpSelectOption {
   value: string;
   name: string;
@@ -242,16 +249,8 @@ export class AntigravityAcpClient {
     this.closed = false;
     this.stderrChunks = [];
     const args = ["acp", ...(this.options.sandbox ? ["--sandbox"] : []), ...(this.options.extraArgs ?? [])];
-    const isWindowsBatch = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(this.options.binaryPath);
-    const command = isWindowsBatch ? (process.env.ComSpec || "cmd.exe") : this.options.binaryPath;
-    const spawnArgs = isWindowsBatch ? ["/d", "/s", "/c", this.options.binaryPath, ...args] : args;
     const env = this.options.env ?? (await resolveAntigravityChildEnv()).env;
-    const child = spawn(command, spawnArgs, {
-      cwd: this.options.cwd || process.cwd(),
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const child = spawnAntigravityCli(this.options.binaryPath, args, env, this.options.cwd || process.cwd());
     this.proc = child;
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -283,10 +282,6 @@ export class AntigravityAcpClient {
     }, 30_000);
     this.initialized = result;
     return result;
-  }
-
-  async authenticate(methodId: string, timeoutMs = 180_000): Promise<unknown> {
-    return this.request("authenticate", { methodId }, timeoutMs);
   }
 
   /** 调用官方 ACP logout 清除本机安全密钥环中的登录态。 */

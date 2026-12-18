@@ -10,7 +10,7 @@ import type {
   AntigravityStatusInfo,
   ModelConfigInfo,
 } from "@qone/protocol";
-import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, antigravityVerificationLink, googleVerificationUrl } from "@qone/protocol";
 import type { ModelConfigRepo, PreferencesRepo } from "@qone/database";
 import { createLogger } from "@qone/shared";
 import {
@@ -27,6 +27,10 @@ import {
   resolveAntigravityBinary,
 } from "./installer.js";
 import { queryAntigravityCredits, queryAntigravityUsage } from "./quota.js";
+import { AntigravityAccounts, credentialEmail } from "./account.js";
+import { AntigravityLogin } from "./login.js";
+import { checkGoogleVerification } from "./verification.js";
+import { runtimeError } from "../runtime-localization.js";
 
 const log = createLogger("antigravity-service");
 const CONFIG_PREF_KEY = "antigravity.config";
@@ -67,6 +71,7 @@ export interface AntigravityServiceDeps {
  */
 export class AntigravityService {
   readonly runtime: AntigravityAcpRuntime;
+  readonly accounts: AntigravityAccounts;
   private readonly deps: AntigravityServiceDeps;
   private lastStatus: AntigravityStatusInfo | undefined;
   private statusInFlight: Promise<AntigravityStatusInfo> | undefined;
@@ -75,11 +80,13 @@ export class AntigravityService {
   private lastCreditsFetchedAt = 0;
   private creditsInFlight: Promise<void> | undefined;
   private installLock: Promise<{ binaryPath: string; version: string }> | undefined;
+  private pendingLogin?: AntigravityLogin;
 
   constructor(deps: AntigravityServiceDeps) {
     this.deps = deps;
     this.lastStatus = this.loadSnapshot();
     this.lastQuota = this.loadQuotaSnapshot();
+    this.accounts = new AntigravityAccounts(deps.preferencesRepo);
     this.runtime = new AntigravityAcpRuntime({
       hooks: deps.hooks,
       resolveBinary: async () => {
@@ -100,9 +107,7 @@ export class AntigravityService {
       .then((status) => {
         this.deps.onStatusChanged?.(status);
         if (status.installed && status.authenticated && status.config.enabled) {
-          void this.refreshQuotaNow()
-            .then((quota) => this.deps.onQuotaChanged?.(quota))
-            .catch(() => undefined);
+          this.refreshAccountQuota();
         }
       })
       .catch(() => undefined);
@@ -111,6 +116,10 @@ export class AntigravityService {
   private loadQuotaSnapshot(): AntigravityQuotaInfo | undefined {
     const saved = this.deps.preferencesRepo.get<AntigravityQuotaInfo>(QUOTA_SNAPSHOT_PREF_KEY);
     if (!saved || typeof saved !== "object" || !Array.isArray(saved.buckets)) return undefined;
+    if (saved.verificationUrl || googleVerificationUrl(saved.error ?? saved.rawText ?? "")) {
+      this.deps.preferencesRepo.set(QUOTA_SNAPSHOT_PREF_KEY, null);
+      return undefined;
+    }
     return saved;
   }
 
@@ -122,15 +131,17 @@ export class AntigravityService {
   private loadSnapshot(): AntigravityStatusInfo | undefined {
     const saved = this.deps.preferencesRepo.get<AntigravityStatusInfo>(SNAPSHOT_PREF_KEY);
     if (!saved || typeof saved !== "object" || typeof saved.installed !== "boolean") return undefined;
-    return {
-      ...saved,
-      config: this.getConfig(),
-    };
+    const { verificationUrl, authError, ...snapshot } = saved;
+    if (verificationUrl || authError) this.deps.preferencesRepo.set(SNAPSHOT_PREF_KEY, snapshot);
+    return { ...snapshot, config: this.getConfig() };
   }
 
   private saveSnapshot(status: AntigravityStatusInfo): void {
+    // A new account must not join the previous account's in-flight /usage request.
+    if (this.lastStatus?.email !== status.email) this.quotaInFlight = undefined;
     this.lastStatus = status;
-    this.deps.preferencesRepo.set(SNAPSHOT_PREF_KEY, status);
+    const { verificationUrl, authError, ...snapshot } = status;
+    this.deps.preferencesRepo.set(SNAPSHOT_PREF_KEY, snapshot);
   }
 
   getConfig(): AntigravityConfig {
@@ -162,7 +173,7 @@ export class AntigravityService {
       const currentBinary = await resolveAntigravityBinary(config.binaryPath);
       const binaryStable = Boolean(currentBinary) === cached.installed && currentBinary === cached.binaryPath;
       if (binaryStable) {
-        const synced: AntigravityStatusInfo = { ...cached, config };
+        const synced: AntigravityStatusInfo = { ...cached, config, accounts: this.accounts.list() };
         this.lastStatus = synced;
         if (age >= STATUS_BG_REFRESH_MS && !this.statusInFlight) {
           void this.refreshStatusNow({ checkUpdate: options.checkUpdate, probeModels: options.probeModels })
@@ -238,6 +249,8 @@ export class AntigravityService {
         }
       }
 
+      if (installed && authenticated && email) await this.trackActiveAccount(email, planTier);
+
       const status: AntigravityStatusInfo = {
         installed,
         binaryPath,
@@ -247,6 +260,7 @@ export class AntigravityService {
         ...(updateCheckError ? { updateCheckError } : {}),
         authenticated,
         ...(authError ? { authError } : {}),
+        ...(probeResult?.verificationUrl ? { verificationUrl: probeResult.verificationUrl } : {}),
         canLogout,
         ...(planTier ? { planTier } : {}),
         ...(email ? { email } : {}),
@@ -254,6 +268,7 @@ export class AntigravityService {
         models,
         ...(currentModelId ? { currentModelId } : {}),
         config,
+        accounts: this.accounts.list(),
         lastCheckedAt: Date.now(),
       };
       this.saveSnapshot(status);
@@ -299,37 +314,91 @@ export class AntigravityService {
     return status;
   }
 
-  /** 调用官方 ACP authenticate 触发浏览器登录，绝不触碰或存储任何 OAuth 凭据。 */
-  async login(requestId: string, preferredMethodId?: string): Promise<AntigravityStatusInfo> {
-    const config = this.getConfig();
-    const binaryPath = await resolveAntigravityBinary(config.binaryPath);
-    if (!binaryPath) throw new Error("Antigravity CLI (agy) is not installed");
+  cancelLogin(requestId?: string): void {
+    if (!requestId || this.pendingLogin?.requestId === requestId) this.pendingLogin?.cancel();
+  }
 
-    this.deps.onProgress({ requestId, stage: "authenticating", message: "Starting Google sign-in via official Antigravity CLI..." });
-    const client = new AntigravityAcpClient({ binaryPath, cwd: process.cwd(), sandbox: config.sandbox });
+  submitLoginInput(requestId: string, input: string | number | undefined): void {
+    if (this.pendingLogin?.requestId !== requestId) return;
+    if (input === undefined) this.pendingLogin.confirmVerification();
+    else if (typeof input === "number") this.pendingLogin.selectPlan(input);
+    else this.pendingLogin.submit(input);
+  }
+
+  /** Google sign-in uses the official manual flow, not ACP's browser-launching onboarding server. */
+  async login(requestId: string): Promise<AntigravityStatusInfo> {
+    if (this.pendingLogin) throw new Error("Antigravity sign-in already in progress");
+    const config = this.getConfig();
+    const login = this.pendingLogin = new AntigravityLogin(requestId);
+    let candidate: string | undefined;
     try {
-      const init = await client.start();
-      // 已登录状态下切换账号时，先走官方 ACP logout 清空旧登录态，再拉起浏览器授权。
-      if (this.lastStatus?.authenticated && init.agentCapabilities?.auth?.logout) {
-        await this.runtime.disposeAll();
-        await client.logout().catch(() => undefined);
+      const binaryPath = await resolveAntigravityBinary(config.binaryPath);
+      if (!binaryPath) throw new Error("Antigravity CLI (agy) is not installed");
+      const consumerLogin = this.accounts.usesConsumerSlot();
+      const previous = consumerLogin ? await this.accounts.readActive() : undefined;
+      const oldMirror = consumerLogin && !previous ? await this.accounts.readLoginMirror() : undefined;
+      let verificationUrl: string | undefined;
+      let restore = false;
+      try {
+        if (previous && !login.cancelled) {
+          const email = credentialEmail(previous);
+          await this.accounts.remember(previous, email && email === this.lastStatus?.email ? this.lastStatus.planTier : undefined);
+          if (!login.cancelled) {
+            restore = true;
+            await this.accounts.clearActive();
+          }
+        }
+        const challenge = await login.run(binaryPath,
+          (loginUrl) => this.deps.onProgress({ requestId, stage: "authenticating", loginUrl }),
+          (plans) => this.deps.onProgress({ requestId, stage: "authenticating", plans }),
+          consumerLogin,
+        );
+        verificationUrl = challenge?.verificationUrl;
+        if (consumerLogin && !login.cancelled && !verificationUrl) {
+          candidate = await this.accounts.readActive();
+          if (!candidate) {
+            const mirror = await this.accounts.readLoginMirror();
+            if (mirror !== oldMirror) candidate = mirror;
+          }
+          if (candidate) {
+            restore = true;
+            verificationUrl = await checkGoogleVerification(candidate, credentialEmail(candidate), login.signal, this.deps.fetchImpl);
+          }
+        }
+        if (challenge && !verificationUrl && !login.cancelled) throw runtimeError("antigravity.loginVerify");
+        if (!login.cancelled && !verificationUrl) restore = false;
+      } finally {
+        // The previous account stays usable while the user completes verification in their browser.
+        if (restore && previous) await this.accounts.restoreActive(previous);
+        else if (restore && candidate) await this.accounts.clearActive();
       }
-      const methods = init.authMethods ?? [];
-      const chosen = preferredMethodId
-        ?? methods.find((item) => item.id === "oauth-personal")?.id
-        ?? methods.find((item) => !item.type || item.type === "agent")?.id
-        ?? "oauth-personal";
-      await client.authenticate(chosen, 180_000);
+      if (candidate && verificationUrl) {
+        while (verificationUrl && !login.cancelled) {
+          await login.waitForVerification(() => this.deps.onProgress({ requestId, stage: "authenticating", verificationUrl, canRecheck: true }));
+          if (login.cancelled) break;
+          verificationUrl = await checkGoogleVerification(candidate, credentialEmail(candidate), login.signal, this.deps.fetchImpl, verificationUrl);
+        }
+        if (!login.cancelled) await this.accounts.restoreActive(candidate);
+      }
+      if (login.cancelled || verificationUrl) {
+        // A CLI-only challenge has no reusable credential: after verification it needs a new PKCE flow.
+        if (!login.cancelled && verificationUrl) this.deps.onProgress({ requestId, stage: "authenticating", verificationUrl });
+        return this.lastStatus ?? this.getStatus({ checkUpdate: false, probeModels: false });
+      }
     } finally {
-      await client.close();
+      this.pendingLogin = undefined;
     }
+    this.deps.onProgress({ requestId, stage: "syncing" });
+    if (candidate) await this.accounts.remember(candidate);
+    await this.runtime.releaseIdle();
     this.lastQuota = undefined;
+    this.lastCreditsFetchedAt = 0;
 
     const nextConfig = config.enabled ? config : this.saveConfig({ ...config, enabled: true });
-    this.deps.onProgress({ requestId, stage: "syncing", message: "Syncing available Antigravity models..." });
     const status = await this.getStatus({ checkUpdate: false, probeModels: true, force: true });
     if (status.authenticated && nextConfig.enabled) {
       await this.syncModelsToRepo(status.models, true);
+      if (this.deps.onQuotaChanged) this.refreshAccountQuota();
     }
     this.deps.onProgress({ requestId, stage: "done" });
     return { ...status, config: nextConfig };
@@ -342,6 +411,8 @@ export class AntigravityService {
     if (!binaryPath) throw new Error("Antigravity CLI (agy) is not installed");
 
     await this.runtime.disposeAll();
+    // 官方 logout 可能吊销该账号凭据，退出后不再保留它的已保存登录。
+    const signedOutEmail = credentialEmail(await this.accounts.readActive().catch(() => undefined));
     const client = new AntigravityAcpClient({ binaryPath, cwd: process.cwd(), sandbox: config.sandbox });
     try {
       const init = await client.start();
@@ -352,6 +423,7 @@ export class AntigravityService {
     } finally {
       await client.close();
     }
+    if (signedOutEmail) await this.accounts.remove(signedOutEmail).catch(() => undefined);
 
     this.lastQuota = undefined;
     this.lastCreditsFetchedAt = 0;
@@ -360,6 +432,43 @@ export class AntigravityService {
     this.deps.onProgress({ requestId, stage: "done" });
     const status = await this.getStatus({ checkUpdate: false, probeModels: true, force: true });
     return { ...status, config: nextConfig };
+  }
+
+  /** 手动一键切换到已保存的账号：凭据只写回 agy 自己的登录位置，空闲会话立即换号，运行中的会话下一轮换号。 */
+  async switchAccount(email: string): Promise<AntigravityStatusInfo> {
+    await this.accounts.activate(email);
+    await this.runtime.releaseIdle();
+    this.lastQuota = undefined;
+    this.lastCreditsFetchedAt = 0;
+    const config = this.getConfig();
+    const nextConfig = config.enabled ? config : this.saveConfig({ ...config, enabled: true });
+    const status = await this.getStatus({ checkUpdate: false, probeModels: true, force: true });
+    if (!status.authenticated) {
+      if (status.verificationUrl) return status;
+      return { ...status, config: nextConfig, authError: status.authError ?? `The saved sign-in for ${email} is no longer valid. Add the account again.` };
+    }
+    if (nextConfig.enabled) await this.syncModelsToRepo(status.models, true);
+    this.refreshAccountQuota();
+    return { ...status, config: nextConfig };
+  }
+
+  private refreshAccountQuota(): void {
+    void this.refreshQuotaNow().then((quota) => this.deps.onQuotaChanged?.(quota)).catch(() => undefined);
+  }
+
+  async removeAccount(email: string): Promise<AntigravityStatusInfo> {
+    await this.accounts.remove(email);
+    return this.getStatus({ checkUpdate: false, probeModels: false });
+  }
+
+  /** Keeps the signed-in account in the saved list, so it can be switched back to after adding another. */
+  private async trackActiveAccount(email: string, planTier: string | undefined): Promise<void> {
+    if (this.accounts.list().some((item) => item.email === email)) {
+      if (planTier) this.accounts.recordPlanTier(email, planTier);
+      return;
+    }
+    const blob = await this.accounts.readActive().catch(() => undefined);
+    if (credentialEmail(blob) === email) await this.accounts.remember(blob, planTier).catch(() => undefined);
   }
 
   async syncModels(requestId: string): Promise<AntigravityStatusInfo> {
@@ -402,9 +511,7 @@ export class AntigravityService {
     if (!force && this.lastQuota) {
       const age = now - this.lastQuota.fetchedAt;
       if (age >= QUOTA_FRESH_TTL_MS && !this.quotaInFlight) {
-        void this.refreshQuotaNow()
-          .then((fresh) => this.deps.onQuotaChanged?.(fresh))
-          .catch(() => undefined);
+        this.refreshAccountQuota();
       }
       return this.lastQuota;
     }
@@ -413,6 +520,7 @@ export class AntigravityService {
 
   private async refreshQuotaNow(): Promise<AntigravityQuotaInfo> {
     if (this.quotaInFlight) return this.quotaInFlight;
+    const email = this.lastStatus?.email;
     const operation = (async (): Promise<AntigravityQuotaInfo> => {
       const config = this.getConfig();
       const binaryPath = await resolveAntigravityBinary(config.binaryPath);
@@ -425,6 +533,11 @@ export class AntigravityService {
         };
       }
       const result = await queryAntigravityUsage(binaryPath);
+      if (email !== this.lastStatus?.email) return { available: false, buckets: [], fetchedAt: result.fetchedAt };
+      if (result.verificationUrl) {
+        // The URL is for this request only. Don't replace good quota data or start another /credits process.
+        return { ...result, email, verificationUrl: antigravityVerificationLink(result.verificationUrl, email) };
+      }
       const enriched: AntigravityQuotaInfo = {
         ...result,
         ...(this.lastQuota?.credits && !result.credits ? { credits: this.lastQuota.credits } : {}),
@@ -432,8 +545,12 @@ export class AntigravityService {
         ...(!result.planTier && this.lastStatus?.planTier ? { planTier: this.lastStatus.planTier } : {}),
       };
       this.saveQuotaSnapshot(enriched);
-      if (result.email && this.lastStatus && this.lastStatus.email !== result.email) {
-        const updated = { ...this.lastStatus, email: result.email };
+      const quotaEmail = result.email ?? this.lastStatus?.email;
+      const recorded = Boolean(quotaEmail && this.accounts.recordQuota(quotaEmail, enriched));
+      const emailChanged = Boolean(result.email && this.lastStatus && this.lastStatus.email !== result.email);
+      // 账号列表里的额度进度条随状态下发，记录后即推送。
+      if (this.lastStatus && (recorded || emailChanged)) {
+        const updated = { ...this.lastStatus, ...(emailChanged ? { email: result.email } : {}), accounts: this.accounts.list() };
         this.saveSnapshot(updated);
         this.deps.onStatusChanged?.(updated);
       }
@@ -441,6 +558,7 @@ export class AntigravityService {
       if (Date.now() - this.lastCreditsFetchedAt >= CREDITS_CACHE_TTL_MS && !this.creditsInFlight) {
         this.creditsInFlight = queryAntigravityCredits(binaryPath)
           .then((credits) => {
+            if (email !== this.lastStatus?.email) return;
             this.lastCreditsFetchedAt = Date.now();
             if (!credits || !this.lastQuota) return;
             const merged: AntigravityQuotaInfo = { ...this.lastQuota, credits };
@@ -532,6 +650,7 @@ export class AntigravityService {
   private async probeAcp(binaryPath: string, sandbox: boolean): Promise<{
     authenticated: boolean;
     authError?: string;
+    verificationUrl?: string;
     canLogout: boolean;
     planTier?: string;
     email?: string;
@@ -577,6 +696,8 @@ export class AntigravityService {
         currentModelId: parsed.currentModelId,
       };
     } catch (error) {
+      const verificationUrl = googleVerificationUrl(String(error));
+      if (verificationUrl) return { authenticated: false, verificationUrl, canLogout, authMethods, models: [] };
       if (isAcpAuthRequiredError(error)) {
         return { authenticated: false, canLogout, authMethods, models: [] };
       }

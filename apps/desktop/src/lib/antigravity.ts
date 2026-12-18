@@ -1,6 +1,7 @@
 import {
   ANTIGRAVITY_PROVIDER_ID,
   antigravityContextWindow,
+  googleVerificationUrl,
   type AntigravityProgressInfo,
   type AntigravityQuotaInfo,
   type AntigravityStatusInfo,
@@ -36,8 +37,10 @@ export function getCachedAntigravityStatus(): AntigravityStatusInfo | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AntigravityStatusInfo;
     if (parsed && typeof parsed.installed === "boolean") {
-      cachedStatus = parsed;
-      return parsed;
+      const { verificationUrl, authError, ...snapshot } = parsed;
+      if (verificationUrl || authError) window.localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(snapshot));
+      cachedStatus = snapshot;
+      return snapshot;
     }
   } catch { /* ignore */ }
   return null;
@@ -47,17 +50,19 @@ function sendAntigravityCommand(
   send: (command: RuntimeCommand) => Promise<boolean>,
   build: (requestId: string) => RuntimeCommand,
   timeoutMs: number,
+  requestId: string = crypto.randomUUID(),
 ): Promise<AntigravityStatusInfo> {
-  const requestId = crypto.randomUUID();
+  const command = build(requestId);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
+      if (command.type === "antigravity.login") void send({ type: "antigravity.login.cancel", requestId });
       dispatchAntigravityError(requestId, t("antigravity.timeout"));
     }, timeoutMs);
     pending.set(requestId, {
       resolve: (status) => { clearTimeout(timer); pending.delete(requestId); resolve(status); },
       reject: (error) => { clearTimeout(timer); pending.delete(requestId); reject(error); },
     });
-    void send(build(requestId)).then(
+    void send(command).then(
       (ok) => { if (!ok) dispatchAntigravityError(requestId, t("error.runtimeUnavailable")); },
       () => dispatchAntigravityError(requestId, t("error.runtimeUnavailable")),
     );
@@ -85,13 +90,48 @@ export function requestAntigravityInstall(send: (command: RuntimeCommand) => Pro
   return sendAntigravityCommand(send, (requestId) => ({ type: "antigravity.install", requestId }), 300_000);
 }
 
-export function requestAntigravityLogin(send: (command: RuntimeCommand) => Promise<boolean>, methodId?: string): Promise<AntigravityStatusInfo> {
-  return sendAntigravityCommand(send, (requestId) => ({ type: "antigravity.login", requestId, ...(methodId ? { methodId } : {}) }), 210_000);
+/** agy accepts one line per sign-in. Reject a scrubbed address or an old tab before spending that attempt. */
+export function parseAntigravityLoginInput(input: string, loginUrl: string): { code: string } | { error: string } {
+  const value = input.trim();
+  const invalid = { error: t("antigravity.copyPageCode") };
+  if (URL.canParse(value)) {
+    const callback = new URL(value);
+    const params = new URL(loginUrl).searchParams;
+    const redirect = params.get("redirect_uri");
+    if (!redirect || !URL.canParse(redirect)) return invalid;
+    const target = new URL(redirect);
+    if (callback.origin !== target.origin || callback.pathname !== target.pathname || !callback.searchParams.get("code")?.trim()) return invalid;
+    if (!params.get("state") || callback.searchParams.get("state") !== params.get("state")) {
+      return { error: t("antigravity.wrongLoginTab") };
+    }
+    // Keep the URL intact for the CLI's own state check.
+    return { code: value };
+  }
+  try {
+    const code = decodeURIComponent(value);
+    return code && !/[\s\0?&#:]/.test(code) ? { code } : invalid;
+  } catch {
+    return invalid;
+  }
+}
+
+export function requestAntigravityLogin(send: (command: RuntimeCommand) => Promise<boolean>, requestId: string): Promise<AntigravityStatusInfo> {
+  // Allow for the CLI sign-in, the manual account verification and the final ACP probe.
+  return sendAntigravityCommand(send, (id) => ({ type: "antigravity.login", requestId: id }), 550_000, requestId);
 }
 
 export function requestAntigravityLogout(send: (command: RuntimeCommand) => Promise<boolean>): Promise<AntigravityStatusInfo> {
   cachedQuota = undefined;
   return sendAntigravityCommand(send, (requestId) => ({ type: "antigravity.logout", requestId }), 30_000);
+}
+
+export function requestAntigravitySwitchAccount(send: (command: RuntimeCommand) => Promise<boolean>, email: string): Promise<AntigravityStatusInfo> {
+  cachedQuota = undefined;
+  return sendAntigravityCommand(send, (requestId) => ({ type: "antigravity.account.switch", requestId, email }), 45_000);
+}
+
+export function requestAntigravityRemoveAccount(send: (command: RuntimeCommand) => Promise<boolean>, email: string): Promise<AntigravityStatusInfo> {
+  return sendAntigravityCommand(send, (requestId) => ({ type: "antigravity.account.remove", requestId, email }), 30_000);
 }
 
 export function requestAntigravitySync(send: (command: RuntimeCommand) => Promise<boolean>): Promise<AntigravityStatusInfo> {
@@ -112,6 +152,10 @@ export function getCachedAntigravityQuota(): AntigravityQuotaInfo | undefined {
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as AntigravityQuotaInfo;
     if (parsed && Array.isArray(parsed.buckets)) {
+      if (parsed.verificationUrl || googleVerificationUrl(parsed.error ?? parsed.rawText ?? "")) {
+        window.localStorage.removeItem(QUOTA_CACHE_KEY);
+        return undefined;
+      }
       cachedQuota = parsed;
       return parsed;
     }
@@ -145,12 +189,18 @@ export function subscribeAntigravityQuota(listener: (quota: AntigravityQuotaInfo
 }
 
 export function dispatchAntigravityQuota(message: { requestId?: string; quota: AntigravityQuotaInfo }): void {
-  cachedQuota = message.quota;
-  try {
-    window.localStorage.setItem(QUOTA_CACHE_KEY, JSON.stringify(message.quota));
-  } catch { /* ignore */ }
-  if (message.requestId) pendingQuota.get(message.requestId)?.resolve(message.quota);
-  for (const listener of quotaListeners) listener(message.quota);
+  const { quota } = message;
+  // A running CLI bridge may still return the challenge inline in the error text.
+  const verificationUrl = quota.verificationUrl ?? googleVerificationUrl(quota.error ?? quota.rawText ?? "", quota.email);
+  const result = verificationUrl ? { ...quota, verificationUrl, error: undefined, rawText: undefined } : quota;
+  cachedQuota = result;
+  if (!verificationUrl && result.buckets.length) {
+    try {
+      window.localStorage.setItem(QUOTA_CACHE_KEY, JSON.stringify(result));
+    } catch { /* ignore */ }
+  }
+  if (message.requestId) pendingQuota.get(message.requestId)?.resolve(result);
+  for (const listener of quotaListeners) listener(result);
 }
 
 export function subscribeAntigravityProgress(listener: (progress: AntigravityProgressInfo) => void): () => void {
@@ -164,13 +214,16 @@ export function subscribeAntigravityStatus(listener: (status: AntigravityStatusI
 }
 
 export function dispatchAntigravityStatus(message: { requestId?: string; status: AntigravityStatusInfo }): void {
-  cachedStatus = message.status;
+  const { verificationUrl, authError, ...snapshot } = message.status;
+  const challenge = verificationUrl ?? googleVerificationUrl(authError ?? "", snapshot.email);
+  const status = challenge ? { ...snapshot, verificationUrl: challenge } : message.status;
+  cachedStatus = status;
   try {
-    window.localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(message.status));
+    window.localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(snapshot));
   } catch { /* ignore */ }
-  syncAntigravityProviderProfile(message.status);
-  if (message.requestId) pending.get(message.requestId)?.resolve(message.status);
-  for (const listener of statusListeners) listener(message.status);
+  syncAntigravityProviderProfile(status);
+  if (message.requestId) pending.get(message.requestId)?.resolve(status);
+  for (const listener of statusListeners) listener(status);
 }
 
 export function dispatchAntigravityProgress(progress: AntigravityProgressInfo): void {

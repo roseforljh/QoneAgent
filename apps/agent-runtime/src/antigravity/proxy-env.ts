@@ -5,7 +5,7 @@ import { proxyForUrl } from "../system-proxy.js";
 
 const execFileAsync = promisify(execFile);
 
-const ANTIGRAVITY_API_PROBE_URL = new URL("https://daily-cloudcode-pa.googleapis.com");
+export const ANTIGRAVITY_API_ORIGIN = "https://daily-cloudcode-pa.googleapis.com";
 const LOOPBACK_NO_PROXY = ["localhost", "127.0.0.1", "[::1]"];
 const REG_CACHE_TTL_MS = 5_000;
 
@@ -192,7 +192,7 @@ export async function resolveAntigravityChildEnv(
     return buildAntigravityChildEnv(baseEnv, {});
   }
   const [electronProxy, winProxy] = await Promise.all([
-    proxyForUrl(ANTIGRAVITY_API_PROBE_URL).catch(() => ""),
+    proxyForUrl(new URL(ANTIGRAVITY_API_ORIGIN)).catch(() => ""),
     readWindowsRegistryProxy(),
   ]);
   return buildAntigravityChildEnv(baseEnv, {

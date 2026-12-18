@@ -16,6 +16,70 @@ export const runtimeCopyCore = {
     "en": "Not a regular file",
     "zh-CN": "不是普通文件"
   },
+  "antigravity.loginTimeout": {
+    "en": "Sign-in timed out. Start again to get a new link.",
+    "zh-CN": "登录超时，请重新登录获取新链接。"
+  },
+  "antigravity.loginNoUrl": {
+    "en": "Antigravity CLI did not return a Google sign-in link. Check for CLI updates and retry.",
+    "zh-CN": "Antigravity CLI 未返回 Google 授权链接，请检查 CLI 更新后重试。"
+  },
+  "antigravity.loginFailed": {
+    "en": "Antigravity CLI exited before sign-in completed (exit code {exit}). Run agy login --no-browser in a terminal for more details.",
+    "zh-CN": "Antigravity CLI 在登录完成前退出（退出码 {exit}）。可在终端运行 agy login --no-browser 查看详情。"
+  },
+  "antigravity.loginInput": {
+    "en": "The CLI stopped accepting input before it received the code. Start sign-in again.",
+    "zh-CN": "CLI 在收到授权码前已关闭输入，请重新发起登录。"
+  },
+  "antigravity.loginCallback": {
+    "en": "Missing code or mismatched sign-in. Use “Copy to clipboard” on the latest result page, not the address bar.",
+    "zh-CN": "缺少授权码或登录请求不匹配。请在最新授权结果页点击「Copy to clipboard」，不要复制地址栏。"
+  },
+  "antigravity.loginGrant": {
+    "en": "Google rejected the code (invalid_grant). Start a new sign-in and use its code only once.",
+    "zh-CN": "Google 拒绝了授权码（invalid_grant）。请重新发起登录，只使用新页面上的一次性授权码。"
+  },
+  "antigravity.loginNetwork": {
+    "en": "The CLI could not connect to Google. Check your proxy, network and TLS settings.",
+    "zh-CN": "CLI 连接 Google 失败，请检查系统代理、网络或证书设置。"
+  },
+  "antigravity.loginDenied": {
+    "en": "Google denied access. Check account permissions and organization policies.",
+    "zh-CN": "Google 拒绝了访问，请检查账号权限和组织策略。"
+  },
+  "antigravity.loginExchange": {
+    "en": "The CLI could not exchange the code for a Google token. Authorize again with a new link.",
+    "zh-CN": "CLI 未能用授权码换取 Google 登录凭据，请用新链接重新授权。"
+  },
+  "antigravity.loginProfile": {
+    "en": "The CLI received a token but could not load the Google account profile.",
+    "zh-CN": "CLI 已获取登录凭据，但读取 Google 账号信息失败。"
+  },
+  "antigravity.loginStorage": {
+    "en": "The CLI could not save the sign-in. Check access to your system credential manager.",
+    "zh-CN": "CLI 无法保存登录凭据，请检查系统凭据管理器的写入权限。"
+  },
+  "antigravity.loginVerify": {
+    "en": "Google requires verification but no usable verification link was returned. Check the account’s security notifications before trying again.",
+    "zh-CN": "Google 要求验证，但未返回可用链接。请先检查该账号的 Google 安全通知，再继续登录。"
+  },
+  "antigravity.loginEligibility": {
+    "en": "Antigravity could not confirm that this account is eligible. Check your account and region.",
+    "zh-CN": "Antigravity 未通过账号资格检查，请检查账号和所在地区是否支持此服务。"
+  },
+  "antigravity.loginNoPlan": {
+    "en": "Antigravity found no available plan for this Google account.",
+    "zh-CN": "Antigravity 未找到这个 Google 账号可用的订阅方案。"
+  },
+  "antigravity.loginPlanCheck": {
+    "en": "Antigravity could not load or activate the subscription plan. Sign in again to retry.",
+    "zh-CN": "Antigravity 无法读取或启用订阅方案，请重新登录后重试。"
+  },
+  "antigravity.loginPlan": {
+    "en": "This account requires a plan selection. Run agy login --no-browser in a terminal and select a plan.",
+    "zh-CN": "该账号需要选择订阅方案，请在终端运行 agy login --no-browser 并按提示选择。"
+  },
   "mcp.loginRequired": {
     "en": "{p0} login credentials have expired. Sign in again to authorize access.",
     "zh-CN": "{p0} 登录凭据已失效，请重新登录授权。"

@@ -1103,6 +1103,7 @@ for await (const value of process.stdin as AsyncIterable<Uint8Array>) {
   }
 }
 
+antigravity.cancelLogin();
 stopConfigurationWatch();
 schedules.stop();
 memory.close();

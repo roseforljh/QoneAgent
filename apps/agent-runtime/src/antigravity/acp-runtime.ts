@@ -2,6 +2,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ANTIGRAVITY_PROVIDER_ID,
   antigravityContextWindow,
+  googleVerificationUrl,
   normalizeThinkingLevelForApi,
   type MessageAttachmentInfo,
   type RunPermissionMode,
@@ -53,6 +54,7 @@ import {
   extractAcpMutationPaths,
 } from "./file-change-tracker.js";
 import { resolveAntigravityChildEnv } from "./proxy-env.js";
+import { readAntigravityAccountKey } from "./account.js";
 
 const log = createLogger("antigravity-runtime");
 
@@ -106,6 +108,8 @@ interface AcpSessionSlot extends TurnDeliveryState {
   cwd: string;
   sandbox: boolean;
   proxyKey: string;
+  /** Account agy signed in with at spawn; a different one means the process must restart to use it. */
+  accountKey: string;
   toolsSignature: string;
   systemPrompt: string;
   toolDisplayNames: Map<string, string>;
@@ -256,7 +260,7 @@ export class AntigravityAcpRuntime {
     if (!slot?.activeTurn || !slot.client.isAlive) return false;
     try {
       void slot.client.prompt(slot.acpSessionId, [{ type: "text", text: message }]).catch((error) => {
-        log.warn("antigravity steer prompt failed", { sessionId, error: String(error) });
+        log.warn("antigravity steer prompt failed", { sessionId, error: googleVerificationUrl(String(error)) ? "Google verification required" : String(error) });
       });
       return true;
     } catch {
@@ -297,6 +301,11 @@ export class AntigravityAcpRuntime {
       await Promise.all([...this.closingClients]);
     }
     await this.mcpBridge.close();
+  }
+
+  /** Stop agy processes between turns (e.g. after an account switch); running turns finish and restart on their next turn. */
+  async releaseIdle(): Promise<void> {
+    await Promise.all([...this.sessions].filter(([, slot]) => !slot.activeTurn).map(([id]) => this.releaseSession(id)));
   }
 
   async run(sessionId: string, message: string, opts: AntigravityRunOptions): Promise<void> {
@@ -462,14 +471,14 @@ export class AntigravityAcpRuntime {
     tools?: readonly ToolDefinition[],
   ): Promise<{ slot: AcpSessionSlot; isNew: boolean }> {
     const sandbox = this.getSandbox();
-    const { env, proxyKey } = await resolveAntigravityChildEnv();
+    const [{ env, proxyKey }, accountKey] = await Promise.all([resolveAntigravityChildEnv(), readAntigravityAccountKey()]);
     const bridgedTools = tools?.length ? fitBridgeToolNames(tools) : [];
     const toolsSignature = computeBridgeToolsSignature(bridgedTools);
     const toolDisplayNames = buildBridgeDisplayNameMap(bridgedTools);
     const existing = this.sessions.get(sessionId);
     const resolver = this.buildBridgeCallResolver(sessionId);
     const systemPrompt = this.systemPrompt();
-    if (!freshContext && existing && existing.client.isAlive && existing.cwd === cwd && existing.sandbox === sandbox && existing.proxyKey === proxyKey && existing.toolsSignature === toolsSignature && existing.systemPrompt === systemPrompt) {
+    if (!freshContext && existing && existing.client.isAlive && existing.cwd === cwd && existing.sandbox === sandbox && existing.proxyKey === proxyKey && existing.accountKey === accountKey && existing.toolsSignature === toolsSignature && existing.systemPrompt === systemPrompt) {
       existing.toolDisplayNames = toolDisplayNames;
       if (bridgedTools.length) this.mcpBridge.updateSession(sessionId, bridgedTools, resolver);
       return { slot: existing, isNew: false };
@@ -511,7 +520,7 @@ export class AntigravityAcpRuntime {
         throw error;
       });
     const slot: AcpSessionSlot = {
-      client, acpSessionId: created.sessionId, cwd, sandbox, proxyKey, toolsSignature, systemPrompt, toolDisplayNames,
+      client, acpSessionId: created.sessionId, cwd, sandbox, proxyKey, accountKey, toolsSignature, systemPrompt, toolDisplayNames,
       parsedConfig: parseAcpConfigOptions(created.configOptions),
       ownRunIds: new Set(record?.ownRunIds),
       syncedHistoryKeys: new Set(),

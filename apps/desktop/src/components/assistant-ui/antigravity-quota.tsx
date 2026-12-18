@@ -17,6 +17,7 @@ import {
   subscribeAntigravityQuota,
 } from "../../lib/antigravity";
 import { ProviderLogo } from "../settings/ProviderLogo";
+import { useCopyToClipboard } from "../../hooks/use-copy-to-clipboard";
 
 const HOVER_STALE_MS = 30_000;
 const RING_VIEWBOX_SIZE = 20;
@@ -95,6 +96,20 @@ export function selectDualQuotaBuckets(
   return { fiveHour, weekly, primary };
 }
 
+/** 账号列表按 CLI 返回的模型组分行，同一行只展示该组的 5h 和周额度。 */
+export function groupAccountQuotaBuckets(buckets: readonly AntigravityQuotaBucket[]) {
+  const groups = new Map<string, AntigravityDualQuotaBuckets>();
+  for (const bucket of buckets) {
+    if (bucket.disabled || typeof bucket.remainingFraction !== "number") continue;
+    const group = groups.get(bucket.label) ?? {};
+    if (isFiveHourBucket(bucket)) group.fiveHour = bucket;
+    else if (isWeeklyBucket(bucket)) group.weekly = bucket;
+    else continue;
+    groups.set(bucket.label, group);
+  }
+  return groups;
+}
+
 export type QuotaRingStage = "high" | "medium" | "low";
 
 export type QuotaRingKind = "5h" | "weekly";
@@ -170,7 +185,7 @@ function renderQuotaRing(
   );
 }
 
-function formatResetCountdown(bucket: AntigravityQuotaBucket, locale: string): string | undefined {
+export function formatResetCountdown(bucket: AntigravityQuotaBucket, locale: string): string | undefined {
   // 优先按绝对 resetTime 与当前时间实时计算，避免缓存期内倒计时停滞。
   let seconds: number | undefined;
   if (bucket.resetTime) {
@@ -230,6 +245,7 @@ export const AntigravityQuotaRing: FC = () => {
   );
 
   const [quota, setQuota] = useState<AntigravityQuotaInfo | undefined>(getCachedAntigravityQuota);
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const loadingRef = useRef(false);
@@ -258,7 +274,7 @@ export const AntigravityQuotaRing: FC = () => {
   }), []);
 
   useEffect(() => {
-    if (!isAntigravity || !connected) return;
+    if (!selectedModelId || !isAntigravity || !connected) return;
     void fetchQuota(false);
   }, [isAntigravity, connected, selectedModelId, fetchQuota]);
 
@@ -426,7 +442,12 @@ export const AntigravityQuotaRing: FC = () => {
                 <p className="text-xs leading-relaxed text-red-500 dark:text-red-400">{error}</p>
               )}
 
-              {!loading && !error && (!quota || (!quota.buckets.length && !quota.rawText)) && (
+              {quota?.verificationUrl && (
+                <button type="button" className="text-xs font-medium underline" onClick={() => copyToClipboard(quota.verificationUrl!)}>
+                  {isCopied ? t("chat.messageCopied") : t("antigravity.copyVerification")}
+                </button>
+              )}
+              {!loading && !error && !quota?.verificationUrl && (!quota || (!quota.buckets.length && !quota.rawText)) && (
                 <p className="text-xs text-muted-foreground">{t("antigravity.quotaEmpty")}</p>
               )}
             </div>

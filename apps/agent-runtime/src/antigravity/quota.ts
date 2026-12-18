@@ -5,6 +5,7 @@ import type {
   AntigravityQuotaBucket,
   AntigravityQuotaInfo,
 } from "@qone/protocol";
+import { googleVerificationUrl } from "@qone/protocol";
 import { resolveAntigravityChildEnv } from "./proxy-env.js";
 
 const execFileAsync = promisify(execFile);
@@ -198,6 +199,9 @@ function tryParseJson(raw: string): unknown {
 export function parseAntigravityUsageOutput(raw: string, now: number = Date.now()): AntigravityQuotaInfo {
   const parsed = tryParseJson(raw);
   const root = asRecord(parsed);
+  // Extract the full link before the raw-text fallback truncates it or mistakes URL escapes for percentages.
+  const verificationUrl = googleVerificationUrl(readString(root?.error) ?? readString(root?.response) ?? raw);
+  if (verificationUrl) return { available: false, buckets: [], fetchedAt: now, verificationUrl };
 
   if (root && String(root.status ?? "").toUpperCase() === "ERROR") {
     return {
@@ -326,6 +330,10 @@ export async function queryAntigravityUsage(binaryPath: string): Promise<Antigra
   const usageRun = await runAgyPrintCommand(binaryPath, "/usage");
   const now = Date.now();
   const usageSource = usageRun.stdout.trim() || usageRun.stderr.trim();
+  if (!usageRun.ok && usageRun.stderr && usageRun.stdout) {
+    const verificationUrl = googleVerificationUrl(usageRun.stderr);
+    if (verificationUrl) return { available: false, buckets: [], fetchedAt: now, verificationUrl };
+  }
   return usageSource
     ? parseAntigravityUsageOutput(usageSource, now)
     : {

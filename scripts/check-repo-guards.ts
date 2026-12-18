@@ -10,7 +10,6 @@ export const DEFAULT_LEGACY_LINE_BASELINES: Record<string, number> = {
   "packages/protocol/src/index.ts": 1088,
   "apps/desktop/src/store-bridge.ts": 1056,
   "apps/desktop/src/store.ts": 1045,
-  "apps/agent-runtime/src/runtime-commands.ts": 1009,
 };
 
 export interface GuardOptions {

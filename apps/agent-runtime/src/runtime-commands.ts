@@ -66,7 +66,6 @@ export async function truncateSessionFromMessage(
 
 export async function handleRuntimeCommand(cmd: RuntimeCommand, services: ReturnType<typeof runtimeCommandServices>): Promise<boolean> {
   switch (cmd.type) {
-
     case "skills.list": {
       const requestedCwd = cmd.cwd ? path.resolve(cmd.cwd) : process.cwd();
       if (cmd.cwd && !services.workspaceRepo.list().some((workspace) => path.resolve(workspace.path).toLowerCase() === requestedCwd.toLowerCase())) {
@@ -98,42 +97,34 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       return true;
     }
 
-    case "antigravity.status": {
-      const status = await services.antigravity.getStatus({ checkUpdate: cmd.checkUpdate, probeModels: cmd.probeModels, force: cmd.force });
-      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+    case "antigravity.login.cancel":
+      services.antigravity.cancelLogin(cmd.requestId);
       return true;
-    }
-
-    case "antigravity.install": {
-      const status = await services.antigravity.installOrUpdate(cmd.requestId);
-      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
+    case "antigravity.login.code":
+    case "antigravity.login.plan":
+    case "antigravity.login.confirm":
+      services.antigravity.submitLoginInput(cmd.requestId, "code" in cmd ? cmd.code : "index" in cmd ? cmd.index : undefined);
       return true;
-    }
-
-    case "antigravity.login": {
-      const status = await services.antigravity.login(cmd.requestId, cmd.methodId);
-      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
-      return true;
-    }
-
-    case "antigravity.logout": {
-      const status = await services.antigravity.logout(cmd.requestId);
-      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
-      return true;
-    }
-
-    case "antigravity.sync": {
-      const status = await services.antigravity.syncModels(cmd.requestId);
-      services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
-      return true;
-    }
-
+    case "antigravity.status":
+    case "antigravity.install":
+    case "antigravity.login":
+    case "antigravity.logout":
+    case "antigravity.account.switch":
+    case "antigravity.account.remove":
+    case "antigravity.sync":
     case "antigravity.configure": {
-      const status = await services.antigravity.configure({ enabled: cmd.enabled, binaryPath: cmd.binaryPath, sandbox: cmd.sandbox });
+      const ag = services.antigravity;
+      const status = cmd.type === "antigravity.status" ? await ag.getStatus(cmd)
+        : cmd.type === "antigravity.install" ? await ag.installOrUpdate(cmd.requestId)
+        : cmd.type === "antigravity.login" ? await ag.login(cmd.requestId)
+        : cmd.type === "antigravity.logout" ? await ag.logout(cmd.requestId)
+        : cmd.type === "antigravity.account.switch" ? await ag.switchAccount(cmd.email)
+        : cmd.type === "antigravity.account.remove" ? await ag.removeAccount(cmd.email)
+        : cmd.type === "antigravity.sync" ? await ag.syncModels(cmd.requestId)
+        : await ag.configure({ enabled: cmd.enabled, binaryPath: cmd.binaryPath, sandbox: cmd.sandbox });
       services.send({ type: "antigravity.status", requestId: cmd.requestId, status });
       return true;
     }
-
     case "antigravity.quota": {
       const quota = await services.antigravity.getQuota(Boolean(cmd.force));
       services.send({ type: "antigravity.quota", requestId: cmd.requestId, quota });
