@@ -120,10 +120,12 @@ export async function applySettingsChange(previous: Json, next: Json, services: 
     const compaction = services.adapter.setCompactionPreferences(normalizePiCompactionPreferences(after["compaction.settings"]));
     services.send({ type: "pong", requestId: crypto.randomUUID(), compaction });
   }
+  if (changed.includes("voice.config")) void services.voice.prewarm();
+  if (changed.includes("memory.model")) services.localLlm.refreshWarmModel();
   if (changed.includes("memory.enabled")) {
     if (services.memory.store.setEnabled(after["memory.enabled"] === true)) await services.adapter.invalidateSessions();
   }
-  if (changed.includes("memory.enabled") || changed.includes("memory.model")) {
+  if (changed.includes("memory.enabled") || changed.includes("memory.model") || changed.includes("memory.thinking")) {
     services.send({ type: "memory.state", state: services.memory.state() });
     void services.memory.refresh();
   }

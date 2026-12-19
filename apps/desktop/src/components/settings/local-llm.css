@@ -1,0 +1,301 @@
+.settings-subdialog.local-llm-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  max-height: min(760px, calc(100dvh - 48px));
+  overflow: hidden;
+  scrollbar-gutter: auto;
+  padding: 0;
+  border-radius: 16px;
+}
+
+.local-llm-dialog .settings-subdialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 16px 20px;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.local-llm-dialog .settings-subdialog-header h3 {
+  flex: 1;
+}
+
+.local-llm-logo {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--q-hover);
+  color: var(--foreground);
+}
+
+.local-llm-dialog .local-llm-logo {
+  width: 26px;
+  height: 26px;
+  flex-basis: 26px;
+}
+
+.local-llm-dialog-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 20px 18px;
+}
+
+.local-llm-dialog-body > * {
+  flex-shrink: 0;
+}
+
+.local-llm-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.local-llm-banner strong {
+  color: var(--foreground);
+  font-weight: var(--q-weight-medium);
+}
+
+.local-llm-banner.is-unsupported {
+  border-color: color-mix(in srgb, var(--q-danger) 35%, var(--border));
+  background: color-mix(in srgb, var(--q-danger) 7%, transparent);
+  color: var(--q-danger);
+}
+
+.local-llm-banner.is-unsupported strong {
+  color: var(--q-danger);
+}
+
+.local-llm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.local-llm-group-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.local-llm-group-head strong {
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-semibold);
+  color: var(--foreground);
+}
+
+.local-llm-group-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.local-llm-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.local-llm-item + .local-llm-item {
+  border-top: 1px solid var(--border);
+}
+
+.local-llm-item.is-active {
+  background: linear-gradient(115deg, color-mix(in srgb, var(--q-settings-icon-models) 5%, transparent), transparent 60%), var(--card);
+}
+
+.local-llm-item-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.local-llm-item-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.local-llm-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.local-llm-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.local-llm-item-title strong {
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-medium);
+  color: var(--foreground);
+}
+
+.local-llm-item-desc {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+.local-llm-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.local-llm-item-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.local-llm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: var(--q-weight-medium);
+}
+
+.local-llm-pill.is-ok {
+  border-color: color-mix(in srgb, var(--q-settings-icon-models) 35%, var(--border));
+  color: var(--q-settings-icon-models);
+  background: color-mix(in srgb, var(--q-settings-icon-models) 8%, transparent);
+}
+
+.local-llm-pill.is-rec {
+  border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+.local-llm-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.local-llm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.local-llm-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--q-text-xs);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.local-llm-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.local-llm-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--foreground);
+  transition: width 160ms ease;
+}
+
+.local-llm-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.local-llm-remove:hover:not(:disabled) {
+  color: var(--q-danger);
+  background: color-mix(in srgb, var(--q-danger) 8%, transparent);
+}
+
+.local-llm-remove:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.local-llm-error {
+  margin: 0 20px 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: var(--q-text-xs);
+  color: var(--q-danger);
+  background: color-mix(in srgb, var(--q-danger) 8%, transparent);
+  max-height: 20dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+
+@media (max-width: 560px) {
+  .local-llm-dialog-body {
+    padding-inline: 12px;
+  }
+  .local-llm-item-main {
+    flex-wrap: wrap;
+  }
+  .local-llm-item-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

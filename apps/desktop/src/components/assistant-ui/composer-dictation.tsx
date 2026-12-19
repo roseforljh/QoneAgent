@@ -8,7 +8,9 @@ import xmarkIcon from "../../assets/codex-icons/xmark-md-light-16.svg";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { CodexIcon } from "../ui/CodexIcon";
 import { useLocale } from "../../localization";
+import { localModelSpecById } from "@qone/protocol";
 import {
+  encodeRecordedChunks,
   playDictationCue,
   ScrollingWaveformRenderer,
   VoiceRecorder,
@@ -47,7 +49,7 @@ function formatDuration(seconds: number): string {
 }
 
 function activeEngineName(voice: ReturnType<typeof useVoiceState>["status"]): string {
-  if (voice.config.local.enabled) return `Whisper ${voice.config.local.modelId}`;
+  if (voice.config.local.enabled) return localModelSpecById(voice.config.local.modelId).labelZh;
   const profile = voice.config.profiles.find((p) => p.id === voice.config.activeProfileId);
   return profile ? `${profile.name} · ${profile.model}` : "";
 }
@@ -164,15 +166,12 @@ export function useComposerDictation(options: {
     try {
       const outcome = await request.promise;
       if (activeRequestRef.current?.cancel !== request.cancel) return;
+      const text = outcome.text.trim();
+      if (!text) throw new Error(t("voice.emptyResult"));
       activeRequestRef.current = null;
       lastAudioRef.current = null;
       setSubmitAction(null);
       setPhase("idle");
-      const text = outcome.text.trim();
-      if (!text) {
-        setError(t("voice.emptyResult"));
-        return;
-      }
       onInsertText(text);
       if (action === "send") {
         // 等待 Lexical 将插入文本同步回 assistant-ui composer 状态后再触发发送
@@ -247,6 +246,7 @@ export function useComposerDictation(options: {
     if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
 
     if (action === "abort") {
+      lastAudioRef.current = null;
       if (recorderRef.current) {
         recorderRef.current.abort();
         recorderRef.current = null;
@@ -267,13 +267,23 @@ export function useComposerDictation(options: {
       setPhase("idle");
       return;
     }
-    const recorded = recorder.stop();
+    // 先释放麦克风并立刻切换 UI 至转写中，把 WAV 重采样编码延后一帧，消除点击勾子时的主线程卡顿。
+    const raw = recorder.stopRaw();
     if (voiceState.status.config.soundEffects) playDictationCue("stop");
-    if (recorded.durationMs < 250) {
+    if (raw.durationMs < 250) {
       setError(t("voice.tooShort"));
       setPhase("idle");
       return;
     }
+    setPhase("transcribing");
+    setSubmitAction(action);
+    setError(null);
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+    });
+    // 等待期间若用户已取消则直接退出
+    if (phaseRef.current !== "transcribing") return;
+    const recorded = encodeRecordedChunks(raw.chunks, raw.sampleRate, raw.durationMs);
     await runTranscription(recorded, action);
   }, [runTranscription, stopWaveformLoop, t, voiceState.status.config.soundEffects]);
 
@@ -460,38 +470,44 @@ export function ComposerDictationBar({
       </div>
 
       <TooltipIconButton
-        tooltip={t("voice.stopAndInsertTooltip")}
+        tooltip={isTranscribing && submitAction === "insert" ? cancelLabel : t("voice.stopAndInsertTooltip")}
         side="top"
         type="button"
         variant="ghost"
         size="icon"
-        disabled={isTranscribing}
-        aria-label={t("voice.stopAndInsertTooltip")}
+        disabled={isTranscribing && submitAction !== "insert"}
+        aria-label={isTranscribing && submitAction === "insert" ? cancelLabel : t("voice.stopAndInsertTooltip")}
         aria-busy={submitAction === "insert" || undefined}
-        className="q-dictation-circle-btn"
-        onClick={() => void stopDictation("insert")}
+        className={`q-dictation-circle-btn${isTranscribing && submitAction === "insert" ? " is-cancellable" : ""}`}
+        onClick={() => void stopDictation(isTranscribing && submitAction === "insert" ? "abort" : "insert")}
       >
         {submitAction === "insert" ? (
-          <LoaderCircle className="size-3.5 animate-spin" />
+          <>
+            <LoaderCircle className="size-3.5 animate-spin q-dictation-busy-spinner" />
+            <CodexIcon src={xmarkIcon} className="size-3.5 q-dictation-busy-cancel" />
+          </>
         ) : (
           <CodexIcon src={checkIcon} className="size-3.5" />
         )}
       </TooltipIconButton>
 
       <TooltipIconButton
-        tooltip={t("voice.transcribeAndSendTooltip")}
+        tooltip={isTranscribing && submitAction === "send" ? cancelLabel : t("voice.transcribeAndSendTooltip")}
         side="top"
         type="button"
         variant="default"
         size="icon"
-        disabled={Boolean(sendDisabled) || isTranscribing}
-        aria-label={t("voice.transcribeAndSendTooltip")}
+        disabled={isTranscribing ? submitAction !== "send" : Boolean(sendDisabled)}
+        aria-label={isTranscribing && submitAction === "send" ? cancelLabel : t("voice.transcribeAndSendTooltip")}
         aria-busy={submitAction === "send" || undefined}
-        className="q-dictation-circle-btn is-primary"
-        onClick={() => void stopDictation("send")}
+        className={`q-dictation-circle-btn is-primary${isTranscribing && submitAction === "send" ? " is-cancellable" : ""}`}
+        onClick={() => void stopDictation(isTranscribing && submitAction === "send" ? "abort" : "send")}
       >
         {submitAction === "send" ? (
-          <LoaderCircle className="size-3.5 animate-spin" />
+          <>
+            <LoaderCircle className="size-3.5 animate-spin q-dictation-busy-spinner" />
+            <CodexIcon src={xmarkIcon} className="size-3.5 q-dictation-busy-cancel" />
+          </>
         ) : (
           <CodexIcon src={arrowUpIcon} className="size-3.5" />
         )}

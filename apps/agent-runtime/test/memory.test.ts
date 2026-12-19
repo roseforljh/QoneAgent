@@ -19,6 +19,31 @@ const OVERVIEW = "## User profile\nNone\n## User preferences\nNone\n## General t
 const consolidation = (preferences: unknown[] = []) => JSON.stringify({ overview: OVERVIEW, preferences });
 
 describe("memory", () => {
+  test("small context windows retain both ends and only allow automatic preferences from evidence actually sent", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    const items = ["a", "b"].map((id, i) => ({ id, title: id, updatedAt: NOW - i, workspaceId: "w" }));
+    const consolidator = new MemoryConsolidator(store, {
+      candidates: () => items,
+      transcript: id => [{ role: "user", content: `Always include results for ${id}.` }, { role: "assistant", content: "x".repeat(1000) + "TEST_END" }],
+    }, () => NOW);
+    await consolidator.runOnce(async (system, user, _, shrink) => {
+      const smaller = shrink!(0.5);
+      if (!system.includes("Consolidate")) {
+        expect(smaller).toContain("Always include");
+        expect(smaller).toEndWith("TEST_END");
+        return { text: JSON.stringify({ title: "Task", summary: "Completed the task." }), tokens: 10 };
+      }
+      expect(user).toContain("conv:b");
+      expect(smaller).not.toContain("conv:b");
+      expect(JSON.parse(smaller.split("\n").at(-1)!)).toEqual([{ id: "a", workspaceId: "w", excerpts: ["Always include results for a."] }]);
+      return { text: consolidation([{ content: "Include results for b.", scope: "workspace", basis: "explicit",
+        evidence: [{ id: "b", quote: "Always include results for b." }] }]), tokens: 10 };
+    }, store.settings().version);
+    expect(store.summaries()).toHaveLength(2);
+    expect(store.overview()?.automaticPreferences).toEqual([]);
+  });
+
   test("summarizes newly settled chats immediately, skips active chats and does not repeat unchanged work", async () => {
     const store = new MemoryStore(repo());
     store.setEnabled(true);

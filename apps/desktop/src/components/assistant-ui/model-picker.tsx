@@ -4,10 +4,10 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, RotateCcwIcon, XIcon } fr
 import { CodexIcon } from "../ui/CodexIcon";
 import searchIcon from "../../assets/codex-icons/magnifying-glass-lg-light-16.svg";
 import { Popover } from "radix-ui";
-import type { ProviderApiType } from "@qone/protocol";
+import type { ModelConfigInfo, ProviderApiType } from "@qone/protocol";
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
-import { ACTIVE_PROVIDER_STORAGE_KEY, PROVIDERS_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, filterPickerModels, readCurrentProvider, readPickerProviders, readProviderLastModel, rememberProviderModel, getPickerModels, providerProfilesFromModelConfigs, type PickerModel } from "../../lib/model-picker-data";
+import { ACTIVE_PROVIDER_STORAGE_KEY, PROVIDERS_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, filterPickerModels, readCurrentProvider, readPickerProviders, readProviderLastModel, rememberProviderModel, getPickerModels, providerProfilesFromModelConfigs, type PickerModel, type PickerProvider } from "../../lib/model-picker-data";
 import { defaultThinkingForModel, normalizeThinkingLevel, thinkingLevelOptionsForApi, type ThinkingLevel } from "../../lib/model-settings";
 import { ModelLogo } from "./model-logo";
 import { CodexArrowLeftIcon } from "./execution-icons";
@@ -24,6 +24,16 @@ export interface ModelPickerControl {
   setThinking(id: string, level: ThinkingLevel): void;
   /** 为空时跟随默认模型，重置按钮恢复此状态。 */
   defaultLabel?: string;
+  /** 仅允许通过筛选的已加载模型与服务商。 */
+  filterModel?: (config: ModelConfigInfo) => boolean;
+  /** A separately persisted selection never changes chat preferences or resets a missing model. */
+  independent?: boolean;
+  unavailableLabel?: string;
+  /** 禁用触发器。 */
+  disabled?: boolean;
+  /** 浮层展开方向与对齐方式，默认 top/center。 */
+  side?: "top" | "bottom";
+  align?: "start" | "center" | "end";
 }
 
 export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) => {
@@ -69,18 +79,39 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     };
   }, []);
 
-  const providers = useMemo(() => providerData.all.length ? providerData.all : providerProfilesFromModelConfigs(modelConfigs), [providerData.all, modelConfigs]);
+  const independent = control?.independent;
+  const allowedConfigs = useMemo(
+    () => control?.filterModel ? modelConfigs.filter(control.filterModel) : modelConfigs,
+    [control?.filterModel, modelConfigs],
+  );
+  const allowedConfigIds = useMemo(
+    () => control?.filterModel ? new Set(allowedConfigs.map((config) => config.id)) : undefined,
+    [control?.filterModel, allowedConfigs],
+  );
+  const modelsForProvider = useCallback((item: PickerProvider | undefined) => {
+    const entries = getPickerModels(item, allowedConfigs);
+    return allowedConfigIds ? entries.filter((model) => allowedConfigIds.has(model.id)) : entries;
+  }, [allowedConfigs, allowedConfigIds]);
+  const providers = useMemo(() => providerData.all.length ? providerData.all : providerProfilesFromModelConfigs(allowedConfigs), [providerData.all, allowedConfigs]);
+  const providerChoices = useMemo(() => providers
+    .map((item) => ({ provider: item, models: modelsForProvider(item) }))
+    .filter((choice) => choice.models.length > 0), [providers, modelsForProvider]);
   // Each conversation keeps its own model, so its provider follows that model, not the global default.
   const sessionProviderId = modelConfigs.find((config) => config.id === selectedModelId)?.provider
     ?? (selectedModelId?.includes("/") ? selectedModelId.slice(0, selectedModelId.indexOf("/")) : undefined);
-  const provider = providers.find((item) => item.id === sessionProviderId) ?? providerData.current ?? providers[0];
-  const models = useMemo(() => getPickerModels(provider, modelConfigs), [provider, modelConfigs]);
-  const providerChoices = useMemo(() => providers
-    .map((item) => ({ provider: item, models: getPickerModels(item, modelConfigs) }))
-    .filter((choice) => choice.models.length > 0), [providers, modelConfigs]);
+  const eligibleProviders = useMemo(
+    () => control?.filterModel ? providerChoices.map((choice) => choice.provider) : providers,
+    [control?.filterModel, providerChoices, providers],
+  );
+  const provider = eligibleProviders.find((item) => item.id === sessionProviderId)
+    ?? eligibleProviders.find((item) => item.id === providerData.current?.id)
+    ?? eligibleProviders[0];
+  const models = useMemo(() => modelsForProvider(provider), [modelsForProvider, provider]);
   const visibleModels = useMemo(() => filterPickerModels(models, search), [models, search]);
   const selected = models.find((model) => model.id === selectedModelId);
-  const activeModel = selected ?? models[0];
+  const unavailable = modelConfigsLoaded && Boolean(independent && control?.modelId && !selected);
+  const showAutoLabel = Boolean(followsDefault && independent && defaultLabel);
+  const activeModel = selected ?? (unavailable ? undefined : models[0]);
   const activeConfig = modelConfigs.find((model) => model.id === activeModel?.id);
   const apiType = (activeConfig?.config.apiType as ProviderApiType | undefined) ?? "openai-compatible";
   const supportedThinkingLevels = activeConfig?.config.supportedThinkingLevels;
@@ -90,7 +121,10 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     ? defaultThinkingForModel(activeConfig?.config, apiType)
     : normalizeThinkingLevel(storedThinking, apiType, supportedThinkingLevels);
   const thinkingIndex = Math.max(0, thinkingOptions.findIndex((option) => option.value === thinking));
-  const displayLabel = activeModel?.label ?? t("chat.configureModel");
+  const displayLabel = unavailable
+    ? (control?.unavailableLabel ?? control?.modelId ?? t("chat.configureModel"))
+    : (activeModel?.label ?? t("chat.configureModel"));
+  const triggerLabel = showAutoLabel ? defaultLabel! : displayLabel;
   const thinkingLabel = activeModel ? t(thinkingOptions[thinkingIndex]?.labelKey ?? "") : "";
   const canSetEffort = Boolean(activeModel && thinkingOptions.length >= 2);
   const hasSimpleView = canSetEffort || providerChoices.length > 0;
@@ -98,10 +132,10 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
 
   useEffect(() => {
     // Before the runtime's model list arrives, "not found" only means "not loaded yet".
-    if (modelConfigsLoaded && models.length > 0 && !selected && !followsDefault) {
+    if (modelConfigsLoaded && models.length > 0 && !selected && !followsDefault && !independent) {
       setSelectedModel(defaultLabel === undefined ? models[0].id : "");
     }
-  }, [modelConfigsLoaded, models, selected, followsDefault, defaultLabel, setSelectedModel]);
+  }, [modelConfigsLoaded, models, selected, followsDefault, defaultLabel, independent, setSelectedModel]);
 
   const measurePanels = useCallback(() => {
     const simple = simpleRef.current;
@@ -148,13 +182,13 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     requestAnimationFrame(() => (advancedRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? advancedRef.current?.querySelector<HTMLButtonElement>('[role="option"]'))?.focus());
   };
   const pickModel = (providerId: string | undefined, modelId: string) => {
-    if (providerId) rememberProviderModel(providerId, modelId);
+    if (!independent && providerId) rememberProviderModel(providerId, modelId);
     setSelectedModel(modelId);
   };
   // 切回服务商时恢复它上次选中的模型；从未选过则沿用同名模型，再退回第一个。
   const chooseProvider = (providerId: string, choices: PickerModel[]) => {
-    if (provider && activeModel) rememberProviderModel(provider.id, activeModel.id);
-    const lastId = readProviderLastModel(providerId);
+    if (!independent && provider && activeModel) rememberProviderModel(provider.id, activeModel.id);
+    const lastId = independent ? undefined : readProviderLastModel(providerId);
     const next = choices.find((model) => model.id === lastId)
       ?? choices.find((model) => model.modelName === activeModel?.modelName)
       ?? choices[0];
@@ -185,20 +219,20 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     setOpen(nextOpen);
   }}>
     <Popover.Trigger asChild>
-      <button ref={triggerRef} type="button" aria-label={open ? openLabel : t("chat.selectModel")} title={open ? openLabel : followsDefault ? `${defaultLabel} · ${displayLabel}` : displayLabel} aria-expanded={open} data-selected={Boolean(selected)} data-state={open ? "open" : "closed"} className="q-model-picker-trigger" style={!open || openTriggerWidth === undefined ? undefined : { width: openTriggerWidth }}>
+      <button ref={triggerRef} type="button" disabled={control?.disabled} aria-label={open ? openLabel : t("chat.selectModel")} title={open ? openLabel : unavailable ? `${displayLabel}${control?.modelId ? ` · ${control.modelId}` : ""}` : followsDefault ? (activeModel ? `${defaultLabel} · ${activeModel.label}` : defaultLabel) : displayLabel} aria-expanded={open} data-selected={Boolean(selected)} data-unavailable={unavailable || undefined} data-state={open ? "open" : "closed"} className="q-model-picker-trigger" style={!open || openTriggerWidth === undefined ? undefined : { width: openTriggerWidth }}>
         <span ref={openLabelRef} className="q-model-picker-trigger-measure" aria-hidden="true"><span>{openLabel}</span><ChevronDownIcon size={14} /></span>
         {open ? <span className="q-model-picker-trigger-placeholder">{openLabel}</span> : <>
-          <ModelLogo modelName={activeModel?.modelName ?? ""} label={activeModel?.label} size={16} />
+          {!showAutoLabel && !unavailable && <ModelLogo modelName={activeModel?.modelName ?? ""} label={activeModel?.label} size={16} />}
           <span className="q-model-picker-trigger-labels">
-            <span className="q-model-picker-trigger-name">{displayLabel}</span>
-            {activeModel && <span className="q-model-picker-effort-label">{thinkingLabel}</span>}
+            <span className="q-model-picker-trigger-name">{triggerLabel}</span>
+            {!showAutoLabel && activeModel && <span className="q-model-picker-effort-label">{thinkingLabel}</span>}
           </span>
         </>}
         <ChevronDownIcon size={14} aria-hidden="true" />
       </button>
     </Popover.Trigger>
     <Popover.Portal>
-      <Popover.Content side="top" align="center" sideOffset={8} collisionBoundary={dialogBoundary} collisionPadding={12} className="q-model-picker-card"
+      <Popover.Content side={control?.side ?? "top"} align={control?.align ?? "center"} sideOffset={8} collisionBoundary={dialogBoundary} collisionPadding={12} className="q-model-picker-card"
         onOpenAutoFocus={(event) => { event.preventDefault(); measurePanels(); }}
         onKeyDown={(event) => {
           if (view !== "advanced" || (event.target as HTMLElement).closest('input, [role="slider"]')) return;
@@ -221,7 +255,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
               <button type="button" className="q-model-picker-model-button" onClick={showModels} aria-label={`${t("chat.selectModel")}：${displayLabel}`}>
                 <span className="q-model-picker-model-content">
                   <span className="q-model-picker-model-label"><span className="q-model-picker-model-name">{displayLabel}</span></span>
-                  <span className="q-model-picker-thinking-label">{thinkingLabel || t("model.thinking")}</span>
+                  <span className="q-model-picker-thinking-label">{unavailable ? (control?.modelId ?? "") : (thinkingLabel || t("model.thinking"))}</span>
                   <ChevronRightIcon size={13} aria-hidden="true" />
                 </span>
               </button>
@@ -229,11 +263,11 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
                 <button type="button" className="q-model-picker-reset" disabled={defaultLabel !== undefined ? followsDefault : !activeModel || activeModel.id === models[0]?.id} onClick={() => defaultLabel !== undefined ? setSelectedModel("") : models[0] && pickModel(provider?.id, models[0].id)} aria-label={defaultLabel ?? t("model.resetToDefault")} title={defaultLabel ?? t("model.resetToDefault")}><RotateCcwIcon size={16} /></button>
               </Popover.Close>
             </div>
-            {canSetEffort && <ThinkingWave options={thinkingOptions} index={thinkingIndex} disabled={!activeModel} showLabel={false} onSelect={(index) => {
+            {canSetEffort && <ThinkingWave options={thinkingOptions} index={thinkingIndex} disabled={control?.disabled || !activeModel} showLabel={false} onSelect={(index) => {
               const level = thinkingOptions[index];
               if (!activeModel || !level) return;
               // 自定义推理强度时，成员需同时保存适用该档位的模型。
-              if (followsDefault) setSelectedModel(activeModel.id);
+              if (followsDefault && !independent) setSelectedModel(activeModel.id);
               setThinking(activeModel.id, level.value as ThinkingLevel);
             }} />}
           </div>

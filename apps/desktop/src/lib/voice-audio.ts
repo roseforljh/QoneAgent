@@ -4,28 +4,135 @@
  */
 
 const TARGET_SAMPLE_RATE = 16_000;
+const FIR_PHASES = 64;
 
-/** 线性重采样至 16kHz 单声道 Float32。 */
+interface PolyphaseFirTable {
+  halfWidth: number;
+  taps: number;
+  weights: Float32Array;
+}
+
+const firTableCache = new Map<number, PolyphaseFirTable>();
+
+/** 预计算多相 Hann-Sinc 低通滤波器表，避免主线程重采样循环内重复调用三角函数导致点击卡顿。 */
+function getPolyphaseFirTable(ratio: number): PolyphaseFirTable {
+  const key = Math.round(ratio * 1000);
+  const cached = firTableCache.get(key);
+  if (cached) return cached;
+
+  const cutoff = 0.9 / ratio;
+  const halfWidth = Math.max(4, Math.ceil(4 * ratio));
+  const taps = halfWidth * 2 + 1;
+  const weights = new Float32Array(FIR_PHASES * taps);
+
+  for (let p = 0; p < FIR_PHASES; p++) {
+    const frac = p / FIR_PHASES;
+    const base = p * taps;
+    let sum = 0;
+    for (let k = -halfWidth; k <= halfWidth; k++) {
+      const dx = k - frac;
+      const absDx = Math.abs(dx);
+      if (absDx >= halfWidth) {
+        weights[base + k + halfWidth] = 0;
+        continue;
+      }
+      const win = 0.5 * (1 + Math.cos((Math.PI * dx) / halfWidth));
+      const x = Math.PI * cutoff * dx;
+      const sinc = Math.abs(x) < 1e-6 ? 1 : Math.sin(x) / x;
+      const w = sinc * win;
+      weights[base + k + halfWidth] = w;
+      sum += w;
+    }
+    if (sum > 0) {
+      for (let t = 0; t < taps; t++) weights[base + t] = weights[base + t]! / sum;
+    }
+  }
+
+  const table: PolyphaseFirTable = { halfWidth, taps, weights };
+  firTableCache.set(key, table);
+  return table;
+}
+
+/**
+ * 高速抗混叠重采样至 16kHz 单声道 Float32：
+ * 降采样时使用预计算多相 Hann-Sinc FIR 表，纯浮点乘加零三角函数开销，抑制 >7.2kHz 高频混叠。
+ */
 export function resampleTo16k(input: Float32Array, sourceRate: number): Float32Array {
   if (sourceRate <= 0 || input.length === 0) return new Float32Array(0);
   if (sourceRate === TARGET_SAMPLE_RATE) return input;
   const ratio = sourceRate / TARGET_SAMPLE_RATE;
   const outLength = Math.max(1, Math.floor(input.length / ratio));
   const out = new Float32Array(outLength);
+
+  if (ratio <= 1) {
+    for (let i = 0; i < outLength; i++) {
+      const pos = i * ratio;
+      const index = Math.floor(pos);
+      const frac = pos - index;
+      const a = input[index] ?? 0;
+      const b = input[Math.min(index + 1, input.length - 1)] ?? a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+
+  const { halfWidth, taps, weights } = getPolyphaseFirTable(ratio);
+  const inputLen = input.length;
   for (let i = 0; i < outLength; i++) {
-    const pos = i * ratio;
-    const index = Math.floor(pos);
-    const frac = pos - index;
-    const a = input[index] ?? 0;
-    const b = input[Math.min(index + 1, input.length - 1)] ?? a;
-    out[i] = a + (b - a) * frac;
+    const center = i * ratio;
+    const baseIdx = Math.floor(center);
+    const phase = Math.min(FIR_PHASES - 1, Math.floor((center - baseIdx) * FIR_PHASES));
+    const wOffset = phase * taps;
+    let acc = 0;
+    const startIdx = baseIdx - halfWidth;
+    if (startIdx >= 0 && startIdx + taps <= inputLen) {
+      for (let t = 0; t < taps; t++) {
+        acc += input[startIdx + t]! * weights[wOffset + t]!;
+      }
+    } else {
+      let wSum = 0;
+      for (let t = 0; t < taps; t++) {
+        const idx = startIdx + t;
+        if (idx < 0 || idx >= inputLen) continue;
+        const w = weights[wOffset + t]!;
+        acc += input[idx]! * w;
+        wSum += w;
+      }
+      if (wSum > 0) acc /= wSum;
+    }
+    out[i] = acc;
   }
   return out;
 }
 
+/** 去除麦克风直流偏置并对偏低电平人声做温和归一化（上限 +12dB，防止放大静音底噪）。 */
+function conditionSpeechSamples(samples: Float32Array): Float32Array {
+  if (samples.length === 0) return samples;
+  let mean = 0;
+  for (let i = 0; i < samples.length; i++) mean += samples[i] ?? 0;
+  mean /= samples.length;
+
+  let peak = 0;
+  const centered = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const v = (samples[i] ?? 0) - mean;
+    centered[i] = v;
+    const abs = Math.abs(v);
+    if (abs > peak) peak = abs;
+  }
+
+  if (peak >= 0.02 && peak < 0.5) {
+    const gain = Math.min(4, 0.85 / peak);
+    for (let i = 0; i < centered.length; i++) {
+      centered[i] = Math.max(-1, Math.min(1, centered[i]! * gain));
+    }
+  }
+  return centered;
+}
+
 /** 将 Float32 PCM 编码为标准 44 字节头 16kHz 16-bit 单声道 WAV。 */
 export function encodeWav16kMono(samples: Float32Array, sourceSampleRate: number): Uint8Array {
-  const resampled = resampleTo16k(samples, sourceSampleRate);
+  const resampled = conditionSpeechSamples(resampleTo16k(samples, sourceSampleRate));
   const dataLength = resampled.length * 2;
   const buffer = new ArrayBuffer(44 + dataLength);
   const view = new DataView(buffer);
@@ -187,6 +294,28 @@ export interface RecordedAudioResult {
   durationMs: number;
 }
 
+/** 将采集到的 PCM 分块合并并编码为 16kHz 单声道 WAV。 */
+export function encodeRecordedChunks(
+  chunks: readonly Float32Array[],
+  sampleRate: number,
+  durationMs: number,
+): RecordedAudioResult {
+  const totalLength = chunks.reduce((acc, item) => acc + item.length, 0);
+  const merged = new Float32Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const wavBytes = encodeWav16kMono(merged, sampleRate);
+  return {
+    wavBytes,
+    audioBase64: uint8ArrayToBase64(wavBytes),
+    mimeType: "audio/wav",
+    durationMs,
+  };
+}
+
 /** 轻量录音器：Web Audio 采集原始 PCM 并同步回调实时音量级别。 */
 export class VoiceRecorder {
   private stream: MediaStream | null = null;
@@ -249,26 +378,18 @@ export class VoiceRecorder {
     this.silentGain = silentGain;
   }
 
-  stop(): RecordedAudioResult {
+  /** 立即停止麦克风采集并分离原始 PCM 缓冲（几乎零耗时），将重采样与 WAV 编码延后至下一帧避免 UI 卡顿。 */
+  stopRaw(): { chunks: Float32Array[]; sampleRate: number; durationMs: number } {
     const durationMs = Math.max(0, Math.round(performance.now() - this.startedAt));
     const sampleRate = this.sampleRate;
-    const captured = this.chunks;
+    const chunks = this.chunks;
     this.cleanup();
+    return { chunks, sampleRate, durationMs };
+  }
 
-    const totalLength = captured.reduce((acc, item) => acc + item.length, 0);
-    const merged = new Float32Array(totalLength);
-    let offset = 0;
-    for (const chunk of captured) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
-    }
-    const wavBytes = encodeWav16kMono(merged, sampleRate);
-    return {
-      wavBytes,
-      audioBase64: uint8ArrayToBase64(wavBytes),
-      mimeType: "audio/wav",
-      durationMs,
-    };
+  stop(): RecordedAudioResult {
+    const { chunks, sampleRate, durationMs } = this.stopRaw();
+    return encodeRecordedChunks(chunks, sampleRate, durationMs);
   }
 
   abort(): void {

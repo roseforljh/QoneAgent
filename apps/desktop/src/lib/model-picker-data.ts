@@ -1,4 +1,5 @@
-import { ANTIGRAVITY_PROVIDER_ID, detectImageModel, PROVIDER_API_TYPES, type ImageApiFormat, type ModelConfigInfo, type ModelMetadata, type ProviderApiType } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID, detectImageModel, PROVIDER_API_TYPES, type ImageApiFormat, type ModelConfigInfo, type ModelMetadata, type ProviderApiType } from "@qone/protocol";
+import { translateCurrent } from "../localization";
 import { defaultModelSettings, withProviderInputDefaults, type ModelSettings, type ProviderModel, type ProviderProfile } from "./model-settings";
 
 export const PROVIDERS_STORAGE_KEY = "qone-model-providers";
@@ -74,7 +75,11 @@ export function providerProfilesFromModelConfigs(configs: ModelConfigInfo[]): Pr
   }
   return [...grouped.entries()].map(([id, value]) => ({
     id,
-    name: id === ANTIGRAVITY_PROVIDER_ID ? "Google Antigravity" : id,
+    name: id === ANTIGRAVITY_PROVIDER_ID
+      ? "Google Antigravity"
+      : id === LOCAL_LLM_PROVIDER_ID
+        ? translateCurrent("localLlm.providerName")
+        : id,
     apiType: value.apiType,
     baseUrl: value.baseUrl,
     models: value.models,
@@ -119,7 +124,17 @@ export function restoreProviderProfilesFromModelConfigs(configs: ModelConfigInfo
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(PROVIDERS_STORAGE_KEY) ?? "[]");
     const existing = Array.isArray(saved) ? saved.filter((item): item is ProviderProfile => item && typeof item.id === "string" && typeof item.name === "string") : [];
-    const profiles: ProviderProfile[] = existing.map(profile => ({ ...profile, ...(recovered.find(item => item.id === profile.id) ?? { models: [] }), name: profile.name, logoUrl: profile.logoUrl }));
+    const profiles: ProviderProfile[] = existing.flatMap((profile) => {
+      const matched = recovered.find((item) => item.id === profile.id);
+      // 后端已无本地模型时同步移除缓存的空服务商条目，避免下拉框残留。
+      if (profile.id === LOCAL_LLM_PROVIDER_ID && !matched) return [];
+      return [{
+        ...profile,
+        ...(matched ?? { models: [] }),
+        name: profile.id === LOCAL_LLM_PROVIDER_ID ? translateCurrent("localLlm.providerName") : profile.name,
+        logoUrl: profile.logoUrl,
+      }];
+    });
     profiles.push(...recovered.filter(profile => !existing.some(item => item.id === profile.id)));
     const active = window.localStorage.getItem(ACTIVE_PROVIDER_STORAGE_KEY);
     const selected = profiles.find(profile => profile.id === active) ?? profiles[0];
@@ -127,6 +142,7 @@ export function restoreProviderProfilesFromModelConfigs(configs: ModelConfigInfo
     if (text !== window.localStorage.getItem(PROVIDERS_STORAGE_KEY)) {
       window.localStorage.setItem(PROVIDERS_STORAGE_KEY, text);
       if (selected) window.localStorage.setItem(ACTIVE_PROVIDER_STORAGE_KEY, selected.id);
+      else window.localStorage.removeItem(ACTIVE_PROVIDER_STORAGE_KEY);
       window.dispatchEvent(new window.Event(MODEL_CONFIG_CHANGE_EVENT));
     }
     return selected && { id: selected.id, name: selected.name, models: selected.models.map(model => ({ id: model.id, label: model.label })) };

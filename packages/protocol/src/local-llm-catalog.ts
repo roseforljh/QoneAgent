@@ -1,0 +1,51 @@
+/** Pinned Hugging Face revisions and LFS digests. Context is the local budget, not the training limit. */
+export const localLlmCatalog = [
+  {
+    id: "qwen3.5-4b", name: "Qwen3.5 4B", ramGB: 16, context: 32768, thinking: true,
+    repo: "unsloth/Qwen3.5-4B-GGUF", revision: "e87f176479d0855a907a41277aca2f8ee7a09523",
+    file: "Qwen3.5-4B-Q4_K_M.gguf", bytes: 2740937888,
+    sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    descriptionZh: "中文对话、代码和工具调用，兼顾速度和效果。",
+    descriptionEn: "Balanced for Chinese chat, coding and tool use.",
+  },
+  {
+    id: "gemma-4-e2b-it", name: "Gemma 4 E2B IT", ramGB: 16, context: 32768,
+    repo: "unsloth/gemma-4-E2B-it-GGUF", revision: "0314792d7f1f7e229411f620751375812bb9faf2",
+    file: "gemma-4-E2B-it-Q4_K_M.gguf", bytes: 3106738272,
+    sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+    descriptionZh: "多语言写作、翻译和文档整理。",
+    descriptionEn: "Multilingual writing, translation and document summaries.",
+  },
+  {
+    id: "qwen3-8b", name: "Qwen3 8B", ramGB: 16, context: 16384,
+    repo: "Qwen/Qwen3-8B-GGUF", revision: "7c41481f57cb95916b40956ab2f0b139b296d974",
+    file: "Qwen3-8B-Q4_K_M.gguf", bytes: 5027783488,
+    sha256: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+    descriptionZh: "较复杂的问答，显存不足时会分担到 CPU，速度较慢。",
+    descriptionEn: "For detailed Q&A. CPU offload may slow it down on limited VRAM.",
+  },
+  {
+    id: "qwen3.5-2b", name: "Qwen3.5 2B", ramGB: 8, context: 16384, thinking: true,
+    repo: "unsloth/Qwen3.5-2B-GGUF", revision: "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+    file: "Qwen3.5-2B-Q4_K_M.gguf", bytes: 1280835840,
+    sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+    descriptionZh: "普通电脑上的中文问答、改写和摘要。",
+    descriptionEn: "Chinese chat, rewriting and summaries on everyday PCs.",
+  },
+  {
+    id: "lfm2.5-1.2b-instruct", name: "LFM2.5 1.2B Instruct", ramGB: 8, context: 16384,
+    repo: "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", revision: "8ed288026e23958ad9dfa92d53ed773a8eee7125",
+    file: "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", bytes: 730895168,
+    sha256: "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5",
+    descriptionZh: "适合 CPU 上的短指令、分类和信息提取。",
+    descriptionEn: "Short instructions, classification and extraction on CPU.",
+  },
+  {
+    id: "qwen3.5-0.8b", name: "Qwen3.5 0.8B", ramGB: 8, context: 16384,
+    repo: "unsloth/Qwen3.5-0.8B-GGUF", revision: "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+    file: "Qwen3.5-0.8B-Q4_K_M.gguf", bytes: 532517120,
+    sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+    descriptionZh: "体积最小，适合简单对话，不推荐复杂工具任务。",
+    descriptionEn: "Smallest download. For simple chat, not complex tool workflows.",
+  },
+] as const;

@@ -12,9 +12,11 @@
 .memory-model-copy { display: flex; align-items: center; min-width: 0; flex: 1; gap: 8px; white-space: nowrap; }
 .memory-model-copy strong { font-size: 13px; font-weight: var(--q-weight-medium); }
 .memory-model-provider { overflow: hidden; color: var(--muted-foreground); font-size: var(--q-text-xs); text-overflow: ellipsis; }
-.memory-model-select { max-width: 60%; }
-.memory-model-select .memory-model-trigger { min-width: 0; max-width: 100%; }
+.memory-model-setting .q-model-picker-trigger { max-width: min(280px, 60%); }
+.memory-model-setting .q-model-picker-trigger[data-unavailable="true"] .q-model-picker-trigger-name { color: var(--destructive); }
+.memory-model-setting .q-model-picker-trigger:disabled { opacity: .55; cursor: default; }
 .memory-model-hint { flex-basis: 100%; overflow-wrap: anywhere; }
+.memory-model-hint .memory-button { height: 22px; margin-inline-start: 6px; padding: 0 8px; font-size: 11px; vertical-align: middle; }
 
 .memory-execution { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--border); }
 

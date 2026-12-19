@@ -313,7 +313,7 @@ export function pruneExperiences(store: MemoryStore, live: ReadonlySet<string>, 
   return true;
 }
 
-type Call = (system: string, user: string, maxTokens: number) => Promise<string>;
+type Call = (system: string, user: string, maxTokens: number, shrink?: (fraction: number) => string) => Promise<string>;
 
 export { experiencePrompt };
 
@@ -387,20 +387,26 @@ export async function reflectExperience(call: Call, store: MemoryStore, options:
   const pairs = contrastPairs(options.trajectory(item.id), legacy);
   const reviewed = typeof prior === "object" ? Math.min(prior.reviewed, pairs.length) : 0;
   const workspaceEntries = store.experiences().filter((entry) => entry.workspaceId === item.workspaceId);
-  const request = buildExperienceInput(pairs, reviewed, { id: item.id, title: item.title, workspaceName: options.workspaceName?.(item.workspaceId) ?? item.workspaceId },
-    lines, summary, workspaceEntries);
+  const source = { id: item.id, title: item.title, workspaceName: options.workspaceName?.(item.workspaceId) ?? item.workspaceId };
+  let request = buildExperienceInput(pairs, reviewed, source, lines, summary, workspaceEntries);
   if (!request) {
     // Seen without consuming its contrasts: later ones still add up to a reflection.
     if (typeof prior !== "object") store.setExperienceCursor({ ...cursor, [item.id]: { legacy, reviewed } });
     return "skipped";
   }
-  const { input, selected, refinable } = request;
+  const { selected } = request;
+  // Never present a partial procedure as refinable. Keep complete recent failure/success pairs.
+  const shrink = (fraction: number) => {
+    const count = Math.max(EXPERIENCE_MIN_PAIRS, Math.floor(selected.length * fraction));
+    request = buildExperienceInput(selected.slice(-count), 0, source, lines.slice(-Math.ceil(USER_MESSAGES * fraction)), summary, [])!;
+    return request.input + feedback;
+  };
   let decision: ExperienceDecision | undefined;
   let feedback = "";
   for (let attempt = 0; attempt < 2 && !decision; attempt++) {
-    const output = await call(experiencePrompt, input + feedback, 2_500);
+    const output = await call(experiencePrompt, request.input + feedback, 2_500, shrink);
     if (!store.authorized(version)) return "kept";
-    try { decision = parseExperience(output, selected, workspaceEntries, refinable); }
+    try { decision = parseExperience(output, request.selected, workspaceEntries, request.refinable); }
     catch (error) { feedback = `\n\n# YOUR PREVIOUS REPLY WAS REJECTED\n\n${(error as Error).message}\n\nReturn one corrected JSON object.`; }
   }
   store.setExperienceCursor({ ...store.experienceCursor(), [item.id]: { legacy, reviewed: pairs.length } });

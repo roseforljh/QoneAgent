@@ -1,5 +1,5 @@
 import { localizeError } from "../../lib/error-localization";
-import { ANTIGRAVITY_PROVIDER_ID, VERTEX_AI_DEFAULT_BASE_URL, vertexProjectBaseUrl, vertexProjectFromBaseUrl, type ProviderApiType } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID, VERTEX_AI_DEFAULT_BASE_URL, vertexProjectBaseUrl, vertexProjectFromBaseUrl, type ProviderApiType } from "@qone/protocol";
 import { PROVIDERS_STORAGE_KEY, ACTIVE_PROVIDER_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, providerProfilesFromModelConfigs } from "../../lib/model-picker-data";
 import { fetchProviderModelCatalog } from "../../lib/provider-model-catalog";
 import { saveModelConfig } from "../../lib/model-config-save";
@@ -18,6 +18,7 @@ import { SectionHeader, SettingsPageHeader } from "./settings-chrome";
 import { ProviderLogo } from "./ProviderLogo";
 import { VertexLocationSelect } from "./vertex-location-select";
 import { AntigravitySection } from "./AntigravitySection";
+import { LocalLlmSection } from "./LocalLlmSection";
 
 function ModelSyncDialog({ open, fetched, existing, onClose, onAdd, onRemove }: { open: boolean; fetched: ProviderModel[]; existing: ProviderModel[]; onClose: () => void; onAdd: (models: ProviderModel[]) => void; onRemove: (ids: string[]) => void }) {
   const { t } = useLocale();
@@ -348,7 +349,8 @@ export function ConfigurationSection() {
     window.dispatchEvent(new Event(MODEL_CONFIG_CHANGE_EVENT));
   };
   const openProvider = (profile: ProviderProfile) => { setEditing(profile); setDialogOpen(true); };
-  const merchantProfiles = profiles.filter((profile) => profile.apiType !== "antigravity-acp");
+  // 本地部署与 Antigravity 使用各自固定入口卡片，避免在普通商家列表中重复显示或误编辑地址与凭证。
+  const merchantProfiles = profiles.filter((profile) => profile.apiType !== "antigravity-acp" && profile.id !== LOCAL_LLM_PROVIDER_ID);
   return <>
     <SettingsPageHeader><SectionHeader eyebrow={t("nav.configuration")} title={t("nav.configuration")} /><div className="settings-section-toolbar"><div><strong>{t("provider.configuration")}</strong><span>{merchantProfiles.length ? t("provider.configuredProviders", { count: merchantProfiles.length }) : t("provider.noProviders")}</span></div><button type="button" className="settings-primary-action" onClick={() => { setEditing(undefined); setDialogOpen(true); }}><Plus size={15} />{t("provider.newProvider")}</button></div></SettingsPageHeader>
     <div className="settings-provider-grid" role="radiogroup" aria-label={t("provider.configuration")}>{merchantProfiles.map((profile) => {
@@ -373,6 +375,10 @@ export function ConfigurationSection() {
     <AntigravitySection
       selected={selectedProviderId === ANTIGRAVITY_PROVIDER_ID}
       onSelect={() => selectProvider(ANTIGRAVITY_PROVIDER_ID)}
+    />
+    <LocalLlmSection
+      selected={selectedProviderId === LOCAL_LLM_PROVIDER_ID}
+      onSelect={() => selectProvider(LOCAL_LLM_PROVIDER_ID)}
     />
     </div>
     <ProviderConfigDialog open={dialogOpen} initial={editing} onClose={() => setDialogOpen(false)} onSaved={saveProfile} onDeleted={deleteProfile} />

@@ -1,5 +1,5 @@
 import { localizeError } from "../../lib/error-localization";
-import { detectImageModel, modelNamesEqual, supportsExtendedImageQuality, type ImageApiFormat, type ProviderApiType } from "@qone/protocol";
+import { LOCAL_LLM_PROVIDER_ID, detectImageModel, modelNamesEqual, supportsExtendedImageQuality, type ImageApiFormat, type ProviderApiType } from "@qone/protocol";
 import { PROVIDERS_STORAGE_KEY, ACTIVE_PROVIDER_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, providerProfilesFromModelConfigs } from "../../lib/model-picker-data";
 import { fetchProviderModelCatalog } from "../../lib/provider-model-catalog";
 import { saveModelConfig } from "../../lib/model-config-save";
@@ -285,6 +285,7 @@ export function ModelsSection() {
     return () => window.removeEventListener(MODEL_CONFIG_CHANGE_EVENT, refresh);
   }, []);
   const provider = profiles.find((item) => item.id === selectedProviderId) ?? profiles[0];
+  const isLocalProvider = provider?.id === LOCAL_LLM_PROVIDER_ID;
   const models = provider?.models ?? modelConfigs.filter((config) => config.provider === provider?.id).map((config) => ({ id: config.model, label: config.model, settings: config.config as unknown as ModelSettings }));
   const saveModel = async (model: ProviderModel, previousId?: string) => {
     if (!provider) return;
@@ -305,8 +306,8 @@ export function ModelsSection() {
   };
   const selectProvider = (id: string) => { setSelectedProviderId(id); window.localStorage.setItem(ACTIVE_PROVIDER_STORAGE_KEY, id); window.dispatchEvent(new Event(MODEL_CONFIG_CHANGE_EVENT)); };
   return <>
-    <SettingsPageHeader><SectionHeader eyebrow="Models" title={t("model.title")} /><div className="settings-model-toolbar"><label>{t("model.currentProvider")}<QoneSelect value={provider?.id ?? ""} onChange={selectProvider} placeholder={t("model.selectProvider")} options={profiles.map((item) => ({ value: item.id, label: item.name }))} ariaLabel={t("model.currentProvider")} /></label><button type="button" className="settings-secondary-action" disabled={!provider} onClick={() => { setEditing(undefined); setEditorOpen(true); }}><Plus size={15} />{t("model.manualAdd")}</button></div></SettingsPageHeader>
-    {provider ? <><div className="settings-section-toolbar settings-model-summary"><div><strong>{provider.name}</strong><span>{t(providerApiLabelKeys[provider.apiType])} · {models.length} {t("provider.models")}</span></div></div><div className="settings-model-grid" role="group" aria-label={`${provider.name} ${t("model.title")}`}>
+    <SettingsPageHeader><SectionHeader eyebrow="Models" title={t("model.title")} /><div className="settings-model-toolbar"><label>{t("model.currentProvider")}<QoneSelect value={provider?.id ?? ""} onChange={selectProvider} placeholder={t("model.selectProvider")} options={profiles.map((item) => ({ value: item.id, label: item.name }))} ariaLabel={t("model.currentProvider")} /></label>{!isLocalProvider && <button type="button" className="settings-secondary-action" disabled={!provider} onClick={() => { setEditing(undefined); setEditorOpen(true); }}><Plus size={15} />{t("model.manualAdd")}</button>}</div></SettingsPageHeader>
+    {provider ? <><div className="settings-section-toolbar settings-model-summary"><div><strong>{provider.name}</strong><span>{isLocalProvider ? t("localLlm.managedNotice") : `${t(providerApiLabelKeys[provider.apiType])} · ${models.length} ${t("provider.models")}`}</span></div></div><div className="settings-model-grid" role="group" aria-label={`${provider.name} ${t("model.title")}`}>
       {models.map((model) => {
         const modelConfigId = `${provider.id}/${model.id}`;
         const selected = selectedModelId === modelConfigId;
@@ -314,14 +315,18 @@ export function ModelsSection() {
           key={model.id}
           id={modelConfigId}
           label={model.label}
-          description={t(providerApiLabelKeys[modelApiTypeForProvider(provider, model.settings)])}
+          description={isLocalProvider ? t("localLlm.providerName") : t(providerApiLabelKeys[modelApiTypeForProvider(provider, model.settings)])}
           selected={selected}
-          onEdit={() => { setEditing(model); setEditorOpen(true); }}
+          onEdit={() => {
+            // 本地部署模型由后端托管，禁止在此修改地址、凭证或删除。
+            if (isLocalProvider) setSelectedModel(modelConfigId);
+            else { setEditing(model); setEditorOpen(true); }
+          }}
           onSelect={() => setSelectedModel(modelConfigId)}
         />;
       })}
       {models.length === 0 && <p className="settings-empty">{t("model.noModels")}</p>}
     </div></> : <p className="settings-empty">{t("model.addProviderFirst")}</p>}
-    {provider && <ModelEditorDialog open={editorOpen} provider={provider} model={editing} onClose={() => setEditorOpen(false)} onSaved={saveModel} onDeleted={deleteModel} />}
+    {provider && !isLocalProvider && <ModelEditorDialog open={editorOpen} provider={provider} model={editing} onClose={() => setEditorOpen(false)} onSaved={saveModel} onDeleted={deleteModel} />}
   </>;
 }

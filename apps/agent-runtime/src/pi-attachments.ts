@@ -6,6 +6,7 @@ import { composerRuntimePrompt, parseMcpCommand, type MessageAttachmentInfo } fr
 import { safeToolName } from "@qone/mcp";
 import { googleMediaContent, isGoogleGeminiApi, localMediaMarker } from "./google-media.js";
 import type { MediaCapability } from "./media-capabilities.js";
+import { isAntigravitySource } from "./antigravity/history.js";
 
 export interface PersistedPiMessage {
   role: string;
@@ -189,7 +190,7 @@ function normalizeRestoredPiMessages(
         api: typeof rec.api === "string" && rec.api ? rec.api : (model?.api ?? "unknown"),
         provider: typeof rec.provider === "string" && rec.provider ? rec.provider : (model?.provider ?? "unknown"),
         model: typeof rec.model === "string" && rec.model ? rec.model : (model?.id ?? "unknown"),
-        usage: normalizeAssistantUsage(rec.api === "antigravity-acp" ? undefined : rec.usage),
+        usage: normalizeAssistantUsage(isAntigravitySource(rec) ? undefined : rec.usage),
         stopReason,
         timestamp: typeof rec.timestamp === "number" && Number.isFinite(rec.timestamp) ? rec.timestamp : fallbackCreatedAt,
       };

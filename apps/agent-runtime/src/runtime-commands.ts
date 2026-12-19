@@ -177,8 +177,11 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     case "team.message.send": case "team.run.action":
       try { await services.team.handle(cmd); } catch (error) { services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) }); }
       return true;
+    case "localLlm.manage":
+      await services.localLlm.handle(cmd);
+      return true;
     case "voice.status": case "voice.config.set": case "voice.local.install": case "voice.local.cancel":
-    case "voice.local.delete-model": case "voice.transcribe": case "voice.transcribe.cancel":
+    case "voice.local.delete-model": case "voice.local.delete-engine": case "voice.transcribe": case "voice.transcribe.cancel":
       try { await services.voice.handle(cmd); } catch (error) { services.send({ type: "error", requestId: cmd.requestId, message: error instanceof Error ? error.message : String(error) }); }
       return true;
 
@@ -628,7 +631,8 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         else await services.adapter.setSecret(cmd.key, cmd.value);
       }
       services.send({ type: "secret.saved", requestId: cmd.requestId });
-      if (changed && cmd.key.startsWith("model.apiKey:")) void services.memory.refresh();
+      const provider = changed && cmd.key.startsWith("model.apiKey:") && cmd.key.slice("model.apiKey:".length);
+      if (provider && (services.memory.modelSelection.modelId?.startsWith(`${provider}/`) ?? true)) void services.memory.refresh();
       return true;
     }
 

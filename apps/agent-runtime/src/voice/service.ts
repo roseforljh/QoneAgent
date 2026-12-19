@@ -1,25 +1,54 @@
 import type { PreferencesRepo } from "@qone/database";
+import { createLogger } from "@qone/shared";
 import {
+  LOCAL_WHISPER_BACKEND_SPECS,
   createDefaultVoiceConfig,
   createDefaultVoiceProfiles,
+  localModelSpecById,
   voiceApiKeySecret,
   voiceAppKeySecret,
   voicePresetById,
+  type LocalWhisperBackend,
   type RuntimeEvent,
   type VoiceCommand,
   type VoiceConfigInfo,
+  type VoiceLocalInstalledEngineItem,
+  type VoiceLocalInstalledModelItem,
   type VoiceProviderProfile,
   type VoiceStatusInfo,
 } from "@qone/protocol";
 import {
+  deleteLocalSherpaEngine,
+  deleteLocalSherpaModel,
+  disposeSherpaWarmServer,
+  installLocalSherpa,
+  listInstalledSherpaEngineItems,
+  listInstalledSherpaModelItems,
+  normalizeSherpaBackend,
+  prewarmLocalSherpa,
+  resolveSherpaBinary,
+  resolveSherpaModelFiles,
+  sherpaAssetPattern,
+  supportedSherpaBackends,
+  transcribeWithLocalSherpa,
+  voiceSherpaModelsDir,
+  type SherpaComputeBackend,
+} from "./local-sherpa.js";
+import {
+  deleteLocalWhisperEngine,
   deleteLocalWhisperModel,
+  disposeWhisperWarmServer,
+  prewarmLocalWhisper,
   getLocalWhisperStatus,
   installLocalWhisper,
+  listInstalledWhisperEngineItems,
+  listInstalledWhisperModelItems,
   transcribeWithLocalWhisper,
 } from "./local-whisper.js";
 import { transcribeWithCloudProvider } from "./providers.js";
 
 const VOICE_CONFIG_PREF_KEY = "voice.config";
+const log = createLogger("voice");
 
 export interface VoiceServiceDeps {
   prefs: PreferencesRepo;
@@ -79,6 +108,10 @@ export class VoiceService {
   private readonly deps: VoiceServiceDeps;
   private installController: AbortController | null = null;
   private readonly activeTranscriptions = new Map<string, AbortController>();
+  private warming?: AbortController;
+  private warmKey?: string;
+  private refreshPending = false;
+  private closed = false;
   private secretsHydrated = false;
   private hydratingPromise: Promise<void> | null = null;
   private hydrateRetryAfter = 0;
@@ -89,6 +122,47 @@ export class VoiceService {
 
   getConfig(): VoiceConfigInfo {
     return normalizeVoiceConfig(this.deps.prefs.get<VoiceConfigInfo>(VOICE_CONFIG_PREF_KEY));
+  }
+
+  private releaseModel() {
+    this.warming?.abort();
+    this.warming = undefined;
+    this.warmKey = undefined;
+    disposeSherpaWarmServer();
+    disposeWhisperWarmServer();
+  }
+
+  dispose() {
+    this.closed = true;
+    this.installController?.abort();
+    for (const request of this.activeTranscriptions.values()) request.abort();
+    this.releaseModel();
+  }
+
+  /** Only the enabled recognizer stays resident. Do not interrupt a recording for a settings edit. */
+  async prewarm() {
+    if (this.closed) return;
+    if (this.activeTranscriptions.size) { this.refreshPending = true; return; }
+    this.refreshPending = false;
+    const { local, language, prompt } = this.getConfig();
+    const spec = localModelSpecById(local.modelId);
+    const key = JSON.stringify([local.modelId, local.computeBackend, local.binaryPath, local.modelPath,
+      spec.engine === "sherpa" && [local.threads, language, prompt]]);
+    if (local.enabled && key === this.warmKey) return;
+    // An early dictation may have already loaded the right recognizer before the boot timer.
+    if (this.warmKey || !local.enabled) this.releaseModel();
+    if (!local.enabled) return;
+    this.warmKey = key;
+    const controller = this.warming = new AbortController();
+    try {
+      const warm = spec.engine === "sherpa" ? prewarmLocalSherpa : prewarmLocalWhisper;
+      await warm({ config: local, language, prompt, signal: controller.signal });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        this.warmKey = undefined;
+        log.warn("local voice warmup unavailable", { model: local.modelId, err: String(error) });
+      }
+    }
   }
 
   private saveConfig(config: VoiceConfigInfo): VoiceConfigInfo {
@@ -139,7 +213,70 @@ export class VoiceService {
   async getStatus(): Promise<VoiceStatusInfo> {
     const config = this.getConfig();
     if (!this.secretsHydrated) await this.ensureSecretsLoaded(config.profiles);
-    const local = await getLocalWhisperStatus(config.local, this.installController !== null);
+    const activeSpec = localModelSpecById(config.local.modelId);
+    const sherpaBackend = normalizeSherpaBackend(config.local.computeBackend);
+    const [whisperLocal, whisperModels, whisperEngines, sherpaModels, sherpaEngines, sherpaBin, sherpaActiveModel] = await Promise.all([
+      getLocalWhisperStatus(config.local, this.installController !== null),
+      listInstalledWhisperModelItems(),
+      listInstalledWhisperEngineItems(),
+      listInstalledSherpaModelItems(),
+      listInstalledSherpaEngineItems(),
+      resolveSherpaBinary(config.local.binaryPath, sherpaBackend),
+      activeSpec.engine === "sherpa" ? resolveSherpaModelFiles(config.local.modelId) : Promise.resolve(undefined),
+    ]);
+
+    const installedModelItems: VoiceLocalInstalledModelItem[] = [
+      ...sherpaModels.map((item) => {
+        const spec = localModelSpecById(item.id);
+        return { id: item.id, engine: "sherpa" as const, labelZh: spec.labelZh, labelEn: spec.labelEn, sizeBytes: item.sizeBytes, legacy: spec.legacy };
+      }),
+      ...whisperModels.map((item) => {
+        const spec = localModelSpecById(item.id);
+        return { id: item.id, engine: "whisper" as const, labelZh: spec.labelZh, labelEn: spec.labelEn, sizeBytes: item.sizeBytes, legacy: spec.legacy };
+      }),
+    ];
+    const installedEngineItems: VoiceLocalInstalledEngineItem[] = [
+      ...sherpaEngines.map((item) => ({
+        id: `sherpa:${item.backend}`,
+        engine: "sherpa" as const,
+        backend: item.backend,
+        labelZh: item.backend === "cuda-12" ? "sherpa-onnx NVIDIA GPU (CUDA 12)" : "sherpa-onnx 轻量引擎 (CPU)",
+        labelEn: item.backend === "cuda-12" ? "sherpa-onnx NVIDIA GPU (CUDA 12)" : "sherpa-onnx Lightweight Engine (CPU)",
+        sizeBytes: item.sizeBytes,
+      })),
+      ...whisperEngines.map((item) => {
+        const spec = LOCAL_WHISPER_BACKEND_SPECS.find((entry) => entry.id === item.backend);
+        return {
+          id: `whisper:${item.backend}`,
+          engine: "whisper" as const,
+          backend: item.backend,
+          labelZh: `whisper.cpp ${spec?.labelZh ?? item.backend}`,
+          labelEn: `whisper.cpp ${spec?.labelEn ?? item.backend}`,
+          sizeBytes: item.sizeBytes,
+        };
+      }),
+    ];
+    const totalStorageBytes = installedModelItems.reduce((sum, item) => sum + item.sizeBytes, 0)
+      + installedEngineItems.reduce((sum, item) => sum + item.sizeBytes, 0);
+
+    const isSherpaActive = activeSpec.engine === "sherpa";
+    const local = {
+      ...whisperLocal,
+      activeEngine: activeSpec.engine,
+      activeBackend: isSherpaActive ? sherpaBackend : whisperLocal.activeBackend,
+      installedBackends: isSherpaActive ? sherpaEngines.map((e) => e.backend) : whisperLocal.installedBackends,
+      supportedBackends: isSherpaActive ? supportedSherpaBackends() : whisperLocal.supportedBackends,
+      supported: isSherpaActive ? Boolean(sherpaAssetPattern(process.platform, process.arch, sherpaBackend) || sherpaBin) : whisperLocal.supported,
+      binaryInstalled: isSherpaActive ? Boolean(sherpaBin) : whisperLocal.binaryInstalled,
+      binaryPath: isSherpaActive ? sherpaBin : whisperLocal.binaryPath,
+      activeModelInstalled: isSherpaActive ? Boolean(sherpaActiveModel) : whisperLocal.activeModelInstalled,
+      activeModelPath: isSherpaActive ? sherpaActiveModel?.rootDir : whisperLocal.activeModelPath,
+      installedModels: installedModelItems.map((item) => item.id),
+      installedModelItems,
+      installedEngineItems,
+      totalStorageBytes,
+      modelsDir: isSherpaActive ? voiceSherpaModelsDir() : whisperLocal.modelsDir,
+    };
     const configuredKeyProfileIds: string[] = [];
     const configuredAppKeyProfileIds: string[] = [];
     for (const profile of config.profiles) {
@@ -180,6 +317,7 @@ export class VoiceService {
 
       case "voice.config.set": {
         this.saveConfig(cmd.config);
+        void this.prewarm();
         const status = await this.getStatus();
         this.deps.send({ type: "voice.status", requestId: cmd.requestId, status });
         return;
@@ -194,7 +332,27 @@ export class VoiceService {
       }
 
       case "voice.local.delete-model": {
-        await deleteLocalWhisperModel(cmd.modelId);
+        if (this.getConfig().local.modelId === cmd.modelId) this.releaseModel();
+        const spec = localModelSpecById(cmd.modelId);
+        if (spec.engine === "sherpa") await deleteLocalSherpaModel(cmd.modelId);
+        else await deleteLocalWhisperModel(cmd.modelId);
+        const status = await this.getStatus();
+        this.deps.send({ type: "voice.status", requestId: cmd.requestId, status });
+        return;
+      }
+
+      case "voice.local.delete-engine": {
+        const { local } = this.getConfig();
+        const { engine } = localModelSpecById(local.modelId);
+        const backend = engine === "sherpa" ? normalizeSherpaBackend(local.computeBackend) : local.computeBackend;
+        if (cmd.engineId === `${engine}:${backend}`) this.releaseModel();
+        if (cmd.engineId.startsWith("sherpa:")) {
+          const backend = cmd.engineId.slice("sherpa:".length) as SherpaComputeBackend;
+          await deleteLocalSherpaEngine(backend === "cuda-12" ? "cuda-12" : "cpu");
+        } else if (cmd.engineId.startsWith("whisper:")) {
+          const backend = cmd.engineId.slice("whisper:".length) as LocalWhisperBackend;
+          await deleteLocalWhisperEngine(backend);
+        }
         const status = await this.getStatus();
         this.deps.send({ type: "voice.status", requestId: cmd.requestId, status });
         return;
@@ -211,22 +369,41 @@ export class VoiceService {
         if (modelId !== config.local.modelId || mirror !== config.local.mirror || computeBackend !== config.local.computeBackend) {
           this.saveConfig({ ...config, local: { ...config.local, modelId, mirror, computeBackend } });
         }
+        const spec = localModelSpecById(modelId);
         const controller = new AbortController();
         this.installController = controller;
+        this.releaseModel();
         try {
-          await installLocalWhisper({
-            requestId: cmd.requestId,
-            modelId,
-            computeBackend,
-            mirror,
-            customBinaryPath: config.local.binaryPath,
-            signal: controller.signal,
-            fetchImpl: this.deps.fetchImpl,
-            onProgress: (progress) => this.deps.send({ type: "voice.progress", progress }),
-          });
+          if (spec.engine === "sherpa") {
+            await installLocalSherpa({
+              requestId: cmd.requestId,
+              modelId,
+              computeBackend,
+              mirror,
+              customBinaryPath: config.local.binaryPath,
+              signal: controller.signal,
+              fetchImpl: this.deps.fetchImpl,
+              onProgress: (progress) => this.deps.send({ type: "voice.progress", progress }),
+            });
+          } else {
+            await installLocalWhisper({
+              requestId: cmd.requestId,
+              modelId,
+              computeBackend,
+              mirror,
+              customBinaryPath: config.local.binaryPath,
+              signal: controller.signal,
+              fetchImpl: this.deps.fetchImpl,
+              onProgress: (progress) => this.deps.send({ type: "voice.progress", progress }),
+            });
+          }
+          void this.prewarm();
+          // 先释放下载锁再计算最终状态，否则发回前端的 voice.status 会误带 downloading: true 导致转圈卡死。
+          if (this.installController === controller) this.installController = null;
           const status = await this.getStatus();
           this.deps.send({ type: "voice.status", requestId: cmd.requestId, status });
         } catch (error) {
+          if (this.installController === controller) this.installController = null;
           this.deps.send({
             type: "voice.progress",
             progress: {
@@ -267,16 +444,30 @@ export class VoiceService {
           let providerLabel: string;
           let modelLabel: string;
           if (useLocal) {
-            text = await transcribeWithLocalWhisper({
-              audioBuffer,
-              config: config.local,
-              language,
-              prompt,
-              signal: controller.signal,
-            });
-            const backend = config.local.computeBackend ?? "cpu";
-            providerLabel = backend === "cpu" ? "local-whisper" : `local-whisper (${backend})`;
-            modelLabel = config.local.modelId;
+            const spec = localModelSpecById(config.local.modelId);
+            if (spec.engine === "sherpa") {
+              text = await transcribeWithLocalSherpa({
+                audioBuffer,
+                config: config.local,
+                language,
+                prompt,
+                signal: controller.signal,
+              });
+              const sb = normalizeSherpaBackend(config.local.computeBackend);
+              providerLabel = sb === "cuda-12" ? "local-sherpa-onnx (cuda-12)" : "local-sherpa-onnx";
+              modelLabel = config.local.modelId;
+            } else {
+              text = await transcribeWithLocalWhisper({
+                audioBuffer,
+                config: config.local,
+                language,
+                prompt,
+                signal: controller.signal,
+              });
+              const backend = config.local.computeBackend ?? "cpu";
+              providerLabel = backend === "cpu" ? "local-whisper" : `local-whisper (${backend})`;
+              modelLabel = config.local.modelId;
+            }
           } else {
             const targetId = cmd.profileId ?? config.activeProfileId;
             const profile = config.profiles.find((p) => p.id === targetId);
@@ -298,16 +489,41 @@ export class VoiceService {
             providerLabel = profile.name;
             modelLabel = profile.model;
           }
+          const durationMs = Date.now() - startedAt;
+          const audioSec = Math.round((Math.max(0, audioBuffer.byteLength - 44) / 32_000) * 10) / 10;
+          log.info("voice transcribed", {
+            provider: providerLabel,
+            model: modelLabel,
+            durationMs,
+            audioSec,
+            textLength: text.length,
+          });
           this.deps.send({
             type: "voice.transcribed",
             requestId: cmd.requestId,
             text,
-            durationMs: Date.now() - startedAt,
+            durationMs,
             provider: providerLabel,
             model: modelLabel,
           });
+        } catch (error) {
+          log.warn("voice transcribe failed", {
+            useLocal,
+            model: useLocal ? config.local.modelId : (cmd.profileId ?? config.activeProfileId),
+            backend: useLocal ? (config.local.computeBackend ?? "cpu") : "cloud",
+            durationMs: Date.now() - startedAt,
+            err: error instanceof Error ? error.message : String(error),
+          });
+          throw error;
         } finally {
           this.activeTranscriptions.delete(cmd.requestId);
+          if (useLocal && controller.signal.aborted && !this.closed) {
+            // An in-flight native decode is cancelled by terminating its worker. Rejoin any
+            // still-live worker (e.g. a queued cancellation), otherwise warm a replacement.
+            this.warmKey = undefined;
+            this.refreshPending = true;
+          }
+          if (this.refreshPending || (useLocal && !config.local.enabled)) void this.prewarm();
         }
         return;
       }

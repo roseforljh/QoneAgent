@@ -24,6 +24,7 @@ test("the selected memory provider is used after a turn and after restart withou
   const suggestion = "Run a focused check before reporting completion.";
   const requests: { kind: "summary" | "overview"; text: string; route: string }[] = [];
   const chatRoutes: string[] = [];
+  const titleRoutes: string[] = [];
   let transientFailures = 0;
   const interruptedReply = Promise.withResolvers<void>();
   const stream = (delta: object, finish = "stop") => new Response(
@@ -48,7 +49,10 @@ test("the selected memory provider is used after a turn and after restart withou
       requests.push({ kind: "summary", text: prompt, route });
       return text(JSON.stringify({ title: "Fixture", summary: "A recorded conversation outcome." }));
     }
-    if (system.includes("Generate a concise conversation title")) return text('{"title":"Fixture"}');
+    if (system.includes("Generate a concise conversation title")) {
+      titleRoutes.push(route);
+      return text('{"title":"Fixture"}');
+    }
     chatRoutes.push(route);
     if (JSON.stringify(messages.findLast(item => item.role === "user")?.content).includes("force-close-case")) {
       if (messages.some(item => item.role === "tool")) {
@@ -63,7 +67,7 @@ test("the selected memory provider is used after a turn and after restart withou
   } });
   const db = openDb(database);
   const workspace = new WorkspaceRepo(db).upsert("Fixture", directory);
-  const session = new SessionRepo(db).create("Recovery test", workspace.id);
+  const session = new SessionRepo(db).create("New session", workspace.id);
   closeDb(db);
   const config = new ConfigFile(path.join(directory, "settings.json"));
   config.write("preferences", { "memory.enabled": true });
@@ -128,9 +132,9 @@ test("the selected memory provider is used after a turn and after restart withou
     await authenticate("chat-provider");
     child.send({ type: "memory.model.set", requestId: "unknown-model", modelId: "missing/fixture" });
     await child.wait(e => e.type === "error" && e.requestId === "unknown-model");
-    child.send({ type: "memory.model.set", requestId: "select-model", modelId: memoryModel });
-    await child.wait(e => e.type === "memory.state" && e.requestId === "select-model" && e.state.modelId === memoryModel);
-    expect(new ConfigFile(config.file).read("preferences")).toMatchObject({ "memory.model": memoryModel });
+    child.send({ type: "memory.model.set", requestId: "select-model", modelId: memoryModel, thinking: "none" });
+    await child.wait(e => e.type === "memory.state" && e.requestId === "select-model" && e.state.modelId === memoryModel && e.state.thinking === "none");
+    expect(new ConfigFile(config.file).read("preferences")).toMatchObject({ "memory.model": memoryModel, "memory.thinking": "none", "memory.enabled": true });
     run(`normal-turn-case. ${enduring}`);
     await child.wait(e => e.type === "agent.event" && e.event.type === "agent.completed");
     await authenticate("memory-provider");
@@ -139,6 +143,9 @@ test("the selected memory provider is used after a turn and after restart withou
       && item.preference.workspaceId === workspace.id && item.sources[0]?.quote === enduring) === true);
     expect(requests.map(r => r.kind)).toEqual(["summary", "overview"]);
     expect(transientFailures).toBe(2);
+    child.send({ type: "session.generate-title", requestId: "title", sessionId: session.id, prompt: "Write a fixture", model: "chat-provider/fixture" });
+    await child.wait(e => e.type === "session.renamed" && e.session.id === session.id && e.session.title === "Fixture");
+    expect(titleRoutes).toEqual(["/memory-provider/v1/chat/completions"]);
     expect(requests.every(r => r.route.startsWith("/memory-provider/"))).toBe(true);
     run("force-close-case");
     await child.wait(e => e.type === "agent.event" && e.event.type === "tool.failed");
@@ -166,10 +173,12 @@ test("the selected memory provider is used after a turn and after restart withou
     child = spawn();
     await authenticate("memory-provider");
     child.send({ type: "memory.get", requestId: "unchanged" });
-    await child.wait(e => e.type === "memory.state" && e.requestId === "unchanged" && e.state.modelId === memoryModel && Boolean(e.state.overview));
+    await child.wait(e => e.type === "memory.state" && e.requestId === "unchanged" && e.state.modelId === memoryModel && e.state.thinking === "none" && Boolean(e.state.overview));
     child.send({ type: "memory.model.set", requestId: "auto", modelId: null });
     await child.wait(e => e.type === "memory.state" && e.requestId === "auto" && e.state.modelId === undefined);
-    expect(new ConfigFile(config.file).read<Record<string, unknown>>("preferences")?.["memory.model"]).toBeUndefined();
+    const saved = new ConfigFile(config.file).read<Record<string, unknown>>("preferences");
+    expect(saved?.["memory.model"]).toBeUndefined();
+    expect(saved?.["memory.thinking"]).toBeUndefined();
     await Bun.sleep(250);
     expect(requests.map(r => r.kind)).toEqual(["summary", "overview", "summary"]);
     expect(rows()).toHaveLength(2);

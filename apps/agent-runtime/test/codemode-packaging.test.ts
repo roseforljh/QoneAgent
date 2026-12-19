@@ -82,6 +82,11 @@ test("the standalone Electron sidecar survives goal and journal write failures a
       macroExpander: (value: string) => value,
     }));
     const bundle = path.join(resources, "binaries", path.basename(runtimeBundle));
+    if (process.platform === "win32" && process.arch === "x64") {
+      const binaries = path.dirname(bundle);
+      expect(await Bun.file(path.join(binaries, "sherpa-worker.cjs")).exists()).toBe(true);
+      expect(await Bun.file(path.join(binaries, "node_modules/sherpa-onnx-win-x64/sherpa-onnx.node")).exists()).toBe(true);
+    }
     // Pi resizes images in a worker beside the bundle; a missing worker silently blocks the runtime instead.
     const resize = Bun.spawnSync([electronExecutable(), "--input-type=module", "--eval", `
       import { readFileSync } from "node:fs";

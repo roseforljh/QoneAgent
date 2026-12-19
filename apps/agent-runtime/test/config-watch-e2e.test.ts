@@ -21,7 +21,7 @@ test("external atomic saves reload MCP, models, permissions, parameters, skills 
       : { tools: [{ name: "echo", inputSchema: { type: "object" } }] } });
   } });
   const start = () => Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../src/index.ts")], {
-    cwd: root, env: { ...process.env, HOME: root, USERPROFILE: root, QONE_DATA_DIR: data, QONE_DB: path.join(data, "runtime", "qone.db"), QONE_LOG_DIR: path.join(data, "logs"), QONE_MCP_SERVERS: "" },
+    cwd: root, env: { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root, APPDATA: root, QONE_DATA_DIR: data, QONE_DB: path.join(data, "runtime", "qone.db"), QONE_LOG_DIR: path.join(data, "logs"), QONE_MCP_SERVERS: "" },
     stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
   let child = start();
@@ -88,18 +88,22 @@ test("external atomic saves reload MCP, models, permissions, parameters, skills 
     await wait(available("fixture"), from);
     expect(handshakes).toBe(2);
 
-    // Normalizing a changed key produces the same reference; the live transport must still reconnect.
-    apiKey = "watch-updated-secret";
-    from = edit(config => { config.mcpServers.fixture.headers["X-Api-Key"] = apiKey; });
-    await wait(available("fixture"), from);
-    expect(handshakes).toBe(3);
-    expect(credentials.get("mcp.env:fixture/header-x-api-key")).toBe(apiKey);
-    expect(readFileSync(settings, "utf8")).not.toContain(apiKey);
-    expect(JSON.stringify(events)).not.toContain(apiKey);
-    apiKey = "watch-test-secret";
-    from = edit(config => { config.mcpServers.fixture.headers["X-Api-Key"] = apiKey; });
-    await wait(available("fixture"), from);
-    expect(handshakes).toBe(4);
+    // A header edit retains the catalog, but the next connection must authenticate with the new key.
+    for (const key of ["watch-updated-secret", "watch-test-secret"]) {
+      apiKey = key;
+      const before = handshakes;
+      from = edit(config => { config.mcpServers.fixture.headers["X-Api-Key"] = key; });
+      const list = await wait(event => event.type === "mcp.list" && event.servers.some(item =>
+        item.id === "fixture" && item.available && !item.connected && !item.connecting), from);
+      if (list.type !== "mcp.list") throw new Error("missing MCP catalog");
+      const { id, name, url, transport, headers } = list.servers.find(item => item.id === "fixture")!;
+      expect(handshakes).toBe(before);
+      expect(credentials.get("mcp.env:fixture/header-x-api-key")).toBe(key);
+      expect(readFileSync(settings, "utf8")).not.toContain(key);
+      expect(JSON.stringify(events)).not.toContain(key);
+      await request({ type: "mcp.connect", requestId: crypto.randomUUID(), config: { id, name, url, transport, headers } }, "mcp.connected");
+      expect(handshakes).toBe(before + 1);
+    }
 
     from = edit(config => {
       config.models["local/example"] = { provider: "local", model: "example", apiType: "openai-compatible", baseUrl: `http://127.0.0.1:${server.port}/v1`, autoMetadata: false };
@@ -114,6 +118,8 @@ test("external atomic saves reload MCP, models, permissions, parameters, skills 
     await wait(event => event.type === "pong" && event.compaction?.compactionThreshold === 75 && !event.compaction.autoCompactionEnabled, from);
     await wait(event => event.type === "subagent.list" && event.config.runtime.maxConcurrent === 3, from);
     await wait(event => event.type === "memory.state" && event.state.enabled && event.state.modelId === "local/example", from);
+    from = edit(config => { config.preferences["memory.thinking"] = "low"; });
+    await wait(event => event.type === "memory.state" && event.state.modelId === "local/example" && event.state.thinking === "low", from);
 
     const skill = path.join(data, "skills", "installed", "live-skill", "SKILL.md");
     mkdirSync(path.dirname(skill), { recursive: true });

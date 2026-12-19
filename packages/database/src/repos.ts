@@ -184,16 +184,34 @@ export class MessageRepo {
     return this.displayRows().where(eq(messages.sessionId, sessionId)).orderBy(messages.createdAt, sql`rowid`).all();
   }
 
-  displayPage(sessionId: string, limit: number, beforeMessageId?: string) {
+  displayPage(sessionId: string, limit: number, beforeMessageId?: string, byteBudget?: number) {
     const anchor = beforeMessageId && this.db.select({ at: messages.createdAt, rowid: sql<number>`rowid` }).from(messages)
       .where(and(eq(messages.sessionId, sessionId), eq(messages.id, beforeMessageId))).get();
     if (beforeMessageId && !anchor) throw new Error("History anchor not found in session");
-    const rows = this.displayRows().where(and(eq(messages.sessionId, sessionId),
-      anchor ? sql`(${messages.createdAt}, rowid) < (${anchor.at}, ${anchor.rowid})` : undefined))
-      .orderBy(desc(messages.createdAt), sql`rowid DESC`).limit(limit + 1).all();
-    const hasMore = rows.length > limit;
-    if (hasMore) rows.pop();
-    return { rows: rows.reverse(), hasMore };
+    const range = and(eq(messages.sessionId, sessionId),
+      anchor ? sql`(${messages.createdAt}, rowid) < (${anchor.at}, ${anchor.rowid})` : undefined);
+    const order = [desc(messages.createdAt), sql`rowid DESC`];
+    if (!byteBudget) {
+      const rows = this.displayRows().where(range).orderBy(...order).limit(limit + 1).all();
+      return { rows: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
+    }
+    // SQLite reads octet_length(column) from record headers without fetching overflow pages.
+    const sizes = this.db.select({ role: messages.role, run: messages.runId,
+      bytes: sql<number>`octet_length(${messages.content}) + coalesce(octet_length(${messages.parts}),0) + coalesce(octet_length(${messages.attachments}),0)`,
+    }).from(messages).where(range).orderBy(...order).limit(limit + 1).all();
+    let count = 0, bytes = 0, hasAnswer = false;
+    for (const row of sizes) {
+      if (count === limit) break;
+      // Keep the latest answer and its input together, even when a single turn exceeds the soft budget.
+      const previous = sizes[count - 1];
+      const sameTurn = row.run ? row.run === previous?.run : row.role === "user" && previous?.role === "assistant";
+      if (count && !sameTurn && bytes + row.bytes > byteBudget && (hasAnswer || row.role !== "assistant")) break;
+      hasAnswer ||= row.role === "assistant";
+      bytes += row.bytes;
+      count++;
+    }
+    const rows = this.displayRows().where(range).orderBy(...order).limit(count).all();
+    return { rows: rows.reverse(), hasMore: sizes.length > count };
   }
 
   /** 仅读取消息轻量元数据（不含 parts 与 raw_message），用于边界定位与去重检查。 */
@@ -795,16 +813,20 @@ export class ToolCallRepo {
     return this.db.select().from(toolCalls).where(eq(toolCalls.runId, runId)).orderBy(toolCalls.startedAt).all();
   }
 
-  listBySession(sessionId: string, runIds?: string[]) {
+  listBySession(sessionId: string, runIds?: string[], display?: { childIds: string[]; coveredIds: string[] }) {
+    const child = display?.childIds.length ? sql`${toolCalls.runId} IN (SELECT value FROM json_each(${JSON.stringify(display.childIds)}))` : undefined;
+    const covered = display?.coveredIds.length && sql`${toolCalls.parentToolCallId} IS NULL AND ${toolCalls.serverOperation} IS NULL
+      AND ${toolCalls.id} IN (SELECT value FROM json_each(${JSON.stringify(display.coveredIds)}))`;
     return this.db.select({
       id: toolCalls.id, runId: toolCalls.runId, toolName: toolCalls.toolName,
       parentToolCallId: toolCalls.parentToolCallId, serverOperation: toolCalls.serverOperation,
-      arguments: toolCalls.arguments, resultSummary: toolCalls.resultSummary,
+      arguments: covered ? sql<string | null>`CASE WHEN ${covered} THEN NULL ELSE ${toolCalls.arguments} END` : toolCalls.arguments,
+      resultSummary: covered ? sql<string | null>`CASE WHEN ${covered} THEN NULL ELSE ${toolCalls.resultSummary} END` : toolCalls.resultSummary,
       status: toolCalls.status, startedAt: toolCalls.startedAt, completedAt: toolCalls.completedAt, durationMs: toolCalls.durationMs,
-    }).from(toolCalls).where(runIds
+    }).from(toolCalls).where(and(child ? sql`(NOT (${child}) OR ${toolCalls.toolName} GLOB 'server_*')` : undefined, runIds
       ? sql`${toolCalls.runId} IN (SELECT value FROM json_each(${JSON.stringify(runIds)})) AND EXISTS
           (SELECT 1 FROM runs r WHERE r.id = ${toolCalls.runId} AND r.session_id = ${sessionId})`
-      : inArray(toolCalls.runId, this.db.select({ id: runs.id }).from(runs).where(eq(runs.sessionId, sessionId))))
+      : inArray(toolCalls.runId, this.db.select({ id: runs.id }).from(runs).where(eq(runs.sessionId, sessionId)))))
       .orderBy(toolCalls.startedAt).all();
   }
 

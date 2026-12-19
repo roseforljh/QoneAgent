@@ -63,11 +63,12 @@ export function subagentInfoFromRows(
   row: NonNullable<ReturnType<SubagentRunRepo["get"]>>,
   run: NonNullable<ReturnType<RunRepo["get"]>>,
   children: string[], messages: ReturnType<SubagentRunRepo["listMessages"]>,
-  streams: TextChunkBuffers, liveParts?: AssistantMessagePart[],
+  streams: TextChunkBuffers, liveParts?: AssistantMessagePart[], paged = false,
 ): SubagentRunInfo {
   const { runId } = row;
   const parts = liveParts ?? JSON.parse(row.parts) as AssistantMessagePart[];
-  const tools = new Map(parts.flatMap((part) => part.type === "tool-call" ? [[part.toolCallId, part] as const] : []));
+  // Paged clients join saved messages with the run's tools after IPC, not before JSON encoding.
+  const tools = paged ? undefined : new Map(parts.flatMap((part) => part.type === "tool-call" ? [[part.toolCallId, part] as const] : []));
   return {
     id: runId, parentSessionId: row.parentSessionId, parentRunId: row.parentRunId,
     parentSubagentId: row.parentSubagentId ?? undefined, depth: row.depth ?? 0,
@@ -98,7 +99,7 @@ export function subagentInfoFromRows(
       internal: message.sequence !== 0 && message.role === "user" && Boolean(message.rawMessage),
       communication: readCommunication(message),
       parts: message.parts ? (JSON.parse(message.parts) as AssistantMessagePart[]).map(part => part.type === "tool-call"
-        ? tools.get(part.toolCallId) ?? part : part) : undefined,
+        ? tools?.get(part.toolCallId) ?? part : part) : undefined,
       createdAt: message.createdAt,
     })),
   };

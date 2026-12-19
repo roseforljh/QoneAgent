@@ -60,6 +60,28 @@ test("history projects only page runs and their descendants, preserving live par
   } finally { closeDb(db); }
 });
 
+test("paged snapshots send tool results once, keeping uncovered, nested and server records intact", () => {
+  const services = fixture();
+  const { db, runRepo, sessionId, child, toolCallRepo, subagentRunRepo } = services;
+  try {
+    const root = runRepo.create(sessionId), worker = child(root.id, "child");
+    const part = { type: "tool-call", toolName: "read", toolCallId: "read", args: {}, messageSequence: 1 } as const;
+    subagentRunRepo.appendMessage(worker, "assistant", "part", [part]);
+    subagentRunRepo.save(worker, "part", [{ ...part, result: "only-once" }]);
+    const covered = toolCallRepo.start(root.id, "read", {}, "read");
+    const nested = toolCallRepo.start(root.id, "read", {}, "nested", "parent");
+    const server = toolCallRepo.start(root.id, "server_exec", {}, "host");
+    toolCallRepo.setServerOperation(server.id, { serverId: "id", serverName: "server" });
+    const other = toolCallRepo.start(root.id, "read", {}, "other");
+    for (const call of [covered, nested, server, other]) toolCallRepo.finish(call.id, "success", "output");
+    const page = historyRelated(services as Parameters<typeof historyRelated>[0], sessionId, [root], [covered.id, nested.id, server.id]);
+    expect(JSON.stringify(page).split("only-once")).toHaveLength(2);
+    expect(page.toolCalls.find(t => t.id === covered.id)).toMatchObject({ arguments: undefined, resultSummary: undefined });
+    for (const call of [nested, server, other]) expect(page.toolCalls.find(t => t.id === call.id)?.resultSummary).toContain("output");
+    expect(toolCallRepo.listBySession(sessionId).find(t => t.id === covered.id)?.resultSummary).toContain("output");
+  } finally { closeDb(db); }
+});
+
 test("single subagent updates read direct children without reloading the session", () => {
   const { db, runRepo, subagentRunRepo, subagentStreams, sessionId, child } = fixture();
   try {

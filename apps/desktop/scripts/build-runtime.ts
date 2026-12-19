@@ -53,6 +53,12 @@ async function runtimeOptions(outfile: string): Promise<BuildOptions> {
       if (dir === path.dirname(dir)) throw new Error(`Could not find package root for ${name} from ${entry}`);
     }
   }
+  if (process.platform === "win32" && process.arch === "x64") {
+    const addon = "sherpa-onnx-win-x64/sherpa-onnx.node";
+    const dest = path.dirname(outfile);
+    await cp(Bun.resolveSync(addon, path.dirname(runtimeEntry)), path.join(dest, "node_modules", addon));
+    await cp(path.join(path.dirname(runtimeEntry), "voice/sherpa-worker.cjs"), path.join(dest, "sherpa-worker.cjs"));
+  }
   return { ...options, outfile };
 }
 

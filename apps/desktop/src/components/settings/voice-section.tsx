@@ -1,21 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Cpu, Download, LoaderCircle, Mic, Plus, Settings2, Square, Trash2 } from "lucide-react";
+import { Check, Cpu, Download, FolderOpen, LoaderCircle, Mic, Plus, Settings2, Square, Trash2 } from "lucide-react";
+import { invoke, isDesktop } from "../../lib/desktop-bridge";
 import {
   LOCAL_WHISPER_BACKEND_SPECS,
   LOCAL_WHISPER_MODELS,
   VOICE_LANGUAGE_OPTIONS,
+  localModelSpecById,
   voicePresetById,
   type LocalWhisperBackend,
   type LocalWhisperMirror,
   type LocalWhisperModelId,
   type VoiceConfigInfo,
+  type VoiceLocalInstalledEngineItem,
+  type VoiceLocalInstalledModelItem,
   type VoiceProviderProfile,
 } from "@qone/protocol";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
-import { ScrollingWaveformRenderer, VoiceRecorder } from "../../lib/voice-audio";
+import { encodeRecordedChunks, ScrollingWaveformRenderer, VoiceRecorder } from "../../lib/voice-audio";
 import { normalizeMicError } from "../assistant-ui/composer-dictation";
 import {
   cancelLocalWhisperInstall,
+  deleteLocalWhisperEngine,
   deleteLocalWhisperModel,
   installLocalWhisper,
   requestVoiceStatus,
@@ -33,6 +38,7 @@ import "./voice-section.css";
 
 function formatBytesMB(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -112,11 +118,62 @@ export function VoiceSection() {
   };
 
   const handleDeleteLocalModel = async (modelId: LocalWhisperModelId) => {
-    const spec = LOCAL_WHISPER_MODELS.find((m) => m.id === modelId);
-    if (!await confirmDestructiveAction(t("voice.deleteLocalModelConfirm", { name: spec?.labelZh ?? modelId }))) return;
+    const spec = localModelSpecById(modelId);
+    if (!await confirmDestructiveAction(t("voice.deleteLocalModelConfirm", { name: isZh ? spec.labelZh : spec.labelEn }))) return;
     setLocalError(null);
     await deleteLocalWhisperModel(modelId).catch((err) => {
       setLocalError(err instanceof Error ? err.message : t("voice.saveFailed"));
+    });
+  };
+
+  const handleDeleteLocalEngine = async (engine: VoiceLocalInstalledEngineItem) => {
+    const label = isZh ? engine.labelZh : engine.labelEn;
+    if (!await confirmDestructiveAction(t("voice.deleteLocalEngineConfirm", { name: label }))) return;
+    setLocalError(null);
+    await deleteLocalWhisperEngine(engine.id).catch((err) => {
+      setLocalError(err instanceof Error ? err.message : t("voice.saveFailed"));
+    });
+  };
+
+  const handleOpenStorageDir = () => {
+    if (!isDesktop() || !local.modelsDir) return;
+    void invoke("shell_open_path", { path: local.modelsDir }).catch(() => undefined);
+  };
+
+  const resolveOptimalBackendForModel = (modelId: LocalWhisperModelId): LocalWhisperBackend => {
+    const targetSpec = localModelSpecById(modelId);
+    // ONNX INT8 模型在 CPU 轻量版下速度显著快于 CUDA；Whisper 大模型在有 NVIDIA 独显时优先启用推荐的 CUDA 后端。
+    if (targetSpec.engine === "sherpa") return "cpu";
+    const current = config.local.computeBackend ?? local.activeBackend ?? "cpu";
+    if (current === "cuda-12" || current === "cuda-11") return current;
+    if (local.gpu && (local.supportedBackends ?? []).includes(local.gpu.recommendedBackend)) {
+      return local.gpu.recommendedBackend;
+    }
+    return current;
+  };
+
+  const handleSelectLocalModel = (modelId: LocalWhisperModelId, enableLocal?: boolean) => {
+    const computeBackend = resolveOptimalBackendForModel(modelId);
+    void persistConfig({
+      ...config,
+      local: {
+        ...config.local,
+        ...(enableLocal ? { enabled: true } : {}),
+        modelId,
+        computeBackend,
+      },
+    });
+  };
+
+  const handleSwitchStoredModel = (modelId: LocalWhisperModelId) => {
+    handleSelectLocalModel(modelId, true);
+  };
+
+  const handleSwitchStoredEngine = (engine: VoiceLocalInstalledEngineItem) => {
+    if (!engine.backend) return;
+    void persistConfig({
+      ...config,
+      local: { ...config.local, computeBackend: engine.backend },
     });
   };
 
@@ -219,14 +276,16 @@ export function VoiceSection() {
         setTestPhase("idle");
         return;
       }
-      const recorded = recorder.stop();
-      if (recorded.durationMs < 250) {
+      const raw = recorder.stopRaw();
+      if (raw.durationMs < 250) {
         setTestError(t("voice.tooShort"));
         setTestPhase("idle");
         return;
       }
       setTestPhase("transcribing");
       setTestError(null);
+      await new Promise<void>((resolve) => { window.requestAnimationFrame(() => window.setTimeout(resolve, 0)); });
+      const recorded = encodeRecordedChunks(raw.chunks, raw.sampleRate, raw.durationMs);
       const req = transcribeVoiceAudio({ audioBase64: recorded.audioBase64, mimeType: recorded.mimeType });
       testCancelRef.current = req.cancel;
       try {
@@ -271,20 +330,61 @@ export function VoiceSection() {
   };
 
   const activeBackend: LocalWhisperBackend = config.local.computeBackend ?? local.activeBackend ?? "cpu";
-  const isGpuBackend = activeBackend === "cuda-12" || activeBackend === "cuda-11";
+  const selectedModelSpec = localModelSpecById(config.local.modelId);
+  const isSherpaModel = selectedModelSpec.engine === "sherpa";
+  const effectiveSherpaBackend: LocalWhisperBackend = activeBackend === "cuda-12" || activeBackend === "cuda-11" ? "cuda-12" : "cpu";
+  const effectiveBackend: LocalWhisperBackend = isSherpaModel ? effectiveSherpaBackend : activeBackend;
+  const isGpuBackend = effectiveBackend === "cuda-12" || effectiveBackend === "cuda-11";
   const localReady = local.binaryInstalled && local.activeModelInstalled;
-  const selectedModelSpec = LOCAL_WHISPER_MODELS.find((m) => m.id === config.local.modelId);
-  const selectedModelInstalled = local.installedModels.includes(config.local.modelId);
+  const visibleLocalModels = LOCAL_WHISPER_MODELS.filter((spec) => !spec.legacy || spec.id === config.local.modelId);
+  const installedModelItems: VoiceLocalInstalledModelItem[] = local.installedModelItems ?? [];
+  const installedEngineItems: VoiceLocalInstalledEngineItem[] = local.installedEngineItems ?? [];
+  const hasStoredFiles = installedModelItems.length > 0 || installedEngineItems.length > 0;
   const installedBackends = local.installedBackends ?? [];
   const supportedBackends = local.supportedBackends ?? ["cpu"];
-  const recommendedGpuSpec = local.gpu
-    ? LOCAL_WHISPER_BACKEND_SPECS.find((item) => item.id === local.gpu?.recommendedBackend)
+  const backendSpecsForActive = isSherpaModel
+    ? [
+        {
+          id: "cpu" as const,
+          labelZh: "CPU 轻量版（约 26 MB）",
+          labelEn: "CPU Lightweight (~26 MB)",
+          descZh: "INT8 量化模型实测首选（启用常驻热加载，Qwen3-ASR 约 1 秒出字、SenseVoice 0.2 秒出字）",
+          descEn: "Fastest for INT8 ONNX models with warm caching (~1s Qwen3-ASR, ~0.2s SenseVoice)",
+        },
+        {
+          id: "cuda-12" as const,
+          labelZh: "NVIDIA GPU (CUDA 12 · 实验性)",
+          labelEn: "NVIDIA GPU (CUDA 12 · Experimental)",
+          descZh: "ONNX Runtime CUDA 12（INT8 动态量化算子在 CUDA 上跨内存搬运开销大，实测慢于 CPU 轻量版）",
+          descEn: "ONNX Runtime CUDA 12 (Note: INT8 quantized ONNX ops are typically slower on CUDA than CPU)",
+        },
+      ]
+    : LOCAL_WHISPER_BACKEND_SPECS;
+  const recommendedGpuBackend: LocalWhisperBackend | undefined = local.gpu
+    ? (isSherpaModel ? "cpu" : local.gpu.recommendedBackend)
+    : undefined;
+  const recommendedGpuSpec = recommendedGpuBackend
+    ? backendSpecsForActive.find((item) => item.id === recommendedGpuBackend)
     : undefined;
   const canQuickSwitchGpu = Boolean(
     local.gpu
+    && !isSherpaModel
+    && recommendedGpuBackend
     && !isGpuBackend
-    && supportedBackends.includes(local.gpu.recommendedBackend),
+    && supportedBackends.includes(recommendedGpuBackend),
   );
+
+  const selectComputeBackend = (computeBackend: LocalWhisperBackend) => {
+    const switchingToGpu = computeBackend === "cuda-12" || computeBackend === "cuda-11";
+    // 切换至独显加速时，若当前模型属于入门旧版则同步升级至 Large V3 Turbo (Q5)。
+    const nextModelId: LocalWhisperModelId = switchingToGpu && (config.local.modelId === "tiny" || config.local.modelId === "base")
+      ? "large-v3-turbo-q5_0"
+      : config.local.modelId;
+    void persistConfig({
+      ...config,
+      local: { ...config.local, computeBackend, modelId: nextModelId },
+    });
+  };
 
   return (
     <>
@@ -347,10 +447,7 @@ export function VoiceSection() {
                 <button
                   type="button"
                   className="voice-mini-btn"
-                  onClick={() => void persistConfig({
-                    ...config,
-                    local: { ...config.local, computeBackend: recommendedGpuSpec.id },
-                  })}
+                  onClick={() => selectComputeBackend(recommendedGpuSpec.id)}
                 >
                   {t("voice.gpuSwitchBtn", { backend: isZh ? recommendedGpuSpec.labelZh : recommendedGpuSpec.labelEn })}
                 </button>
@@ -358,120 +455,210 @@ export function VoiceSection() {
             </div>
           )}
 
-          <div className="voice-local-grid">
-            <div className="voice-field">
-              <span className="voice-field-label">{t("voice.localBackendLabel")}</span>
-              <QoneSelect
-                value={activeBackend}
-                onChange={(value) => {
-                  const computeBackend = value as LocalWhisperBackend;
-                  void persistConfig({ ...config, local: { ...config.local, computeBackend } });
-                }}
-                options={LOCAL_WHISPER_BACKEND_SPECS.map((spec) => {
-                  const installed = installedBackends.includes(spec.id);
-                  const supported = supportedBackends.includes(spec.id);
-                  const isRecommended = local.gpu?.recommendedBackend === spec.id && supported;
-                  const tags = [
-                    installed ? t("voice.installedTag") : "",
-                    isRecommended ? t("voice.recommendedTag") : "",
-                    !supported ? t("voice.unsupportedBackendTag") : "",
-                  ].filter(Boolean);
-                  return {
-                    value: spec.id,
-                    label: `${isZh ? spec.labelZh : spec.labelEn}${tags.length ? ` · ${tags.join(" / ")}` : ""}`,
-                    description: isZh ? spec.descZh : spec.descEn,
-                  };
-                })}
-                ariaLabel={t("voice.localBackendLabel")}
-              />
+          <div className="voice-local-setup">
+            <div className="voice-local-grid">
+              <div className="voice-field">
+                <span className="voice-field-label">{t("voice.localModelLabel")}</span>
+                <QoneSelect
+                  value={config.local.modelId}
+                  onChange={(value) => handleSelectLocalModel(value as LocalWhisperModelId)}
+                  options={visibleLocalModels.map((spec) => {
+                    const installed = local.installedModels.includes(spec.id);
+                    const sizeLabel = spec.sizeMB >= 1024 ? `${(spec.sizeMB / 1024).toFixed(1)} GB` : `${spec.sizeMB} MB`;
+                    const tags = [
+                      spec.recommended ? t("voice.recommendedTag") : "",
+                      spec.gpuRecommended ? t("voice.gpuTag") : "",
+                      installed ? t("voice.installedTag") : "",
+                    ].filter(Boolean);
+                    return {
+                      value: spec.id,
+                      label: `${isZh ? spec.labelZh : spec.labelEn} (${sizeLabel})${tags.length ? ` · ${tags.join(" / ")}` : ""}`,
+                      description: isZh ? spec.descZh : spec.descEn,
+                    };
+                  })}
+                  ariaLabel={t("voice.localModelLabel")}
+                />
+              </div>
+
+              <div className="voice-field">
+                <span className="voice-field-label">{t("voice.localBackendLabel")}</span>
+                <QoneSelect
+                  value={effectiveBackend}
+                  onChange={(value) => selectComputeBackend(value as LocalWhisperBackend)}
+                  options={backendSpecsForActive.map((spec) => {
+                    const installed = installedBackends.includes(spec.id);
+                    const supported = supportedBackends.includes(spec.id);
+                    const isRecommended = recommendedGpuBackend === spec.id && supported;
+                    const tags = [
+                      installed ? t("voice.installedTag") : "",
+                      isRecommended ? t("voice.recommendedTag") : "",
+                      !supported ? t("voice.unsupportedBackendTag") : "",
+                    ].filter(Boolean);
+                    return {
+                      value: spec.id,
+                      label: `${isZh ? spec.labelZh : spec.labelEn}${tags.length ? ` · ${tags.join(" / ")}` : ""}`,
+                      description: isZh ? spec.descZh : spec.descEn,
+                    };
+                  })}
+                  ariaLabel={t("voice.localBackendLabel")}
+                />
+              </div>
+
+              {!isSherpaModel && (
+                <div className="voice-field">
+                  <span className="voice-field-label">{t("voice.localMirrorLabel")}</span>
+                  <QoneSelect
+                    value={config.local.mirror}
+                    onChange={(value) => {
+                      void persistConfig({ ...config, local: { ...config.local, mirror: value as LocalWhisperMirror } });
+                    }}
+                    options={[
+                      { value: "auto", label: t("voice.mirrorAuto") },
+                      { value: "hf-mirror", label: t("voice.mirrorHfMirror") },
+                      { value: "huggingface", label: t("voice.mirrorHuggingFace") },
+                    ]}
+                    ariaLabel={t("voice.localMirrorLabel")}
+                  />
+                </div>
+              )}
             </div>
 
-            <div className="voice-field">
-              <span className="voice-field-label">{t("voice.localModelLabel")}</span>
-              <QoneSelect
-                value={config.local.modelId}
-                onChange={(value) => {
-                  const modelId = value as LocalWhisperModelId;
-                  void persistConfig({ ...config, local: { ...config.local, modelId } });
-                }}
-                options={LOCAL_WHISPER_MODELS.map((spec) => {
-                  const installed = local.installedModels.includes(spec.id);
-                  const sizeLabel = spec.sizeMB >= 1024 ? `${(spec.sizeMB / 1024).toFixed(1)} GB` : `${spec.sizeMB} MB`;
-                  const tags = [
-                    spec.gpuRecommended ? t("voice.gpuTag") : "",
-                    installed ? t("voice.installedTag") : "",
-                  ].filter(Boolean);
-                  return {
-                    value: spec.id,
-                    label: `${isZh ? spec.labelZh : spec.labelEn} (${sizeLabel})${tags.length ? ` · ${tags.join(" / ")}` : ""}`,
-                    description: isZh ? spec.descZh : spec.descEn,
-                  };
-                })}
-                ariaLabel={t("voice.localModelLabel")}
-              />
+            {isSherpaModel && isGpuBackend && (
+              <p className="voice-local-hint">{t("voice.sherpaGpuHint")}</p>
+            )}
+            {!isSherpaModel && selectedModelSpec.gpuRecommended && !isGpuBackend && (
+              <p className="voice-local-hint">{t("voice.gpuModelCpuHint")}</p>
+            )}
+
+            <div className="voice-local-actions">
+              {local.downloading ? (
+                <button type="button" className="voice-mini-btn is-danger" onClick={() => void cancelLocalWhisperInstall()}>
+                  {t("voice.cancelDownload")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={cn("voice-mini-btn", !localReady && "is-primary")}
+                  onClick={() => void handleInstallLocal()}
+                >
+                  <Download size={13} />
+                  {localReady ? t("voice.localReverify") : t("voice.localDownloadBtn")}
+                </button>
+              )}
             </div>
 
-            <div className="voice-field">
-              <span className="voice-field-label">{t("voice.localMirrorLabel")}</span>
-              <QoneSelect
-                value={config.local.mirror}
-                onChange={(value) => {
-                  void persistConfig({ ...config, local: { ...config.local, mirror: value as LocalWhisperMirror } });
-                }}
-                options={[
-                  { value: "auto", label: t("voice.mirrorAuto") },
-                  { value: "hf-mirror", label: t("voice.mirrorHfMirror") },
-                  { value: "huggingface", label: t("voice.mirrorHuggingFace") },
-                ]}
-                ariaLabel={t("voice.localMirrorLabel")}
-              />
-            </div>
+            {progress && (
+              <div className="voice-progress-wrap" role="status">
+                <div className="voice-progress-head">
+                  <span>{progress.message || t("voice.localDownloading")}</span>
+                  <span>
+                    {progress.downloadedBytes && progress.totalBytes
+                      ? `${formatBytesMB(progress.downloadedBytes)} / ${formatBytesMB(progress.totalBytes)} (${progress.percent ?? 0}%)`
+                      : typeof progress.percent === "number" ? `${progress.percent}%` : ""}
+                  </span>
+                </div>
+                <div className="voice-progress-track">
+                  <div className="voice-progress-fill" style={{ width: `${Math.min(100, Math.max(4, progress.percent ?? 10))}%` }} />
+                </div>
+              </div>
+            )}
+
+            {localError && <p className="settings-inline-status is-error" role="alert">{localError}</p>}
           </div>
 
-          {selectedModelSpec?.gpuRecommended && !isGpuBackend && (
-            <p className="voice-local-hint">{t("voice.gpuModelCpuHint")}</p>
-          )}
-
-          <div className="voice-local-actions">
-            {local.downloading ? (
-              <button type="button" className="voice-mini-btn is-danger" onClick={() => void cancelLocalWhisperInstall()}>
-                {t("voice.cancelDownload")}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={cn("voice-mini-btn", !localReady && "is-primary")}
-                onClick={() => void handleInstallLocal()}
-              >
-                <Download size={13} />
-                {localReady ? t("voice.localReverify") : t("voice.localDownloadBtn")}
-              </button>
-            )}
-            {selectedModelInstalled && !local.downloading && (
-              <button type="button" className="voice-mini-btn is-danger" onClick={() => void handleDeleteLocalModel(config.local.modelId)}>
-                <Trash2 size={13} />
-                {t("voice.deleteModel")}
-              </button>
-            )}
-          </div>
-
-          {progress && (
-            <div className="voice-progress-wrap" role="status">
-              <div className="voice-progress-head">
-                <span>{progress.message || t("voice.localDownloading")}</span>
-                <span>
-                  {progress.downloadedBytes && progress.totalBytes
-                    ? `${formatBytesMB(progress.downloadedBytes)} / ${formatBytesMB(progress.totalBytes)} (${progress.percent ?? 0}%)`
-                    : typeof progress.percent === "number" ? `${progress.percent}%` : ""}
-                </span>
+          {hasStoredFiles && (
+            <div className="voice-storage-section" data-voice-storage-manager>
+              <div className="voice-storage-head">
+                <div className="voice-storage-head-left">
+                  <span className="voice-storage-title">{t("voice.storageTitle")}</span>
+                  <span className="voice-badge">{installedModelItems.length + installedEngineItems.length}</span>
+                  {typeof local.totalStorageBytes === "number" && local.totalStorageBytes > 0 && (
+                    <span className="voice-storage-total">
+                      {t("voice.storageTotal", { size: formatBytesMB(local.totalStorageBytes) })}
+                    </span>
+                  )}
+                </div>
+                {local.modelsDir && (
+                  <button
+                    type="button"
+                    className="voice-storage-tool-btn"
+                    onClick={handleOpenStorageDir}
+                    title={local.modelsDir}
+                  >
+                    <FolderOpen size={12} />
+                    {t("voice.storageOpenFolder")}
+                  </button>
+                )}
               </div>
-              <div className="voice-progress-track">
-                <div className="voice-progress-fill" style={{ width: `${Math.min(100, Math.max(4, progress.percent ?? 10))}%` }} />
+              <div className="voice-storage-list">
+                {installedModelItems.map((item) => {
+                  const isCurrentModel = config.local.enabled && config.local.modelId === item.id;
+                  return (
+                    <div key={`model-${item.id}`} className={cn("voice-storage-row", isCurrentModel && "is-active")}>
+                      <div className="voice-storage-meta">
+                        <span className="voice-storage-tag">{t("voice.storageModelTag")}</span>
+                        <span className="voice-storage-name">{isZh ? item.labelZh : item.labelEn}</span>
+                        <span className="voice-storage-size">{formatBytesMB(item.sizeBytes)}</span>
+                      </div>
+                      <div className="voice-storage-actions">
+                        <button
+                          type="button"
+                          className={cn("voice-storage-use-btn", isCurrentModel && "is-active")}
+                          disabled={local.downloading || isCurrentModel}
+                          onClick={() => handleSwitchStoredModel(item.id)}
+                        >
+                          {isCurrentModel ? <><Check size={12} />{t("voice.inUse")}</> : t("voice.storageSwitch")}
+                        </button>
+                        <button
+                          type="button"
+                          className="voice-storage-del-btn"
+                          disabled={local.downloading}
+                          onClick={() => void handleDeleteLocalModel(item.id)}
+                        >
+                          <Trash2 size={12} />
+                          {t("common.delete")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {installedEngineItems.map((engine) => {
+                  const matchesActiveEngine = engine.engine === selectedModelSpec.engine;
+                  const isCurrentEngine = matchesActiveEngine && engine.backend === effectiveBackend;
+                  return (
+                    <div key={`engine-${engine.id}`} className={cn("voice-storage-row", isCurrentEngine && "is-active")}>
+                      <div className="voice-storage-meta">
+                        <span className="voice-storage-tag is-engine">{t("voice.storageEngineTag")}</span>
+                        <span className="voice-storage-name">{isZh ? engine.labelZh : engine.labelEn}</span>
+                        <span className="voice-storage-size">{formatBytesMB(engine.sizeBytes)}</span>
+                      </div>
+                      <div className="voice-storage-actions">
+                        {engine.backend && (
+                          <button
+                            type="button"
+                            className={cn("voice-storage-use-btn", isCurrentEngine && "is-active")}
+                            disabled={local.downloading || isCurrentEngine}
+                            onClick={() => handleSwitchStoredEngine(engine)}
+                          >
+                            {isCurrentEngine ? <><Check size={12} />{t("voice.inUse")}</> : t("voice.storageSwitch")}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="voice-storage-del-btn"
+                          disabled={local.downloading}
+                          onClick={() => void handleDeleteLocalEngine(engine)}
+                        >
+                          <Trash2 size={12} />
+                          {t("common.delete")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
-
-          {localError && <p className="settings-inline-status is-error" role="alert">{localError}</p>}
 
           <details className="voice-advanced-details">
             <summary>{t("voice.localAdvancedSummary")}</summary>

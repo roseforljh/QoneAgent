@@ -53,6 +53,7 @@ export function MemorySection({ onOpenExecution, onResumed }: { onOpenExecution:
     { id: "overview", label: t("memory.overview") },
   ];
 
+
   return (
     <>
       <SettingsPageHeader>
@@ -68,8 +69,8 @@ export function MemorySection({ onOpenExecution, onResumed }: { onOpenExecution:
       {error && <p className="memory-error" role="alert">{error}</p>}
       {!state ? <div className="memory-loading"><LoaderCircle className="animate-spin" size={18} /></div> : (
         <div className="memory-page">
-          <MemoryModelSetting modelId={state.modelId} disabled={busy}
-            onChange={(modelId) => void run({ type: "memory.model.set", modelId })} />
+          <MemoryModelSetting modelId={state.modelId} thinking={state.thinking} disabled={busy}
+            onChange={(modelId, thinking) => void run({ type: "memory.model.set", modelId, ...(thinking && { thinking }) })} />
           {!state.enabled && <p className="memory-hint">{t("memory.paused")}</p>}
           <Tabs.Root value={tab} onValueChange={(value) => setTab(value as Tab)} className="memory-tabs">
             <Tabs.List className="memory-tab-list" aria-label={t("memory.title")}>

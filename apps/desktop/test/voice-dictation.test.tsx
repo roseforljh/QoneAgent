@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createDefaultVoiceConfig } from "@qone/protocol";
@@ -32,9 +32,11 @@ for (const [key, value] of Object.entries({
 }
 
 const { createRoot } = await import("react-dom/client");
-const { AdaptiveAudioMeter, encodeWav16kMono, uint8ArrayToBase64 } = await import("../src/lib/voice-audio");
-const { _resetVoiceStateForTest } = await import("../src/lib/voice-state");
+const { AdaptiveAudioMeter, VoiceRecorder, encodeWav16kMono, resampleTo16k, uint8ArrayToBase64 } = await import("../src/lib/voice-audio");
+const { _resetVoiceStateForTest, dispatchVoiceTranscribed } = await import("../src/lib/voice-state");
+const { useStore } = await import("../src/store");
 const {
+  useComposerDictation,
   ComposerDictationBar,
   ComposerDictationButton,
   ComposerDictationErrorBanner,
@@ -108,6 +110,69 @@ test("encodeWav16kMono 生成合法 16kHz 单声道 16-bit PCM WAV 并正确重�
   expect(meter.sample(0.25, 0.02)).toBeGreaterThan(0.1);
 });
 
+test("resampleTo16k 具备低通抗混叠能力，抑制 14kHz 高频干扰并保留 1kHz 人声", () => {
+  const sr = 48_000;
+  const len = 4800; // 100ms
+  const highFreq = new Float32Array(len);
+  const voiceFreq = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    highFreq[i] = Math.sin((2 * Math.PI * 14_000 * i) / sr);
+    voiceFreq[i] = Math.sin((2 * Math.PI * 1_000 * i) / sr);
+  }
+  const rms = (arr: Float32Array) => {
+    let sum = 0;
+    // 跳过首尾短暂滤波器瞬态
+    for (let i = 64; i < arr.length - 64; i++) sum += arr[i]! * arr[i]!;
+    return Math.sqrt(sum / Math.max(1, arr.length - 128));
+  };
+  expect(rms(resampleTo16k(voiceFreq, sr))).toBeGreaterThan(0.65);
+  expect(rms(resampleTo16k(highFreq, sr))).toBeLessThan(0.05);
+});
+
+test("空转写不插入或发送，重试复用原录音而不重新开麦", async () => {
+  const config = createDefaultVoiceConfig();
+  config.soundEffects = false;
+  _resetVoiceStateForTest({ config, ready: true });
+  const start = spyOn(VoiceRecorder.prototype, "start").mockResolvedValue(undefined);
+  const stop = spyOn(VoiceRecorder.prototype, "stopRaw").mockReturnValue({
+    chunks: [new Float32Array(16000)], sampleRate: 16000, durationMs: 1000,
+  });
+  const original = useStore.getState().send;
+  const audio: string[] = [];
+  const inserted: string[] = [];
+  let controller!: ReturnType<typeof useComposerDictation>;
+  function TestComposer() {
+    controller = useComposerDictation({ onInsertText: text => inserted.push(text), onSend: () => inserted.push("sent") });
+    return <ComposerDictationButton controller={controller} />;
+  }
+  try {
+    useStore.setState({ send: async cmd => {
+      if (cmd.type === "voice.transcribe") {
+        audio.push(cmd.audioBase64);
+        dispatchVoiceTranscribed({ type: "voice.transcribed", requestId: cmd.requestId, text: audio.length === 1 ? "" : "完整内容", durationMs: 10, provider: "local", model: "qwen3-asr-0.6b" });
+      }
+      return true;
+    } });
+    await mount(<TestComposer />);
+    await act(() => controller.startDictation());
+    let pending!: Promise<void>;
+    await act(() => { pending = controller.stopDictation("insert"); });
+    await act(() => pending);
+    expect(controller.phase).toBe("retry");
+    expect(inserted).toEqual([]);
+    await act(() => controller.retryDictation());
+    expect(audio).toHaveLength(2);
+    expect(audio[1]).toBe(audio[0]);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(inserted).toEqual(["完整内容"]);
+    expect(controller.phase).toBe("idle");
+  } finally {
+    start.mockRestore();
+    stop.mockRestore();
+    useStore.setState({ send: original });
+  }
+});
+
 test("ComposerDictationButton 与 ComposerDictationBar 正确覆盖 Codex 各交互态", async () => {
   let started = 0;
   let stoppedAction = "";
@@ -140,6 +205,23 @@ test("ComposerDictationButton 与 ComposerDictationBar 正确覆盖 Codex 各交
   expect(stoppedAction).toBe("insert");
   await act(async () => { buttons[2]!.click(); });
   expect(stoppedAction).toBe("send");
+
+  // 转写中状态：正在转圈的按钮支持鼠标悬停切红叉并直接单击取消转写
+  stoppedAction = "";
+  await mount(
+    <ComposerDictationBar controller={makeController({
+      phase: "transcribing",
+      submitAction: "insert",
+      stopDictation: async (action: string) => { stoppedAction = action; },
+    })} />,
+  );
+  const busyBtn = document.querySelector<HTMLButtonElement>(".q-dictation-circle-btn.is-cancellable");
+  expect(busyBtn).not.toBeNull();
+  expect(busyBtn!.disabled).toBe(false);
+  expect(busyBtn!.querySelector(".q-dictation-busy-spinner")).not.toBeNull();
+  expect(busyBtn!.querySelector(".q-dictation-busy-cancel")).not.toBeNull();
+  await act(async () => { busyBtn!.click(); });
+  expect(stoppedAction).toBe("abort");
 
   await mount(
     <>
@@ -232,6 +314,49 @@ test("VoiceSection 检测到 NVIDIA 显卡时展示硬件加速条与满血大�
   expect(document.querySelector(".voice-gpu-banner")?.textContent).toContain("8.0 GB");
   expect(document.querySelector(".voice-gpu-banner button")?.textContent).toContain("CUDA 12.4");
   expect(document.querySelector(".voice-local-hint")).not.toBeNull();
+});
+
+test("VoiceSection 展示已下载模型与引擎的存储管理列表并支持一键删除入口", async () => {
+  const config = createDefaultVoiceConfig();
+  _resetVoiceStateForTest({
+    config,
+    local: {
+      supported: true,
+      activeEngine: "sherpa",
+      activeBackend: "cpu",
+      installedBackends: ["cuda-12"],
+      supportedBackends: ["cpu", "blas", "cuda-12", "cuda-11"],
+      binaryInstalled: true,
+      activeModelInstalled: true,
+      installedModels: ["sense-voice-small", "base"],
+      installedModelItems: [
+        { id: "sense-voice-small", engine: "sherpa", labelZh: "SenseVoice-Small (INT8)", labelEn: "SenseVoice-Small (INT8)", sizeBytes: 165_000_000 },
+        { id: "base", engine: "whisper", labelZh: "Whisper Base（旧版）", labelEn: "Whisper Base (Legacy)", sizeBytes: 147_000_000, legacy: true },
+      ],
+      installedEngineItems: [
+        { id: "sherpa:cpu", engine: "sherpa", backend: "cpu", labelZh: "sherpa-onnx 轻量引擎 (CPU)", labelEn: "sherpa-onnx Lightweight Engine (CPU)", sizeBytes: 27_000_000 },
+        { id: "sherpa:cuda-12", engine: "sherpa", backend: "cuda-12", labelZh: "sherpa-onnx NVIDIA GPU (CUDA 12)", labelEn: "sherpa-onnx NVIDIA GPU (CUDA 12)", sizeBytes: 605_000_000 },
+        { id: "whisper:cuda-12", engine: "whisper", backend: "cuda-12", labelZh: "whisper.cpp NVIDIA GPU (CUDA 12.4)", labelEn: "whisper.cpp NVIDIA GPU (CUDA 12.4)", sizeBytes: 735_000_000 },
+      ],
+      totalStorageBytes: 1_679_000_000,
+      modelsDir: "C:/voice/sherpa/models",
+      downloading: false,
+    },
+    configuredKeyProfileIds: [],
+    configuredAppKeyProfileIds: [],
+    ready: true,
+  });
+
+  await mount(<VoiceSection />);
+
+  const storageBox = document.querySelector("[data-voice-storage-manager]");
+  expect(storageBox).not.toBeNull();
+  expect(storageBox?.textContent).toContain("SenseVoice-Small");
+  expect(storageBox?.textContent).toContain("Whisper Base");
+  expect(storageBox?.textContent).toContain("CUDA 12.4");
+  expect(storageBox?.querySelector(".voice-storage-tool-btn")).not.toBeNull();
+  expect(storageBox?.querySelectorAll(".voice-storage-use-btn").length).toBe(5);
+  expect(storageBox?.querySelectorAll(".voice-storage-del-btn").length).toBe(5);
 });
 
 test("VoiceSection 全部云端服务商卡片均支持模型选择与自定义模型 ID", async () => {

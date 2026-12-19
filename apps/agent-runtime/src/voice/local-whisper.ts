@@ -18,12 +18,19 @@ import {
   type VoiceProgressInfo,
 } from "@qone/protocol";
 import { qoneDataDir, qoneTemporaryDir } from "@qone/shared";
+import {
+  disposeWhisperWarmServer,
+  disposeWhisperWarmServerIfMatches,
+  tryTranscribeWithWhisperWarmWorker,
+  warmLocalWhisperSpec,
+} from "./local-whisper-warm.js";
+
+export { disposeWhisperWarmServer };
 
 const execFileAsync = promisify(execFile);
 
 const FALLBACK_RELEASE_TAG = "b5907";
 const MIN_VALID_MODEL_BYTES = 1_000_000;
-const SIMPLIFIED_CHINESE_PROMPT = "以下是普通话的句子。";
 const BACKEND_DIR_SET = new Set<string>(LOCAL_WHISPER_BACKENDS);
 
 let cachedGpuInfo: LocalWhisperGpuInfo | null | undefined;
@@ -222,9 +229,23 @@ export async function listInstalledLocalBackends(): Promise<LocalWhisperBackend[
   return installed;
 }
 
+export async function directorySizeBytes(targetPath: string): Promise<number> {
+  const info = await stat(targetPath).catch(() => undefined);
+  if (!info) return 0;
+  if (info.isFile()) return info.size;
+  if (!info.isDirectory()) return 0;
+  const entries = await readdir(targetPath, { withFileTypes: true }).catch(() => []);
+  let total = 0;
+  for (const entry of entries) {
+    total += await directorySizeBytes(path.join(targetPath, entry.name));
+  }
+  return total;
+}
+
 export async function listInstalledLocalModels(): Promise<LocalWhisperModelId[]> {
   const installed: LocalWhisperModelId[] = [];
   for (const spec of LOCAL_WHISPER_MODELS) {
+    if (spec.engine !== "whisper") continue;
     const file = path.join(voiceWhisperModelsDir(), spec.fileName);
     try {
       const info = await stat(file);
@@ -232,6 +253,53 @@ export async function listInstalledLocalModels(): Promise<LocalWhisperModelId[]>
     } catch { /* 未下载 */ }
   }
   return installed;
+}
+
+export async function listInstalledWhisperModelItems(): Promise<Array<{ id: LocalWhisperModelId; sizeBytes: number }>> {
+  const items: Array<{ id: LocalWhisperModelId; sizeBytes: number }> = [];
+  for (const spec of LOCAL_WHISPER_MODELS) {
+    if (spec.engine !== "whisper") continue;
+    const file = path.join(voiceWhisperModelsDir(), spec.fileName);
+    const info = await stat(file).catch(() => undefined);
+    if (info?.isFile() && info.size >= MIN_VALID_MODEL_BYTES) {
+      items.push({ id: spec.id, sizeBytes: info.size });
+    }
+  }
+  return items;
+}
+
+export async function listInstalledWhisperEngineItems(): Promise<Array<{ backend: LocalWhisperBackend; sizeBytes: number }>> {
+  const items: Array<{ backend: LocalWhisperBackend; sizeBytes: number }> = [];
+  for (const backend of LOCAL_WHISPER_BACKENDS) {
+    const bin = await resolveBundledWhisperBinary(backend);
+    if (!bin) continue;
+    const dir = voiceWhisperBackendBinDir(backend);
+    let sizeBytes = await directorySizeBytes(dir);
+    if (sizeBytes === 0 && backend === "cpu") {
+      // 兼容旧版直接放在 bin/ 根目录的 CPU 文件
+      const entries = await readdir(voiceWhisperBinDir(), { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (BACKEND_DIR_SET.has(entry.name)) continue;
+        sizeBytes += await directorySizeBytes(path.join(voiceWhisperBinDir(), entry.name));
+      }
+    }
+    items.push({ backend, sizeBytes });
+  }
+  return items;
+}
+
+export async function deleteLocalWhisperEngine(backend: LocalWhisperBackend): Promise<void> {
+  disposeWhisperWarmServerIfMatches({ binaryDir: voiceWhisperBackendBinDir(backend) });
+  await rm(voiceWhisperBackendBinDir(backend), { recursive: true, force: true }).catch(() => undefined);
+  if (backend === "cpu") {
+    disposeWhisperWarmServerIfMatches({ binaryDir: voiceWhisperBinDir() });
+    // 清理旧版未分目录解压在 bin/ 根目录的 CPU 引擎文件
+    const entries = await readdir(voiceWhisperBinDir(), { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (BACKEND_DIR_SET.has(entry.name)) continue;
+      await rm(path.join(voiceWhisperBinDir(), entry.name), { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
 }
 
 export async function resolveLocalModelPath(config: VoiceLocalConfig): Promise<string | undefined> {
@@ -279,6 +347,7 @@ export async function getLocalWhisperStatus(config: VoiceLocalConfig, downloadin
 
 export async function deleteLocalWhisperModel(modelId: LocalWhisperModelId): Promise<void> {
   const file = localModelFilePath(modelId);
+  disposeWhisperWarmServerIfMatches({ modelPath: file });
   await unlink(file).catch(() => undefined);
   await unlink(`${file}.part`).catch(() => undefined);
 }
@@ -309,7 +378,7 @@ export function modelDownloadCandidates(modelId: LocalWhisperModelId, mirror: Lo
   return [hfMirror, huggingface];
 }
 
-async function downloadFileWithProgress(
+export async function downloadFileWithProgress(
   url: string,
   destination: string,
   fetchImpl: typeof fetch,
@@ -380,7 +449,7 @@ async function downloadFileWithProgress(
   }
 }
 
-async function extractArchive(archivePath: string, targetDir: string): Promise<void> {
+export async function extractArchive(archivePath: string, targetDir: string): Promise<void> {
   await mkdir(targetDir, { recursive: true });
   try {
     // Windows 10/11 与 Linux/macOS 均内置 bsdtar/tar，可直接解压 .zip 与 .tar.gz
@@ -429,20 +498,20 @@ export async function installLocalWhisper(options: InstallLocalWhisperOptions): 
     const url = await resolveEngineDownloadUrl(assetName, fetchImpl, options.signal);
     const tmpDir = await mkdtemp(path.join(qoneTemporaryDir(), "qone-whisper-bin-"));
     const archivePath = path.join(tmpDir, assetName);
-    const engineLabel = backendSpec ? `${backendSpec.labelZh}（约 ${backendSpec.engineSizeMB} MB）` : "whisper.cpp 本地引擎";
+    const engineLabel = backendSpec ? `${backendSpec.labelZh} 引擎（仅首次下载，后续换模型复用）` : "whisper.cpp 本地引擎";
     try {
-      emit({ stage: "downloading-engine", message: `正在下载 ${engineLabel}…`, percent: 5 });
+      emit({ stage: "downloading-engine", message: `1/2 正在下载 ${engineLabel}…`, percent: 0 });
       await downloadFileWithProgress(url, archivePath, fetchImpl, options.signal, (downloaded, total) => {
-        const pct = total ? Math.min(42, 5 + Math.round((downloaded / total) * 37)) : undefined;
+        const pct = total ? Math.min(99, Math.round((downloaded / total) * 100)) : undefined;
         emit({
           stage: "downloading-engine",
-          message: `正在下载 ${engineLabel}…`,
+          message: `1/2 正在下载 ${engineLabel}…`,
           percent: pct,
           downloadedBytes: downloaded,
           totalBytes: total,
         });
       });
-      emit({ stage: "extracting", message: "正在解压语音引擎…", percent: 44 });
+      emit({ stage: "extracting", message: "正在解压语音引擎…", percent: 99 });
       const binDir = voiceWhisperBackendBinDir(backend);
       await rm(binDir, { recursive: true, force: true });
       await extractArchive(archivePath, binDir);
@@ -463,12 +532,12 @@ export async function installLocalWhisper(options: InstallLocalWhisperOptions): 
     for (let i = 0; i < urls.length; i++) {
       const url = urls[i]!;
       try {
-        emit({ stage: "downloading-model", message: `正在下载 ${spec.labelZh}（约 ${spec.sizeMB} MB）…`, percent: 40 });
+        emit({ stage: "downloading-model", message: `正在下载模型 ${spec.labelZh}（约 ${spec.sizeMB} MB）…`, percent: 0 });
         await downloadFileWithProgress(url, modelDestination, fetchImpl, options.signal, (downloaded, total) => {
-          const pct = total ? Math.min(99, 40 + Math.round((downloaded / total) * 59)) : undefined;
+          const pct = total ? Math.min(99, Math.round((downloaded / total) * 100)) : undefined;
           emit({
             stage: "downloading-model",
-            message: `正在下载 ${spec.labelZh}…`,
+            message: `正在下载模型 ${spec.labelZh}…`,
             percent: pct,
             downloadedBytes: downloaded,
             totalBytes: total,
@@ -489,13 +558,44 @@ export async function installLocalWhisper(options: InstallLocalWhisperOptions): 
   emit({ stage: "done", message: "本地语音模型已就绪", percent: 100 });
 }
 
-/** 清理 whisper-cli 输出中的静音标记与多余空白。 */
+const CJK_HALFWIDTH_PUNCT: Record<string, string> = {
+  ",": "，",
+  "?": "？",
+  "!": "！",
+  ":": "：",
+  ";": "；",
+};
+
+/**
+ * 清理 whisper-cli 输出中的静音标记、多余空白，并将紧贴中文的半角标点规范为全角中文标点。
+ * 不改动英文、数字（如 1,000）与 URL（如 https://）中的半角符号。
+ */
 export function cleanWhisperOutput(raw: string): string {
   return raw
     .replace(/\[(?:BLANK_AUDIO|MUSIC|NOISE|SILENCE|INAUDIBLE|\s*音乐\s*|\s*掌声\s*)\]/gi, " ")
     .replace(/\((?:music|silence|inaudible|applause)\)/gi, " ")
     .replace(/\s+/g, " ")
+    .replace(/([\u4e00-\u9fff])\s*([,?!:;])(?=\s*[\u4e00-\u9fff]|$|\s)/g, (_, ch: string, p: string) => `${ch}${CJK_HALFWIDTH_PUNCT[p] ?? p}`)
+    .replace(/([，。？！：；])\s+(?=[\u4e00-\u9fff])/g, "$1")
     .trim();
+}
+
+/**
+ * 规范化传给 whisper-cli --prompt 的热词参数。
+ * Windows 版 whisper-cli.exe 使用 ANSI main(int, char**)，通过命令行传入非 ASCII 字符会被 CP936/ANSI 编码转换，
+ * 被 whisper.cpp 按 UTF-8 误解码为乱码字节 token，进而破坏 Whisper 标点生成与中文准确率；
+ * 因此 Windows 上仅保留纯 ASCII 术语，彻底避免向解码器注入乱码上下文。
+ */
+export function sanitizeWhisperCliPrompt(prompt: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
+  const trimmed = prompt?.trim();
+  if (!trimmed) return undefined;
+  if (platform !== "win32") return trimmed;
+  if (/^[\x20-\x7e]+$/.test(trimmed)) return trimmed;
+  const asciiTerms = trimmed
+    .split(/[,，、;；\n]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && /^[\x20-\x7e]+$/.test(part));
+  return asciiTerms.length > 0 ? asciiTerms.join(", ") : undefined;
 }
 
 export interface LocalTranscribeOptions {
@@ -506,7 +606,30 @@ export interface LocalTranscribeOptions {
   signal?: AbortSignal;
 }
 
-/** 调用本地 whisper-cli 对 16kHz WAV 音频执行离线转写。 */
+export type LocalWhisperTranscribeOptions = LocalTranscribeOptions;
+
+function resolveEffectiveLanguage(language?: string): string {
+  const lang = language?.trim();
+  return lang && lang !== "auto" ? lang.split("-")[0]!.toLowerCase() : "auto";
+}
+
+function resolveEffectiveThreads(threads?: number): number {
+  return threads ?? Math.min(8, Math.max(2, Math.floor(os.cpus().length / 2) || 2));
+}
+
+/** 静默预热已安装的本地 Whisper 模型；DLL 热服务不可用时限速预读权重缓存，不下载不改配置。 */
+export async function prewarmLocalWhisper(options: Omit<LocalWhisperTranscribeOptions, "audioBuffer">): Promise<void> {
+  if (options.signal?.aborted) return;
+  const backend = normalizeComputeBackend(options.config.computeBackend);
+  const isGpuBackend = backend === "cuda-12" || backend === "cuda-11";
+  const binaryPath = await resolveWhisperBinary(options.config.binaryPath, backend);
+  if (!binaryPath || options.signal?.aborted) return;
+  const modelPath = await resolveLocalModelPath(options.config);
+  if (!modelPath || options.signal?.aborted) return;
+  await warmLocalWhisperSpec({ binaryPath, modelPath, useGpu: isGpuBackend }, options.signal);
+}
+
+/** 调用本地 whisper（优先复用常驻 DLL stdio 热进程，否则回退 whisper-cli）对 16kHz WAV 音频执行离线转写。 */
 export async function transcribeWithLocalWhisper(options: LocalTranscribeOptions): Promise<string> {
   const backend = normalizeComputeBackend(options.config.computeBackend);
   const isGpuBackend = backend === "cuda-12" || backend === "cuda-11";
@@ -515,24 +638,32 @@ export async function transcribeWithLocalWhisper(options: LocalTranscribeOptions
   const modelPath = await resolveLocalModelPath(options.config);
   if (!modelPath) throw new Error("尚未下载选中的本地语音模型，请先在「设置 › 语音」中下载");
 
+  const effectiveLang = resolveEffectiveLanguage(options.language);
+  const threads = resolveEffectiveThreads(options.config.threads);
+
+  const warmText = await tryTranscribeWithWhisperWarmWorker({
+    binaryPath,
+    modelPath,
+    useGpu: isGpuBackend,
+    audioBuffer: options.audioBuffer,
+    language: effectiveLang,
+    prompt: options.prompt,
+    threads,
+    signal: options.signal,
+  });
+  if (warmText !== undefined) return cleanWhisperOutput(warmText);
+
   const tmpDir = await mkdtemp(path.join(qoneTemporaryDir(), "qone-whisper-run-"));
   const wavPath = path.join(tmpDir, "input.wav");
   try {
     await writeFile(wavPath, options.audioBuffer);
     const args = ["-m", modelPath, "-f", wavPath, "-nt", "-np"];
     if (!isGpuBackend) args.push("-ng");
-    const lang = options.language?.trim();
-    if (lang && lang !== "auto") {
-      args.push("-l", lang.split("-")[0]!.toLowerCase());
-    } else {
-      args.push("-l", "auto");
-    }
-    const threads = options.config.threads ?? Math.min(8, Math.max(2, Math.floor(os.cpus().length / 2) || 2));
+    args.push("-l", effectiveLang);
     args.push("-t", String(threads));
 
-    // 中文场景默认引导输出简体中文，避免 Whisper 输出繁体
-    const effectivePrompt = options.prompt?.trim()
-      || (!lang || lang === "auto" || lang.toLowerCase().startsWith("zh") ? SIMPLIFIED_CHINESE_PROMPT : "");
+    // 仅在用户主动填写热词时传 --prompt，且在 Windows 上规避 ANSI argv 非 ASCII 乱码毒化标点与识别率。
+    const effectivePrompt = sanitizeWhisperCliPrompt(options.prompt);
     if (effectivePrompt) args.push("--prompt", effectivePrompt);
 
     const stdout = await new Promise<string>((resolve, reject) => {

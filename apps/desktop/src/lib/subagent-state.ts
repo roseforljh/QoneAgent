@@ -56,7 +56,7 @@ function mergeMessages(previous: SubagentMessageInfo[] | undefined, incoming: Su
 type ToolLocation = { messageIndex: number; partIndex: number };
 const savedToolLocations = new WeakMap<SubagentMessageInfo[], ReadonlyMap<string, ToolLocation[]>>();
 
-function syncSavedTools(messages: SubagentMessageInfo[] | undefined, changed: readonly AssistantMessagePart[]) {
+export function syncSavedTools(messages: SubagentMessageInfo[] | undefined, changed: readonly AssistantMessagePart[]) {
   if (!messages?.length || !changed.some((part) => part.type === "tool-call")) return messages;
   let locations = savedToolLocations.get(messages);
   if (!locations) {

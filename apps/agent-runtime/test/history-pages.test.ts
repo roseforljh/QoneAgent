@@ -27,6 +27,28 @@ test("session pages include valid projects and side chats once, with stable ties
   } finally { closeDb(db); }
 });
 
+test("byte-limited display pages keep the latest turn, advance over oversized results and preserve every record", () => {
+  const db = openDb(":memory:");
+  try {
+    const id = new SessionRepo(db).create("history").id, messages = new MessageRepo(db);
+    for (const run of ["a", "b", "c"]) {
+      messages.add(id, "user", `ask-${run}`, run);
+      messages.addAssistant(id, `answer-${run}`, run, undefined, [{ type: "text", text: "字".repeat(4096), messageSequence: 0 }]);
+    }
+    messages.add(id, "user", "pending", "d");
+    db.$client.exec("UPDATE messages SET created_at = 1");
+    const all = messages.listForDisplay(id);
+    const tail = messages.displayPage(id, 30, undefined, 1024);
+    expect(tail.rows).toEqual(all.slice(-3));
+    expect(tail.hasMore).toBe(true);
+    const middle = messages.displayPage(id, 30, tail.rows[0]!.id, 1024);
+    const start = messages.displayPage(id, 30, middle.rows[0]!.id, 1024);
+    expect(start.hasMore).toBe(false);
+    expect([...start.rows, ...middle.rows, ...tail.rows]).toEqual(all);
+    expect(messages.displayPage(id, 30).rows).toEqual(all);
+  } finally { closeDb(db); }
+});
+
 test("display pagination preserves raw context and matches the entire ordered history across timestamp ties", () => {
   const db = openDb(":memory:");
   try {

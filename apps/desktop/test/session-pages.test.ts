@@ -18,6 +18,21 @@ beforeEach(() => {
 });
 afterEach(() => { cancelDeferredHandshakeCommands(); useStore.setState(initial, true); });
 
+test("startup refreshes a shared workspace once and restores child tool results without changing idle sidebar rows", () => {
+  useStore.setState({ currentWorkspaceId: undefined, runningSessionIds: [] });
+  emit({ type: "workspace.list", workspaces: [{ id: "ws-a", name: "A", path: "a", createdAt: 1, updatedAt: 1 }] });
+  emit({ type: "session.list", sessions: [chat("a")] });
+  for (const type of ["workspace.files", "workspace.git"]) expect(commands.filter(cmd => cmd.type === type)).toHaveLength(1);
+  const idle = useStore.getState().runningSessionIds;
+  const tool = { type: "tool-call" as const, toolName: "read", toolCallId: "t", args: {}, messageSequence: 1 };
+  const child = { id: "child", parentSessionId: "a", parentRunId: "run", toolCallId: "dispatch", depth: 1, title: "child", task: "task",
+    status: "completed" as const, startedAt: 1, content: "", parts: [{ ...tool, result: "restored" }], turnCount: 1, retryCount: 0,
+    messages: [{ id: "answer", sequence: 1, role: "assistant" as const, content: "", parts: [tool], createdAt: 2 }] };
+  emit({ type: "session.messages", requestId: latest("session.snapshot").requestId, sessionId: "a", messages: [message("1")], page: { ...page, subagents: [child] } });
+  expect(useStore.getState().subagents[0]?.messages?.[0]?.parts).toEqual(child.parts);
+  expect(useStore.getState().runningSessionIds).toBe(idle);
+});
+
 test("first page unlocks the sidebar; search can open unseen sessions, and only completion prunes", async () => {
   await useStore.getState().send({ type: "ping", requestId: "start" });
   expect(latest("ping")).toMatchObject({ historyPageSize: HISTORY_PAGE_SIZE });

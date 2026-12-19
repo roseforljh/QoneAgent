@@ -1,9 +1,6 @@
 import {
   createAgentSession,
-  createReadTool,
-  createPowerShellTool,
-  createFindTool,
-  createLsTool,
+  createReadTool, createPowerShellTool, createFindTool, createLsTool,
   SessionManager,
   SettingsManager,
   type AgentSession,
@@ -15,7 +12,8 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { retryAssistantCall, type RetryPolicy } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
-import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
+import { fitLocalMemory, localBackgroundOptions, localProvider } from "./local-llm/provider.js";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
 import { createSubagentFinalizationCheck, installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
@@ -64,6 +62,7 @@ import type { SecretInputs } from "./secret-input.js";
 import type { AntigravityAcpRuntime, AntigravityRuntimeHooks } from "./antigravity/acp-runtime.js";
 import { createAntigravityCodemodeTool } from "./antigravity/codemode-bridge.js";
 import { formatDeferredToolCatalog } from "./antigravity/deferred-tools.js";
+import { projectAntigravityForPi } from "./antigravity/history.js";
 import { readGlobalInstructions } from "./global-instructions.js";
 import { withCurrentPath } from "./tool-path.js";
 
@@ -415,6 +414,12 @@ export class PiAdapter {
     }
     for (const provider of this.modelRuntime.getRegisteredProviderIds()) if (!grouped.has(provider)) this.modelRuntime.unregisterProvider(provider);
     for (const [provider, models] of grouped) {
+      if (provider === LOCAL_LLM_PROVIDER_ID) {
+        this.modelRuntime.registerNativeProvider(localProvider(models, this.streamConfiguredModel));
+        // Native registration refreshes asynchronously; background completions read the auth snapshot immediately.
+        await this.modelRuntime.refresh({ allowNetwork: false });
+        continue;
+      }
       const resolved = await Promise.all(models.map((item) => this.modelMetadataResolver.resolve({
         provider,
         model: item.model,
@@ -655,77 +660,49 @@ export class PiAdapter {
     }
   }
 
-  async generateTitle(prompt: string, modelName?: string, signal?: AbortSignal): Promise<string> {
-    await this.modelConfigurationQueue;
-    signal?.throwIfAborted();
-    this.modelRuntime = await this.ensureModelRuntime();
-    // 优先使用当前会话选中的文本模型；仅在未指定或选中图片/音视频直出模型时回退到已认证的文本模型。
-    let model = modelName && !this.isDirectGenerationModel(modelName)
-      ? this.modelRuntime.getModel(...splitModelName(modelName))
-      : undefined;
-    if (!model) {
-      const fallback = this.configuredModelConfigs.find((config) =>
-        config.enabled && !this.isDirectGenerationModel(config.id) && this.modelRuntime!.hasConfiguredAuth(config.provider));
-      if (fallback) model = this.modelRuntime.getModel(fallback.provider, fallback.model);
-    }
-    if (!model) {
-      // Antigravity is never used here: its terms forbid running the agy harness as another app's inference backend.
-      throw new Error("no configured model available for title generation");
-    }
-    // A title is a real model request, so it lands on the statistics page as `other`; otherwise
-    // recorded tokens would not match what the provider actually billed.
-    // 标题生成关闭思考且不传 temperature（避免推理模型 400）；同时预留足够上限避免思考块或中文 JSON 被 32 token 截断。
-    const titleMaxTokens = model.maxTokens > 0 ? Math.min(1024, model.maxTokens) : 1024;
-    const timeoutSignal = AbortSignal.timeout(20_000);
-    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    let cache: CacheObservation = "unknown";
-    const response = await this.modelRuntime.completeSimple(model, {
-      systemPrompt: "Generate a concise conversation title from the user's first message in the same language as the message. Reply immediately with ONLY a raw JSON object: {\"title\":\"...\"}. No markdown fences, no explanation, never answer the user. Keep it under 8 words in English or 16 Chinese characters.",
-      messages: [{ role: "user", content: prepareTitlePrompt(prompt), timestamp: Date.now() }],
-    }, { maxTokens: titleMaxTokens, cacheRetention: "none", signal: requestSignal, onProviderStreamEvent: (data) => {
-      if (cache === "unknown" && cacheReportedIn(String(model.api), data)) cache = "reported";
-    } });
-    try {
-      const usage = usageFromResponse(model, response.usage, cache);
-      if (usage) this.hooks.usageObserved?.(undefined, usage, "other");
-    } catch { /* Telemetry must never break title generation. */ }
-    if (response.stopReason === "error" || response.stopReason === "aborted") {
-      throw new Error(response.errorMessage || "title generation request failed");
-    }
-    const raw = extractTextContent(response).trim();
-    if (!raw) throw new Error(`model returned an empty title (stopReason: ${response.stopReason})`);
-    return raw;
+  async generateTitle(prompt: string, preferredModel?: string, signal = new AbortController().signal, selection: { modelId?: string; thinking?: RunThinkingLevel } = {}): Promise<string> {
+    const system = "Generate a concise conversation title from the user's first message in the same language as the message. Reply immediately with ONLY a raw JSON object: {\"title\":\"...\"}. No markdown fences, no explanation, never answer the user. Keep it under 8 words in English or 16 Chinese characters.";
+    const result = await this.completeText(selection.modelId, preferredModel, system, prepareTitlePrompt(prompt), 1024, signal,
+      { task: "title", thinking: selection.thinking });
+    return result.text.trim();
   }
 
-  /** Tool-free memory completion; at startup, credentials may not be restored yet. */
-  async completeText(modelId: string | undefined, preferredModel: string | undefined, systemPrompt: string, prompt: string, maxTokens: number, signal: AbortSignal): Promise<{ text: string; tokens: number }> {
+  /** Tool-free calls never inherit the main conversation's cache key, system prompt or thinking override. */
+  async completeText(modelId: string | undefined, preferredModel: string | undefined, systemPrompt: string, prompt: string,
+    maxTokens: number, signal: AbortSignal, options?: { task: "memory" | "title"; thinking?: RunThinkingLevel; shrink?: (fraction: number) => string }): Promise<{ text: string; tokens: number }> {
     await this.modelConfigurationQueue;
     signal.throwIfAborted();
     const runtime = await this.ensureModelRuntime();
     const models = this.configuredModelConfigs.filter(config => supportsMemorySummary(config) && !this.isDirectGenerationModel(config.id) && runtime.hasConfiguredAuth(config.provider));
-    // An explicit selection authorizes only that provider/model for conversation history.
+    // A pinned selection never falls back to an unrelated (possibly metered) provider.
+    const preferred = preferredModel && splitModelName(preferredModel).join("/");
     const configured = modelId ? models.find(config => config.id === modelId)
-      : models.find(config => config.id === preferredModel || `${config.provider}/${config.model}` === preferredModel) ?? models[0];
+      : models.find(config => config.id === preferredModel || `${config.provider}/${config.model}` === preferred) ?? models[0];
     const model = configured && runtime.getModel(configured.provider, configured.model);
-    if (!model) {
-      // supportsMemorySummary() excludes Antigravity: background memory never runs on the agy harness.
-      throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for memory");
+    if (!model || !configured) throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for background tasks");
+    const title = options?.task === "title";
+    const local = model.provider === LOCAL_LLM_PROVIDER_ID;
+    const effort = options?.thinking && normalizeThinkingLevelForApi(options.thinking, configured.config.apiType as ProviderApiType);
+    const reasoning = model.reasoning && effort && effort !== "none" ? effort : undefined;
+    const requestOptions: SimpleStreamOptions = {
+      maxTokens: model.maxTokens > 0 ? Math.min(maxTokens, model.maxTokens) : maxTokens,
+      cacheRetention: "none", reasoning,
+      ...(local && options ? localBackgroundOptions(model, maxTokens, reasoning, title) : {}),
+    };
+    if (local && options?.shrink) {
+      prompt = await fitLocalMemory(model, systemPrompt, prompt, requestOptions, AbortSignal.any([signal, AbortSignal.timeout(90_000)]), options.shrink);
     }
-    // The same per-request rule as a chat turn: the request's own chunks mark the
-    // cache flag and the final response carries the numbers, reported once.
     let cache: CacheObservation = "unknown";
-    // Transient provider failures (dropped streams, resets) are retried like chat turns and
-    // Pi's compaction, with Pi's default policy; each attempt gets its own timeout.
-    const response = await retryAssistantCall(() => runtime.completeSimple(model, {
-      systemPrompt,
-      messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-    }, { maxTokens, cacheRetention: "none", signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]), onProviderStreamEvent: (data) => {
-      if (cache === "unknown" && cacheReportedIn(String(model.api), data)) cache = "reported";
-    } }), BACKGROUND_RETRY, signal);
+    const request = () => runtime.completeSimple(model, {
+      systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+    }, { ...requestOptions, signal: AbortSignal.any([signal, AbortSignal.timeout(local ? 180_000 : title ? 20_000 : 90_000)]),
+      onProviderStreamEvent: data => { if (cache === "unknown" && cacheReportedIn(String(model.api), data)) cache = "reported"; },
+    });
+    const response = title ? await request() : await retryAssistantCall(request, BACKGROUND_RETRY, signal);
     try {
       const usage = usageFromResponse(model, response.usage, cache);
-      if (usage) this.hooks.usageObserved?.(undefined, usage, "memory");
-    } catch { /* Telemetry must never break memory. */ }
+      if (usage) this.hooks.usageObserved?.(undefined, usage, title ? "other" : "memory");
+    } catch { /* Telemetry must never break background work. */ }
     if (response.stopReason === "error" || response.stopReason === "aborted") throw new Error(response.errorMessage || "model request failed");
     return { text: extractTextContent(response), tokens: response.usage.totalTokens || response.usage.input + response.usage.output };
   }
@@ -925,24 +902,19 @@ export class PiAdapter {
       model = modelRuntime.getModel(provider, modelId);
       if (!model) throw new Error(`configured model not found: ${modelName}`);
     }
-    const restoredMessages = isolated || freshContext ? [] : this.restoreMessages?.(sessionId, this.activeRunIds.get(sessionId)) ?? [];
-    const preparedMessages = await Promise.all(restoredMessages.map(async (message) => ({
-      ...message,
-      attachments: message.role === "user"
-        ? await materializeModelInputs(message.attachments, isGoogleGeminiApi(model?.api), model ? configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input : undefined, true)
-        : message.attachments,
-    })));
-    // 独立上下文轮次（如定时任务）使用独立缓存键，避免与所属会话抢占 prompt_cache_key。
-    const cacheSessionId = isolated?.cacheKey ?? (freshContext ? (goalRunId ?? crypto.randomUUID()) : sessionId);
-    const sessionManager = SessionManager.inMemory(
-      workspacePath,
-      undefined,
-      createPiSessionEntries(workspacePath, preparedMessages, model,
-        model ? configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input : undefined,
-        cacheSessionId),
-    );
     const sessionSettings = SettingsManager.inMemory();
     sessionSettings.applyOverrides(this.compactionOverrides());
+    const history = isolated || freshContext ? [] : this.restoreMessages?.(sessionId, this.activeRunIds.get(sessionId)) ?? [];
+    const restoredMessages = model ? projectAntigravityForPi(history,
+      sessionSettings.getCompactionKeepRecentTokens(model), Math.floor(model.contextWindow / 2)) : history;
+    const input = model ? configuredCapabilities(this.configuredModelConfigs, `${model.provider}/${model.id}`).input : undefined;
+    const preparedMessages = await Promise.all(restoredMessages.map(async (message) => message.role !== "user" ? message : {
+      ...message, attachments: await materializeModelInputs(message.attachments, isGoogleGeminiApi(model?.api), input, true),
+    }));
+    // 独立上下文轮次（如定时任务）使用独立缓存键，避免与所属会话抢占 prompt_cache_key。
+    const cacheSessionId = isolated?.cacheKey ?? (freshContext ? (goalRunId ?? crypto.randomUUID()) : sessionId);
+    const sessionManager = SessionManager.inMemory(workspacePath, undefined,
+      createPiSessionEntries(workspacePath, preparedMessages, model, input, cacheSessionId));
     // Allow Pi's longer default silence during reasoning, but time SDK progress, not HTTP bytes.
     const thinkingIdleMs = sessionSettings.getHttpIdleTimeoutMs();
     sessionSettings.applyOverrides(PI_REQUEST_OVERRIDES);

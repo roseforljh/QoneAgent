@@ -114,12 +114,14 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       services.titleControllers.get(cmd.sessionId)?.abort();
       const controller = new AbortController();
       services.titleControllers.set(cmd.sessionId, controller);
+      const selection = services.memory.modelSelection;
+      const model = selection.modelId ?? cmd.model;
       try {
-        const raw = await services.adapter.generateTitle(cmd.prompt, cmd.model, controller.signal);
+        const raw = await services.adapter.generateTitle(cmd.prompt, cmd.model, controller.signal, selection);
         const title = generatedSessionTitle(raw);
         if (!title) {
           if (!controller.signal.aborted) {
-            services.log.warn("title generation returned unusable title", { sessionId: cmd.sessionId, model: cmd.model, raw: raw.slice(0, 200) });
+            services.log.warn("title generation returned unusable title", { sessionId: cmd.sessionId, model });
           }
         } else if (!controller.signal.aborted && services.sessionRepo.get(cmd.sessionId)?.title === provisional && title !== provisional) {
           const finalInfo = services.toInfo(services.sessionRepo.rename(cmd.sessionId, title));
@@ -127,7 +129,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
           services.send({ type: "session.renamed", session: finalInfo });
         }
       } catch (error) {
-        if (!controller.signal.aborted) services.log.warn("title generation failed", { sessionId: cmd.sessionId, model: cmd.model, error: String(error) });
+        if (!controller.signal.aborted) services.log.warn("title generation failed", { sessionId: cmd.sessionId, model, error: String(error) });
       } finally {
         if (services.titleControllers.get(cmd.sessionId) === controller) services.titleControllers.delete(cmd.sessionId);
       }

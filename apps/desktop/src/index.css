@@ -227,7 +227,6 @@ html[data-native-underlay] #root { background: var(--background); }
   display: inline-flex;
   min-width: max-content;
   padding-inline-start: var(--q-sidebar-title-left-fade, 0px);
-  will-change: transform;
 }
 .q-sidebar-session-title-content {
   display: inline-block;
@@ -235,6 +234,7 @@ html[data-native-underlay] #root { background: var(--background); }
 }
 .q-sidebar-session-row:hover .q-sidebar-session-title[data-overflowing] .q-sidebar-session-title-track,
 .q-sidebar-session-row:has(:focus-visible) .q-sidebar-session-title[data-overflowing] .q-sidebar-session-title-track {
+  will-change: transform;
   animation: q-sidebar-title-scroll var(--q-sidebar-title-duration) cubic-bezier(.49, .6, .7, 1) var(--q-sidebar-title-delay) forwards;
 }
 .q-sidebar-session-row:hover .q-sidebar-session-title[data-overflowing] .q-sidebar-session-title-clip,

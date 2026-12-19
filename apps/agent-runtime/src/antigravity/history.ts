@@ -1,4 +1,7 @@
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+import { ANTIGRAVITY_PROVIDER_ID } from "@qone/protocol";
+import { buildDeterministicCompactionSnapshot } from "../session-compaction.js";
 import type { PersistedPiMessage } from "../pi-attachments.js";
 import { extractTextContent } from "../pi-message-utils.js";
 
@@ -92,6 +95,94 @@ export function estimateHistoryTokens(history: readonly PersistedPiMessage[] | u
   return total;
 }
 
+type AcpStep = AssistantMessage | ToolResultMessage;
+
+export function isAntigravitySource(message: { api?: unknown; provider?: unknown }): boolean {
+  return message.api === "antigravity-acp" || message.provider === ANTIGRAVITY_PROVIDER_ID;
+}
+
+function acpTurn(raw: unknown): raw is [AssistantMessage, ...AcpStep[]] {
+  return Array.isArray(raw) && raw[0]?.role === "assistant" && raw.every(step =>
+    step?.role === "toolResult" || (step?.role === "assistant" && isAntigravitySource(step) && Array.isArray(step.content)));
+}
+
+function historyExcerpt(text: string): string {
+  return text.length > 8_000 ? `${text.slice(0, 8_000)}\n...[truncated]` : text;
+}
+
+function acpState(steps: AcpStep[]): string {
+  const args = new Map<string, Record<string, unknown>>();
+  const toolCalls = [];
+  for (const step of steps) {
+    if (step.role === "assistant") {
+      for (const block of step.content) if (block?.type === "toolCall") args.set(block.id, block.arguments);
+    } else {
+      toolCalls.push({ toolName: step.toolName, status: step.isError ? "failed" : "success",
+        arguments: args.get(step.toolCallId) ?? null, resultSummary: step });
+    }
+  }
+  return buildDeterministicCompactionSnapshot({ toolCalls, messages: [] });
+}
+
+/** agy compacts privately. SQLite still holds every intermediate tool observation from every turn.
+ * Retain recent complete exchanges, and hand off older work as visible answers + local state.
+ * Each Pi reply freezes the preceding ACP segment so later switches leave its cached prefix intact. */
+export function projectAntigravityForPi(history: PersistedPiMessage[], recentTokens: number, budget: number): PersistedPiMessage[] {
+  const projected = history.slice();
+  let segmentStart = history.length;
+  let remaining = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const row = history[i]!;
+    if (row.compaction) break; // Pi already selected the checkpoint's retained tail.
+    if (row.role !== "assistant") continue;
+    const steps = row.rawMessage;
+    if (!acpTurn(steps)) continue;
+    if (i < segmentStart) {
+      // Keep a normal-sized ACP session verbatim, even if it exceeds Pi's post-compaction tail.
+      segmentStart = i;
+      while (segmentStart > 0) {
+        const prev = history[segmentStart - 1]!;
+        if (prev.compaction || (prev.role === "assistant" && !acpTurn(prev.rawMessage))) break;
+        segmentStart--;
+      }
+      if (estimateHistoryTokens(history.slice(segmentStart, i + 1)) <= budget) {
+        i = segmentStart;
+        continue;
+      }
+      remaining = Math.min(recentTokens, budget);
+    }
+    // Only split before an assistant when all retained results have their call, including parallel calls.
+    let cut = steps.length;
+    const pending = new Set<string>();
+    for (let j = steps.length - 1; j >= 0; j--) {
+      const step = steps[j]!;
+      remaining -= estimateRawPiMessageTokens(step);
+      if (remaining < 0) break;
+      if (step.role === "toolResult") pending.add(step.toolCallId);
+      else {
+        for (const block of step.content) if (block?.type === "toolCall") pending.delete(block.id);
+        if (!pending.size) cut = j;
+      }
+    }
+    if (!cut) continue;
+    const prefix = steps.slice(0, cut);
+    const snapshot = acpState(prefix);
+    const answer = cut === steps.length && row.content ? row.content
+      : prefix.filter(step => step.role === "assistant").map(extractTextContent).join("");
+    const tail = steps.slice(cut);
+    let text = [answer, snapshot].filter(Boolean).join("\n\n");
+    // A stopped turn can end on a tool without an answer. Don't replace it with an empty assistant.
+    if (!text && !tail.length) {
+      const last = prefix.reverse().find(step => step.role === "toolResult");
+      if (!last) { projected.splice(i, 1); continue; }
+      text = `[${last.toolName}] ${historyExcerpt(extractTextContent(last))}`;
+    }
+    if (text) tail.unshift({ ...steps[0], content: [{ type: "text", text }], stopReason: "stop" });
+    projected[i] = { ...row, rawMessage: tail };
+  }
+  return projected;
+}
+
 /** 将尚未进入当前 ACP 会话的历史对话整理为紧凑上下文块（优先保留最新轮次）。 */
 export function buildAntigravityHistoryContext(
   history: readonly PersistedPiMessage[] | undefined,
@@ -118,7 +209,7 @@ export function buildAntigravityHistoryContext(
     if (!text) continue;
     pendingEntries.push({
       roleLabel: msg.role === "user" ? "User" : "Assistant",
-      text: text.length > 8_000 ? `${text.slice(0, 8_000)}\n...[truncated]` : text,
+      text: historyExcerpt(text),
     });
   }
   if (!pendingEntries.length) return "";

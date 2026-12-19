@@ -8,8 +8,8 @@ const MAX_SNAPSHOT_BYTES = 2_048;
 export interface CompactionToolCallRecord {
   toolName: string;
   status: string;
-  arguments: string | null;
-  resultSummary: string | null;
+  arguments: string | Record<string, unknown> | null;
+  resultSummary: string | Record<string, unknown> | null;
 }
 
 export interface CompactionMessageRecord {
@@ -18,8 +18,9 @@ export interface CompactionMessageRecord {
   communication?: unknown;
 }
 
-function safeJson(raw: string | null): Record<string, unknown> | undefined {
+function safeJson(raw: string | Record<string, unknown> | null): Record<string, unknown> | undefined {
   if (!raw) return undefined;
+  if (typeof raw === "object") return raw;
   try {
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : undefined;

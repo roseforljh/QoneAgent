@@ -99,8 +99,8 @@ export interface MemoryServiceOptions {
   workspaceName?(workspaceId: string): string | undefined;
   workspaceIndex?(workspaceId?: string): Map<string, string>;
   pendingContinuation?(sessionId: string, runId: string): string | undefined;
-  modelId?(): string | undefined;
-  complete(modelId: string | undefined, signal: AbortSignal, preferredModel?: string): MemoryComplete;
+  modelSelection?(): Pick<MemoryStateInfo, "modelId" | "thinking">;
+  complete(modelId: string | undefined, signal: AbortSignal, preferredModel?: string, thinking?: MemoryStateInfo["thinking"]): MemoryComplete;
   onChange(state: MemoryStateInfo): void;
   onError(error: unknown): void;
   now?: () => number;
@@ -157,11 +157,13 @@ export class MemoryService {
   get store() { return this.options.store; }
   get enabled() { return this.options.store.settings().enabled; }
 
+  get modelSelection() { return this.options.modelSelection?.() ?? {}; }
+
   state(): MemoryStateInfo {
     const workspaces = this.options.workspaceIndex?.();
     const workspaceOf = workspaces ? (id: string) => workspaces.get(id) : this.options.workspaceOf;
     const state = this.store.state((item) => !workspaceOf || this.isLivePreference(item, workspaceOf));
-    return { ...state, modelId: this.options.modelId?.(),
+    return { ...state, ...this.modelSelection,
       summaries: state.summaries.map((summary) => ({ ...summary, workspaceId: workspaceOf?.(summary.id) })) };
   }
 
@@ -251,7 +253,8 @@ export class MemoryService {
             const version = this.store.settings().version;
             const complete: MemoryComplete = (...args) => {
               this.nextTurnAt = (this.options.now ?? Date.now)() + (this.options.consolidateIntervalMs ?? 0);
-              return this.options.complete(this.options.modelId?.(), signal, this.preferredModel)(...args);
+              const { modelId, thinking } = this.modelSelection;
+              return this.options.complete(modelId, signal, this.preferredModel, thinking)(...args);
             };
             const progress = await this.consolidator.runOnce(complete, version, signal);
             if (progress.changed && !signal.aborted) this.options.onChange(this.state());

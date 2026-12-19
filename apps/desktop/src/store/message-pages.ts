@@ -1,7 +1,7 @@
 import type { MessageInfo, RuntimeEvent, ToolCallInfo } from "@qone/protocol";
 import type { AgentState, ChatMessage, ToolCall } from "../store";
 import { alignToolCallIds } from "../lib/tool-call-alignment";
-import { mergeSubagentSnapshots, subagentActivity } from "../lib/subagent-state";
+import { mergeSubagentSnapshots, subagentActivity, syncSavedTools } from "../lib/subagent-state";
 import { sessionStore } from "../lib/session-execution-state";
 
 // 首屏与翻页按 30 条分页加载，避免长会话启动一次性解析数十 MB 历史工具输出。
@@ -87,7 +87,9 @@ function related(st: AgentState, page: NonNullable<History["page"]>, messages: C
   const visible = new Set(messages.map(m => m.runId));
   const runs = new Map(st.runs.filter(r => older || visible.has(r.id)).map(r => [r.id, r]));
   for (const run of page.runs) if (!older || !runs.has(run.id)) runs.set(run.id, run);
-  const subagents = mergeSubagentSnapshots(page.reset ? [] : st.subagents, page.subagents);
+  const subagents = mergeSubagentSnapshots(page.reset ? [] : st.subagents, page.subagents.map(run => ({
+    ...run, messages: syncSavedTools(run.messages, run.parts),
+  })));
   // Each page includes complete tool sets for its runs. Replace by run, not by
   // call ID: legacy IDs may already have been aligned with assistant parts.
   const refreshed = new Set(page.toolCalls.map(call => call.runId));

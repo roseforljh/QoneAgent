@@ -16,9 +16,17 @@ import {
   modelDownloadCandidates,
   parseNvidiaSmiOutput,
   resolveWhisperBinary,
+  sanitizeWhisperCliPrompt,
   supportedLocalBackends,
   whisperAssetName,
 } from "../src/voice/local-whisper";
+import {
+  encodeWavForSherpaWebSocket,
+  parseSherpaOfflineOutput,
+  splitQwenAsrWav,
+  sherpaAssetPattern,
+  supportedSherpaBackends,
+} from "../src/voice/local-sherpa";
 import { transcribeWithCloudProvider } from "../src/voice/providers";
 import { normalizeVoiceConfig, VoiceService } from "../src/voice/service";
 
@@ -43,7 +51,31 @@ describe("voice protocol & providers", () => {
     expect(decodeCommand(JSON.stringify({ type: "voice.config.set", requestId: "r2", config }))?.type).toBe("voice.config.set");
     expect(decodeCommand(JSON.stringify({ type: "voice.local.install", requestId: "r3", modelId: "large-v3-turbo", mirror: "hf-mirror", computeBackend: "cuda-12" }))?.type).toBe("voice.local.install");
     expect(decodeCommand(JSON.stringify({ type: "voice.local.cancel", requestId: "r4" }))?.type).toBe("voice.local.cancel");
-    expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-model", requestId: "r5", modelId: "tiny" }))?.type).toBe("voice.local.delete-model");
+    expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-model", requestId: "r5", modelId: "sense-voice-small" }))?.type).toBe("voice.local.delete-model");
+    expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-engine", requestId: "r5b", engineId: "whisper:cuda-12" }))?.type).toBe("voice.local.delete-engine");
+    expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-engine", requestId: "r5c", engineId: "sherpa:cuda-12" }))?.type).toBe("voice.local.delete-engine");
+    expect(parseSherpaOfflineOutput("", '{"text": "<|zh|><|NEUTRAL|>你好, 世界!"}')).toBe("你好，世界！");
+    expect(sherpaAssetPattern("win32", "x64", "cpu")?.suffix).toContain("win-x64");
+    expect(sherpaAssetPattern("win32", "x64", "cuda-12")?.suffix).toContain("cuda-12.x-cudnn-9.x");
+    expect(supportedSherpaBackends("win32", "x64")).toEqual(["cpu", "cuda-12"]);
+    expect(sherpaAssetPattern("darwin", "arm64")?.suffix).toContain("osx-universal2");
+    const validWav = Buffer.alloc(44 + 320);
+    validWav.write("RIFF", 0, "ascii");
+    validWav.writeUInt32LE(36 + 320, 4);
+    validWav.write("WAVEfmt ", 8, "ascii");
+    validWav.writeUInt32LE(16, 16);
+    validWav.writeUInt16LE(1, 20);
+    validWav.writeUInt16LE(1, 22);
+    validWav.writeUInt32LE(16_000, 24);
+    validWav.writeUInt32LE(32_000, 28);
+    validWav.writeUInt16LE(2, 32);
+    validWav.writeUInt16LE(16, 34);
+    validWav.write("data", 36, "ascii");
+    validWav.writeUInt32LE(320, 40);
+    const wsFrame = encodeWavForSherpaWebSocket(validWav);
+    expect(wsFrame).toBeDefined();
+    expect(wsFrame!.readInt32LE(0)).toBe(16_000);
+    expect(wsFrame!.readInt32LE(4)).toBe(640);
     expect(decodeCommand(JSON.stringify({
       type: "voice.transcribe",
       requestId: "r6",
@@ -51,6 +83,48 @@ describe("voice protocol & providers", () => {
       mimeType: "audio/wav",
     }))?.type).toBe("voice.transcribe");
     expect(decodeCommand(JSON.stringify({ type: "voice.transcribe.cancel", requestId: "r7", targetRequestId: "r6" }))?.type).toBe("voice.transcribe.cancel");
+  });
+
+  test("Qwen3-ASR splits long dictation at pauses without losing or duplicating PCM", () => {
+    const wav = Buffer.alloc(44 + 145 * 32_000, 1);
+    wav.write("RIFF", 0);
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(16000, 24);
+    wav.writeUInt32LE(32000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36);
+    wav.writeUInt32LE(wav.length - 44, 40);
+    wav.fill(0, 44 + 23 * 32000, 44 + 24 * 32000);
+    for (const seconds of [30, 30.001, 86.1, 145]) {
+      const input = Buffer.from(wav.subarray(0, 44 + Math.round(seconds * 32000)));
+      input.writeUInt32LE(input.length - 8, 4);
+      input.writeUInt32LE(input.length - 44, 40);
+      const chunks = splitQwenAsrWav(input);
+      if (seconds === 30) expect(chunks[0]).toBe(input);
+      if (seconds > 31) expect((chunks[0]!.length - 44) / 32000).toBeWithin(23, 24);
+      for (const chunk of chunks) {
+        expect(chunk.length - 44).toBeLessThanOrEqual(30 * 32000);
+        expect(chunk.readUInt32LE(4)).toBe(chunk.length - 8);
+        expect(chunk.readUInt32LE(40)).toBe(chunk.length - 44);
+      }
+      expect(Buffer.concat(chunks.map(c => c.subarray(44))).equals(input.subarray(44))).toBe(true);
+    }
+  });
+
+  test("Sherpa batches preserve order, reject missing chunks and never send Qwen's bare control prefix", () => {
+    const output = ['第一段，', '第二段。', 'Hello', 'world.'].map(text => JSON.stringify({ text })).join('\r\n');
+    expect(parseSherpaOfflineOutput(output, 'Done!', 4, true)).toBe('第一段，第二段。Hello world.');
+    expect(() => parseSherpaOfflineOutput(output, '', 5, true)).toThrow();
+    expect(() => parseSherpaOfflineOutput('{"text":"language"}', 'qwen3-asr: context_len (1135) exceeds max_total_len (1024).', 1, true)).toThrow();
+    expect(() => parseSherpaOfflineOutput('{"text":"部分内容"}', 'Result is truncated. max_new_tokens 512 is too small', 1, true)).toThrow();
+    expect(parseSherpaOfflineOutput('{"text":"你好"}\n{"text":"language"}', '', 2, true)).toBe('');
+    expect(parseSherpaOfflineOutput('{"text":"language models"}', '', 1, true)).toBe('language models');
+    expect(parseSherpaOfflineOutput('{"text":"language"}', '')).toBe('language');
   });
 
   test("adapts OpenAI gpt-4o-transcribe response_format and SiliconFlow minimal fields", async () => {
@@ -233,7 +307,10 @@ describe("voice protocol & providers", () => {
       "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
       "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
     ]);
-    expect(cleanWhisperOutput(" [BLANK_AUDIO] 你好，世界 (music)  ")).toBe("你好，世界");
+    expect(cleanWhisperOutput(" [BLANK_AUDIO] 你好, 世界? https://a.com:8080 1,000 (music)  ")).toBe("你好，世界？ https://a.com:8080 1,000");
+    expect(sanitizeWhisperCliPrompt("以下是普通话的句子。", "win32")).toBeUndefined();
+    expect(sanitizeWhisperCliPrompt("QoneAgent, 中文热词, TypeScript", "win32")).toBe("QoneAgent, TypeScript");
+    expect(sanitizeWhisperCliPrompt("QoneAgent, 中文热词", "linux")).toBe("QoneAgent, 中文热词");
 
     const normalized = normalizeVoiceConfig({
       activeProfileId: "groq",
@@ -304,6 +381,42 @@ describe("voice protocol & providers", () => {
       expect(await resolveWhisperBinary(undefined, "cuda-12")).toBe(path.join(cudaDir, cliName));
       expect(await resolveWhisperBinary(undefined, "cuda-11")).toBeUndefined();
       expect(await listInstalledLocalBackends()).toEqual(["cpu", "cuda-12"]);
+
+      // 回归校验：voice.local.install 完成后返回的 voice.status 中 downloading 必须已重置为 false。
+      const modelsDir = path.join(tmp, "voice", "whisper", "models");
+      await mkdir(modelsDir, { recursive: true });
+      await writeFile(path.join(modelsDir, "ggml-base.bin"), Buffer.alloc(1_100_000, 1));
+      const store = new Map<string, unknown>();
+      const events: RuntimeEvent[] = [];
+      const service = new VoiceService({
+        prefs: {
+          get: <T,>(k: string) => store.get(k) as T | undefined,
+          set: (k: string, v: unknown) => { store.set(k, v); },
+        } as never,
+        runtimeSecrets: new Map(),
+        requestStoredSecrets: async () => ({}),
+        send: (event) => events.push(event),
+      });
+      await service.handle({ type: "voice.local.install", requestId: "req-inst", modelId: "base", computeBackend: "cpu" });
+      const finalStatus = events.findLast((event) => event.type === "voice.status");
+      expect(finalStatus?.type).toBe("voice.status");
+      if (finalStatus?.type === "voice.status") {
+        expect(finalStatus.status.local.downloading).toBe(false);
+        expect(finalStatus.status.local.binaryInstalled).toBe(true);
+        expect(finalStatus.status.local.activeModelInstalled).toBe(true);
+        expect(finalStatus.status.local.installedModelItems?.some((item) => item.id === "base")).toBe(true);
+        expect(finalStatus.status.local.installedEngineItems?.some((item) => item.id === "whisper:cuda-12")).toBe(true);
+      }
+
+      // 回归校验：voice.local.delete-engine 与 voice.local.delete-model 可真实删除对应文件并刷新状态。
+      await service.handle({ type: "voice.local.delete-engine", requestId: "req-del-cuda", engineId: "whisper:cuda-12" });
+      await service.handle({ type: "voice.local.delete-model", requestId: "req-del-base", modelId: "base" });
+      const afterDel = events.findLast((event) => event.type === "voice.status");
+      expect(afterDel?.type).toBe("voice.status");
+      if (afterDel?.type === "voice.status") {
+        expect(afterDel.status.local.installedEngineItems?.some((item) => item.id === "whisper:cuda-12")).toBe(false);
+        expect(afterDel.status.local.installedModelItems?.some((item) => item.id === "base")).toBe(false);
+      }
     } finally {
       if (prevDataDir === undefined) delete process.env.QONE_DATA_DIR;
       else process.env.QONE_DATA_DIR = prevDataDir;

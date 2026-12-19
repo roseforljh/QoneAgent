@@ -1,49 +1,61 @@
 import { useMemo } from "react";
-import { supportsMemorySummary } from "@qone/protocol";
+import { LOCAL_LLM_PROVIDER_ID, supportsMemorySummary, type RunThinkingLevel } from "@qone/protocol";
 import { useStore } from "../../../store";
 import { useLocale } from "../../../localization";
-import { QoneSelect } from "../../ui/Select";
+import { ModelPicker } from "../../assistant-ui/model-picker";
 import { loadProviderProfiles } from "../provider-profile-store";
 
-export function MemoryModelSetting({ modelId, disabled, onChange }: {
+export function MemoryModelSetting({ modelId, thinking, disabled, onChange }: {
   modelId?: string;
+  thinking?: RunThinkingLevel;
   disabled: boolean;
-  onChange: (id: string | null) => void;
+  onChange: (id: string | null, thinking?: RunThinkingLevel) => void;
 }) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const configs = useStore(state => state.modelConfigs);
   const loaded = useStore(state => state.modelConfigsLoaded);
-  const models = useMemo(() => {
-    const providers = new Map(loadProviderProfiles().map(({ id, name }) => [id, name]));
-    return configs.filter(supportsMemorySummary).map(({ id, provider, model, config }) => {
-      const label = typeof config.displayName === "string" && config.displayName ? config.displayName : model;
-      const providerName = providers.get(provider) ?? provider;
-      return { value: id, label, description: label === model ? providerName : `${providerName} · ${model}`, providerName };
-    }).sort((a, b) => a.providerName.localeCompare(b.providerName, locale) || a.label.localeCompare(b.label, locale));
-  }, [configs, locale]);
-  const selected = models.find(model => model.value === modelId);
-  const unavailable = loaded && Boolean(modelId) && !selected;
+  const eligibleConfigs = useMemo(() => configs.filter(supportsMemorySummary), [configs]);
+  const selectedConfig = useMemo(
+    () => modelId ? eligibleConfigs.find(config => config.id === modelId) : undefined,
+    [eligibleConfigs, modelId],
+  );
+  const providerName = useMemo(() => {
+    if (!selectedConfig) return undefined;
+    return loadProviderProfiles().find(({ id }) => id === selectedConfig.provider)?.name
+      ?? (selectedConfig.provider === LOCAL_LLM_PROVIDER_ID ? t("localLlm.providerName") : selectedConfig.provider);
+  }, [selectedConfig, t]);
+  const unavailable = loaded && Boolean(modelId) && !selectedConfig;
   const label = t("memory.model");
 
   return <div className="memory-model-setting">
     <div className="memory-model-copy" title={t("memory.modelDescription")}>
       <strong>{label}</strong>
-      {selected && <span className="memory-model-provider">{selected.providerName}</span>}
+      {providerName && <span className="memory-model-provider">{providerName}</span>}
     </div>
-    <QoneSelect
-      className="memory-model-select settings-select-wrap"
-      triggerClassName="memory-model-trigger qone-select-trigger-compact settings-value-button"
-      menuClassName="settings-dropdown"
-      ariaLabel={selected ? `${label}：${selected.label} · ${selected.description}` : label}
-      value={modelId ?? ""}
-      placeholder={unavailable ? t("memory.modelChoose") : modelId}
-      options={[{ value: "", label: t("memory.modelAuto"), description: t("memory.modelAutoDescription") }, ...models]}
-      onChange={(id) => { if ((id || undefined) !== modelId) onChange(id || null); }}
-      disabled={disabled || !loaded}
-      align="end"
-    />
-    {(unavailable || loaded && !models.length) && <p className="memory-hint memory-model-hint">
-      {unavailable ? t("memory.modelUnavailable", { model: modelId ?? "" }) : t("memory.modelEmpty")}
-    </p>}
+    <ModelPicker control={{
+      modelId,
+      defaultLabel: t("memory.modelAuto"),
+      independent: true,
+      filterModel: supportsMemorySummary,
+      unavailableLabel: t("memory.modelChoose"),
+      disabled,
+      side: "bottom",
+      align: "end",
+      thinkingByModel: modelId ? { [modelId]: thinking ?? "none" } : {},
+      setModel: (id) => {
+        if (!id) {
+          if (modelId !== undefined) onChange(null);
+          return;
+        }
+        if (id !== modelId) onChange(id);
+      },
+      setThinking: (id, level) => onChange(id, level),
+    }} />
+    <p className="memory-hint memory-model-hint">
+      {unavailable ? <>
+        {t("memory.modelUnavailable", { model: modelId ?? "" })}
+        {!eligibleConfigs.length && <> <button type="button" className="memory-button" disabled={disabled} onClick={() => onChange(null)}>{t("memory.modelAuto")}</button></>}
+      </> : loaded && !eligibleConfigs.length ? t("memory.modelEmpty") : t("memory.modelDescription")}
+    </p>
   </div>;
 }

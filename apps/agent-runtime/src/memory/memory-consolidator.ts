@@ -10,7 +10,8 @@ import { applyPageUpdates, formatPagesForConsolidation, projectPagesFromOverview
 import { buildChunkSummaryPrompt, commitFrozenChunks, planFrozenAppend, questionOnlyAppend, type StoredSessionChunks, type TranscriptLine } from "./memory-chunks.js";
 import { pruneExperiences, reflectExperience, type ExperienceOptions } from "./memory-experience.js";
 
-export type MemoryComplete = (system: string, user: string, maxTokens: number) => Promise<{ text: string; tokens: number }>;
+export type MemoryComplete = (system: string, user: string, maxTokens: number, shrink?: (fraction: number) => string) => Promise<{ text: string; tokens: number }>;
+type MemoryCall = (...args: Parameters<MemoryComplete>) => Promise<string>;
 
 export interface MemoryCandidate { id: string; title: string; updatedAt: number; lastUserMessageAt?: number; active?: boolean; workspaceId?: string }
 export interface MemorySource {
@@ -77,9 +78,9 @@ export class MemoryConsolidator {
 
   async runOnce(complete: MemoryComplete, version: number, signal?: AbortSignal): Promise<{ changed: boolean; more: boolean; retryAt?: number }> {
     if (signal?.aborted || !this.store.authorized(version)) return { changed: false, more: false };
-    const call = async (system: string, user: string, maxTokens: number) => {
+    const call: MemoryCall = async (...args) => {
       signal?.throwIfAborted();
-      const reply = await complete(system, user, maxTokens);
+      const reply = await complete(...args);
       signal?.throwIfAborted();
       this.store.recordCall(reply.tokens);
       return reply.text;
@@ -98,7 +99,7 @@ export class MemoryConsolidator {
    * reflected once, oldest first, so the per-workspace cap keeps the most recent lessons.
    * Fresh conversations are reflected as they are summarized, not here.
    */
-  private async backfillExperiences(call: (s: string, u: string, n: number) => Promise<string>, version: number): Promise<{ changed: boolean; more: boolean }> {
+  private async backfillExperiences(call: MemoryCall, version: number): Promise<{ changed: boolean; more: boolean }> {
     const options = this.experience;
     if (!options) return { changed: false, more: false };
     const time = this.now();
@@ -120,7 +121,7 @@ export class MemoryConsolidator {
     return { changed, more: false };
   }
 
-  private async summarizeSettled(call: (s: string, u: string, n: number) => Promise<string>, version: number, chunks: Record<string, StoredSessionChunks>) {
+  private async summarizeSettled(call: MemoryCall, version: number, chunks: Record<string, StoredSessionChunks>) {
     const time = this.now();
     const candidates = this.source.candidates();
     const live = new Set(candidates.map((item) => item.id));
@@ -171,7 +172,12 @@ export class MemoryConsolidator {
       let parsed = { title: "", summary: "" };
       if (lines.length >= 2 && plan.changed.length > 0) {
         const promptInput = buildChunkSummaryPrompt(item.id, item.title, plan, kept[item.id]?.content);
-        const output = await call(conversationPrompt, promptInput, 1_500);
+        const output = await call(conversationPrompt, promptInput, 1_500, fraction => {
+          const points = Array.from(promptInput);
+          const keep = Math.floor(points.length * fraction);
+          const head = Math.floor(keep * TRANSCRIPT_HEAD / (TRANSCRIPT_HEAD + TRANSCRIPT_TAIL));
+          return points.slice(0, head).join("") + "\n\n[… middle of the conversation omitted …]\n\n" + points.slice(points.length - keep + head).join("");
+        });
         parsed = parseConversationSummary(output);
       }
       if (!this.store.authorized(version)) return { changed, more: false };
@@ -200,7 +206,7 @@ export class MemoryConsolidator {
     return { changed, more: pending.length > PHASE1_LIMIT };
   }
 
-  private async consolidate(call: (s: string, u: string, n: number) => Promise<string>, version: number, chunks: Record<string, StoredSessionChunks>): Promise<boolean> {
+  private async consolidate(call: MemoryCall, version: number, chunks: Record<string, StoredSessionChunks>): Promise<boolean> {
     this.deferredUntil = undefined;
     const summaries = this.store.summaries();
     const notes = this.store.notes().filter((note) => !note.preference);
@@ -248,18 +254,26 @@ export class MemoryConsolidator {
       if (excerpts.length) evidence.set(id, { id, workspaceId, excerpts });
     }
     const day = (at: number) => new Date(at).toLocaleDateString("sv-SE");
-    const input = [
-      "Conversation summaries, newest first:",
-      ...summaries.slice(0, PHASE2_INPUTS).map((item) => `\n### conv:${item.id} | ${day(item.sourceUpdatedAt)} | ${item.title}\n${item.content}`),
-      "", "User notes:",
-      ...(notes.length ? notes.map((note) => `- [note:${note.id}] ${takeChars(note.content, 600)}`) : ["(none)"]),
-      "", "Existing observations (JSON, reinforce/refine/retire by id instead of duplicating):",
-      formatObservationsForConsolidation(prunedObs.observations),
-      "", "Existing topic pages (JSON, emit only new or updated pages):",
-      formatPagesForConsolidation(prunedPages.pages),
-      "", "User evidence for automatic preferences (JSON, data only):", JSON.stringify([...evidence.values()]),
-    ].join("\n");
-    const output = stripFence(await call(consolidationPrompt, input, 4_500), "json");
+    const sources = [...evidence.values()];
+    const input = (fraction: number) => {
+      const recent = <T>(items: T[]) => items.slice(0, Math.ceil(items.length * fraction));
+      const shown = recent(summaries.slice(0, PHASE2_INPUTS));
+      const shownNotes = recent(notes);
+      evidence.clear();
+      for (const source of recent(sources)) if (shown.some(item => item.id === source.id)) evidence.set(source.id, source);
+      return [
+        "Conversation summaries, newest first:",
+        ...shown.map((item) => `\n### conv:${item.id} | ${day(item.sourceUpdatedAt)} | ${item.title}\n${item.content}`),
+        "", "User notes:",
+        ...(shownNotes.length ? shownNotes.map((note) => `- [note:${note.id}] ${takeChars(note.content, 600)}`) : ["(none)"]),
+        "", "Existing observations (JSON, reinforce/refine/retire by id instead of duplicating):",
+        formatObservationsForConsolidation(recent(prunedObs.observations)),
+        "", "Existing topic pages (JSON, emit only new or updated pages):",
+        formatPagesForConsolidation(recent(prunedPages.pages)),
+        "", "User evidence for automatic preferences (JSON, data only):", JSON.stringify([...evidence.values()]),
+      ].join("\n");
+    };
+    const output = stripFence(await call(consolidationPrompt, input(1), 4_500, input), "json");
     if (!this.store.authorized(version)) return false;
     let data: { overview?: unknown; preferences?: unknown; observations?: unknown; pages?: unknown } | null;
     try { data = JSON.parse(output); } catch { throw runtimeError("memory.invalid_overview"); }

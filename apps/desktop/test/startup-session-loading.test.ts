@@ -83,6 +83,12 @@ describe("startup & session switching optimizations", () => {
     expect(sent).toContain("browser.status");
     expect(sent).not.toContain("browser.connect");
     expect(sent).toContain("events.replay");
+    sent.length = 0;
+    scheduleDeferredHandshakeCommands({ send: cmd => sent.push(cmd.type), rid: () => "cold",
+      browserAutoReconnect: false, getReplayArgs: () => ({ afterSequence: -1 }) });
+    await Bun.sleep(15);
+    expect(sent).toContain("mcp.list");
+    expect(sent).not.toContain("events.replay");
   });
 
   test("prefetchSessionSnapshot debounces hover, skips active/cached sessions, and honors cooldown", async () => {

@@ -7,7 +7,7 @@ import { lastUserTurn } from "./lib/agent-communication";
 import { translateCurrent as t } from "./localization";
 import { localizeError } from "./lib/error-localization";
 import { invoke, listen, openUrl } from "./lib/desktop-bridge";
-import { mcpAvailable, assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, type AssistantMessagePart, type ArtifactInfo, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
+import { LOCAL_LLM_PROVIDER_ID, mcpAvailable, assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, type AssistantMessagePart, type ArtifactInfo, type CompactionMarkerInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
 import { DEFAULT_RUN_PERMISSION_MODE, saveNewSessionRunOptions, saveRunOptions, saveWorkspaceServerIds, withoutServers, withRunOptionDefaults } from "./lib/run-options";
 import { reconcileServerOptions } from "./store/server-options";
 import { sessionById } from "./lib/store-indexes";
@@ -30,6 +30,7 @@ import { applySubagentPatch, applySubagentStreaming, mergeSubagentSnapshots, sub
 import { runtimeEvents } from "./lib/runtime-event-payload";
 import { douyinRequests, releaseAllAppOpenCliRequests, releaseAppOpenCliRequest, serveDouyinBridgeRequest, serveAppOpenCliRequest } from "./store/app-bridge";
 import { restoreProviderProfilesFromModelConfigs } from "./lib/model-picker-data";
+import { syncLocalSelection } from "./lib/local-llm";
 import { settleModelConfigSave } from "./lib/model-config-save";
 import { handleFeatureEvent, resetFeatureRequests } from "./store/feature-events";
 import { isTruncatingSession } from "./lib/user-message-edit";
@@ -38,7 +39,6 @@ import { cancelDeferredHandshakeCommands, clearSessionPrefetchState, registerSes
 function subagentChange(state: AgentState, subagents: AgentState["subagents"], trackActivity: boolean): Partial<AgentState> {
   return subagents === state.subagents ? state : { subagents, ...(trackActivity ? subagentActivity(state, subagents) : {}) };
 }
-
 const rid = () => crypto.randomUUID();
 const SUBAGENTS_STORAGE_KEY = "qone-subagents";
 const CAPABILITY_ROUTING_STORAGE_KEY = "qone-capability-routing";
@@ -62,7 +62,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
   // 团队模式的全部写操作直连运行时：补齐 requestId 后经同一条运行时连接发送。
   setTeamTransport({ send: (command) => useStore.getState().send({ ...command, requestId: rid() } as RuntimeCommand) });
   registerSessionPrefetcher((sessionId) => requestSessionMessages(sessionId, true));
-
+  useStore.subscribe(syncLocalSelection);
   const pager = createSessionPager();
   let bootPrefetched = false;
   const receive = (payload: RuntimeEvent | RuntimeEvent[] | string) => {
@@ -403,7 +403,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
             }
             s.send({ type: "artifact.list", requestId: rid(), sessionId: selected.id });
           }
-          if (selected.workspaceId) eventStore.getState().refreshWorkspace(selected.workspaceId);
+          if (selected.workspaceId && selected.workspaceId !== state.currentWorkspaceId) s.refreshWorkspace(selected.workspaceId);
         }
         break;
       }
@@ -567,7 +567,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
             const pending = [...pendingAgentRuns.values()].some((request) => request.sessionId === msg.sessionId && !request.completed);
             const runningSessionIds = activeRun || pending || (st.running && st.activeRunId && !msg.runs.some((run) => run.id === st.activeRunId))
               ? st.runningSessionIds.includes(msg.sessionId) ? st.runningSessionIds : [...st.runningSessionIds, msg.sessionId]
-              : st.runningSessionIds.filter((id) => id !== msg.sessionId);
+              : st.runningSessionIds.includes(msg.sessionId) ? st.runningSessionIds.filter((id) => id !== msg.sessionId) : st.runningSessionIds;
             if (msg.sessionId !== st.currentSessionId) return { runningSessionIds };
             return {
               runningSessionIds,
@@ -622,13 +622,11 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         }
         break;
       case "workspace.list": {
-        eventStore.setState({ workspaces: msg.workspaces, workspacesLoaded: true });
-        const current = eventStore.getState().currentWorkspaceId;
+        const current = s.currentWorkspaceId;
         const selected = current && msg.workspaces.some((workspace) => workspace.id === current) ? current : msg.workspaces[0]?.id;
-        if (selected) {
-          eventStore.setState({ currentWorkspaceId: selected, workspaceLoadingId: selected, workspaceFiles: [], gitStatus: "", gitEntries: [], gitLoaded: false, openFile: undefined, gitDiffView: undefined, workspaceError: undefined });
-          eventStore.getState().refreshWorkspace(selected);
-        }
+        eventStore.setState({ workspaces: msg.workspaces, workspacesLoaded: true,
+          ...(selected ? { currentWorkspaceId: selected, workspaceLoadingId: selected, workspaceFiles: [], gitStatus: "", gitEntries: [], gitLoaded: false, openFile: undefined, gitDiffView: undefined, workspaceError: undefined } : {}) });
+        if (selected) s.refreshWorkspace(selected);
         break;
       }
       case "workspace.updated":
@@ -714,12 +712,12 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           }
           return { modelConfigs: msg.configs, modelConfigsLoaded: true, selectedModelId };
         });
-        const restoredProviders = new Set<string>();
-        for (const config of msg.configs) {
-          if (!restoredProviders.add(config.provider)) continue;
-          invoke<string | null>("secret_get", { key: `model.apiKey:${config.provider}` })
+        for (const provider of new Set(msg.configs.map(config => config.provider))) {
+          if (provider === LOCAL_LLM_PROVIDER_ID) continue;
+          const key = `model.apiKey:${provider}`;
+          invoke<string | null>("secret_get", { key })
             .then((value) => {
-              if (value) eventStore.getState().send({ type: "secret.set", requestId: rid(), key: `model.apiKey:${config.provider}`, value });
+              if (value) eventStore.getState().send({ type: "secret.set", requestId: rid(), key, value });
             })
             .catch((error) => console.error("credential restore failed", error));
         }

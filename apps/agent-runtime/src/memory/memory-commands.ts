@@ -13,12 +13,19 @@ export async function handleMemoryCommand(cmd: MemoryCommand, services: ReturnTy
       // The memory tool only exists while memory is on, so sessions rebuild their tool set.
       if (store.setEnabled(cmd.enabled)) await services.adapter.invalidateSessions();
     } else if (cmd.type === "memory.model.set") {
-      if (cmd.modelId === null) services.preferencesRepo.delete("memory.model");
-      else {
+      if (cmd.modelId !== null) {
         const model = services.modelConfigRepo.list().find(config => config.id === cmd.modelId);
         if (!model || !supportsMemorySummary(model)) throw runtimeError("memory.model_unavailable");
-        services.preferencesRepo.set("memory.model", model.id);
       }
+      // Publish the selection atomically: no stale effort when switching models or resetting to auto.
+      services.settingsFile.update<Record<string, unknown>>("preferences", (prefs = {}) => {
+        if (cmd.modelId) prefs["memory.model"] = cmd.modelId;
+        else delete prefs["memory.model"];
+        if (cmd.modelId && cmd.thinking) prefs["memory.thinking"] = cmd.thinking;
+        else delete prefs["memory.thinking"];
+        return prefs;
+      });
+      services.localLlm.refreshWarmModel();
     } else if (cmd.type === "memory.note.save") {
       const workspace = cmd.preference?.workspaceId;
       if (workspace && !services.workspaceRepo.get(workspace)) throw runtimeError("memory.workspace_unavailable");

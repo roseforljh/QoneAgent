@@ -38,8 +38,9 @@ export function validateSettings(data: Json) {
   }
   if (preferences["memory.enabled"] !== undefined && typeof preferences["memory.enabled"] !== "boolean") throw new Error("memory.enabled must be true or false");
   const memoryModel = preferences["memory.model"];
-  if (memoryModel !== undefined && !decodeCommand(JSON.stringify({ type: "memory.model.set", requestId: "settings", modelId: memoryModel }))) {
-    throw new Error("memory.model must be a configured model ID or null");
+  const thinking = preferences["memory.thinking"];
+  if ((memoryModel !== undefined || thinking !== undefined) && !decodeCommand(JSON.stringify({ type: "memory.model.set", requestId: "settings", modelId: memoryModel, thinking }))) {
+    throw new Error("Invalid memory.model or memory.thinking setting");
   }
   for (const key of ["servers.list", "servers.groups"]) {
     if (preferences[key] !== undefined && !Array.isArray(preferences[key])) throw new Error(`${key} must be an array`);

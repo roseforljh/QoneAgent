@@ -1,4 +1,4 @@
-import { connectMcp, handleOAuthComplete, handleOAuthTargetChanged, handleOAuthTokenRefreshed, registerMcp, mcpServerList, restoreMcpCredentials, requestStoredSecrets } from "./mcp-connections";
+import { batchMcpChange, connectMcp, handleOAuthComplete, handleOAuthTargetChanged, handleOAuthTokenRefreshed, registerMcp, mcpServerList, restoreMcpCredentials, requestStoredSecrets } from "./mcp-connections";
 import { installDesktopSystemProxy } from "./system-proxy";
 import { sendHistory, type HistoryWindow } from "./session-history.js";
 import { handleSessionCommand } from "./session-commands.js";
@@ -15,10 +15,11 @@ import { SideConversationService } from "./side-conversation.js";
 
 import { createLogger, EventBus, qoneDatabasePath, qoneSettingsPath, qoneStatePath, SequencedEventJournal } from "@qone/shared";
 import type { RuntimeCommand, AgentEvent, AssistantMessagePart, SessionInfo, SubagentConfigInfo, GoalInfo, MessageAttachmentInfo, MessageQuoteInfo, AgentCommunicationInfo, SessionSearchResult, McpServerInfo } from "@qone/protocol";
-import { decodeCommand, REMOVED_BUILTIN_SUBAGENT_IDS, serverOperationInfo, serverOperationCancelled, supportsMemorySummary } from "@qone/protocol";
+import { decodeCommand, LOCAL_LLM_PROVIDER_ID, REMOVED_BUILTIN_SUBAGENT_IDS, serverOperationInfo, serverOperationCancelled, supportsMemorySummary } from "@qone/protocol";
+import { LocalLlmService, RuntimeModelRepo } from "./local-llm/service.js";
 import { TeamService } from "./team/team-service.js";
 import { PiTeamTurnRunner } from "./team/team-agent-runner.js";
-import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, ExecutionUsageRepo, ExecutionIncidentRepo, ExecutionLessonRepo, GoalRepo, SubagentRunRepo, SubagentNotificationRepo, TurnRepo, WorkspaceRepo, ToolCallRepo, McpServerRepo, ModelConfigRepo, SettingsRepo, PreferencesRepo, QueueRepo, EventRepo, ArtifactRepo, PermissionRepo, SkillRepo, TeamRepo } from "@qone/database";
+import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, ExecutionUsageRepo, ExecutionIncidentRepo, ExecutionLessonRepo, GoalRepo, SubagentRunRepo, SubagentNotificationRepo, TurnRepo, WorkspaceRepo, ToolCallRepo, McpServerRepo, SettingsRepo, PreferencesRepo, QueueRepo, EventRepo, ArtifactRepo, PermissionRepo, SkillRepo, TeamRepo } from "@qone/database";
 import { McpManager } from "@qone/mcp";
 import { DEFAULT_PI_COMPACTION_PREFERENCES, normalizePiCompactionPreferences, PiAdapter, type PiCompactionPreferences } from "./pi-adapter.js";
 import { AntigravityService } from "./antigravity/service.js";
@@ -127,7 +128,7 @@ const turnRepo = new TurnRepo(db);
 const workspaceRepo = new WorkspaceRepo(db);
 const toolCallRepo = new ToolCallRepo(db);
 const mcpServerRepo = new McpServerRepo(settingsFile);
-const modelConfigRepo = new ModelConfigRepo(settingsFile);
+const modelConfigRepo = new RuntimeModelRepo(settingsFile);
 const runtimeSecrets = new Map<string, string>();
 const settingsMetadataResolver = new ModelMetadataResolver();
 const settingsRepo = new SettingsRepo(db);
@@ -156,8 +157,12 @@ const executionStats: ExecutionStats = new ExecutionStats({
 });
 const runtimeMemory: ReturnType<typeof createRuntimeMemory> = createRuntimeMemory({
   db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo, toolCallRepo,
-  modelId: () => preferencesRepo.get<string | null>("memory.model") ?? undefined,
-  complete: (modelId, signal, preferredModel) => (system, user, maxTokens) => adapter.completeText(modelId, preferredModel, system, user, maxTokens, signal),
+  modelSelection: () => ({
+    modelId: preferencesRepo.get<string | null>("memory.model") ?? undefined,
+    thinking: preferencesRepo.get("memory.thinking"),
+  }),
+  complete: (modelId, signal, preferredModel, thinking) => (system, user, maxTokens, shrink) =>
+    adapter.completeText(modelId, preferredModel, system, user, maxTokens, signal, { task: "memory", thinking, shrink }),
   onChange: (state) => send({ type: "memory.state", state }),
   onError: (error) => log.warn("memory maintenance failed", { err: String(error) }),
 });
@@ -680,6 +685,12 @@ const currentGoalForTool = (sessionId: string, goalId: string, epoch: number, ru
 const modelsReady = adapter.configureModels(modelConfigRepo.list());
 void modelsReady.catch((error) => log.warn("initial model configuration failed", { err: String(error) }));
 const ensureModelsReady = () => modelsReady.then(() => adapter.configureModels(modelConfigRepo.list()));
+const localLlm = new LocalLlmService(send, async () => {
+  const configs = modelConfigRepo.list();
+  await adapter.configureModels(configs);
+  send({ type: "model.list", configs });
+}, () => memory.modelSelection.modelId);
+process.once("exit", () => { voice.dispose(); localLlm.dispose(); });
 for (const [permission, decision] of [
   ["agent.delegate", "allow"],
   ["filesystem.write", "ask"],
@@ -724,9 +735,9 @@ const mcp = new McpManager(
     const key = `mcp.oauth:${serverId}.${kind}`;
     runtimeSecrets.delete(key);
     send({ type: "mcp.oauth.invalidated", serverId, key });
-  }, claudeMcpToken, (config, signal) => restoreMcpCredentials(config, { send, runtimeSecrets, mcp }, signal), () => {
+  }, claudeMcpToken, (config, signal) => restoreMcpCredentials(config, { send, runtimeSecrets, mcp }, signal), batchMcpChange(() => {
     send({ type: "mcp.list", servers: mcpServerList({ mcp, mcpServerRepo, pendingMcpAuthRequests }) });
-  }, {
+  }), {
     catalog: stateRepo,
     onElicitation: elicitations.ask,
     callerContext: currentToolSession,
@@ -736,7 +747,7 @@ const mcp = new McpManager(
       return decision === "allow" || (decision === "ask" && !!approved && mcp.isRegistered(approved));
     },
     onAuthTargetChanged: config => handleOAuthTargetChanged(config, { mcpServerRepo, runtimeSecrets, send }),
-    onToolsChanged: () => { void refreshCustomTools().catch(error => log.warn("MCP tool refresh failed", { err: String(error) })); },
+    onToolsChanged: batchMcpChange(() => { void refreshCustomTools().catch(error => log.warn("MCP tool refresh failed", { err: String(error) })); }),
   });
 async function releaseBrowserSession(sessionId?: string) {
   if (sessionId) {
@@ -776,9 +787,11 @@ async function initializeOptionalIntegrations() {
     log.warn("browser initialization failed", { err: String(error) });
   });
 
-  await Promise.all([...mcpServersFrom(settingsFile.read("mcpServers")), ...loadMcpConfigs()].map(async (entry: McpServerInfo) => {
+  const configured = mcpServersFrom(settingsFile.read("mcpServers"));
+  const storedIds = new Set(configured.map(server => server.id));
+  await Promise.all([...configured, ...loadMcpConfigs()].map(async (entry: McpServerInfo) => {
     if (entry.disabled) return;
-    const stored = mcpServerRepo.list().some(server => server.id === entry.id);
+    const stored = storedIds.has(entry.id);
     const subjectId = `mcp:${entry.id}`;
     permissionRepo.ensure(subjectId, "mcp.connect", "allow");
     if (permissionRepo.get(subjectId, "mcp.connect") !== "allow") return;
@@ -1031,7 +1044,7 @@ export function runtimeCommandServices() {
     toolCallRepo,
     touchSession,
     turnRepo,
-    voice,
+    voice, localLlm,
     workspaceRepo,
   };
 }
@@ -1067,13 +1080,18 @@ function startBackgroundBoot() {
   backgroundBootStarted = true;
   clearTimeout(backgroundBootTimer);
   void initializeOptionalIntegrations().catch((error) => log.error("optional integration initialization failed", { err: String(error) }))
-    .then(() => restoreModelKeys(modelConfigRepo.list().filter((config) => config.enabled).map((config) => config.provider), runtimeSecrets,
+    .then(() => restoreModelKeys(modelConfigRepo.list().filter((config) => config.enabled && config.provider !== LOCAL_LLM_PROVIDER_ID).map((config) => config.provider), runtimeSecrets,
       (keys) => requestStoredSecrets(send, "models", keys), (key, value) => adapter.setSecret(key, value),
     ).catch((error) => log.warn("stored model keys unavailable", { err: String(error) }))).then(() => {
       resumeInterruptedRuns(recoveredRuns, { sessions: sessionRepo, goals: goalRepo, busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId), continueGoal: scheduleGoalContinuation, run: runInternal, warn: (message, meta) => log.warn(message, meta) });
       schedules.start();
     });
-  void modelsReady.then(() => { antigravity.warmUp(); return memory.refresh(); }).catch(() => {});
+  const startup = localLlm.start(() => voice.prewarm());
+  void modelsReady.then(async () => {
+    antigravity.warmUp();
+    if (memory.modelSelection.modelId?.startsWith(`${LOCAL_LLM_PROVIDER_ID}/`)) await startup;
+    return memory.refresh();
+  }).catch(() => {});
 }
 const backgroundBootTimer = setTimeout(startBackgroundBoot, 150).unref();
 const stopConfigurationWatch = watchConfiguration(settingsFile, runtimeCommandServices);
@@ -1105,7 +1123,10 @@ for await (const value of process.stdin as AsyncIterable<Uint8Array>) {
   }
 }
 
+clearTimeout(backgroundBootTimer);
 antigravity.cancelLogin();
+voice.dispose();
+localLlm.dispose();
 stopConfigurationWatch();
 schedules.stop();
 memory.close();

@@ -22,7 +22,8 @@ export function boundedFetch(timeoutMs = OAUTH_FETCH_TIMEOUT_MS): FetchLike {
 /** One OAuth session per hosted MCP server. The SDK handles discovery, DCR, PKCE and refresh. */
 export class HostedMcpOAuth implements OAuthClientProvider {
   private client?: StoredOAuthClientInformation;
-  private tokenSet?: StoredOAuthTokens;
+  private tokenSet?: StoredOAuthTokens & { qone_expires_at?: number };
+  private refreshInFlight?: Promise<void>;
   private importedExpiresAt?: number;
   private discovery?: OAuthDiscoveryState;
   private verifier?: string;
@@ -75,9 +76,12 @@ export class HostedMcpOAuth implements OAuthClientProvider {
   tokens() { return this.importedExpiresAt !== undefined && this.importedExpiresAt <= Date.now() ? undefined : this.tokenSet; }
   async saveTokens(tokens: StoredOAuthTokens) {
     this.importedExpiresAt = undefined;
-    this.tokenSet = tokens;
+    // Persist the deadline, not just the lifetime: restoring a session must not reset it.
+    this.tokenSet = typeof tokens.expires_in === "number"
+      ? { ...tokens, qone_expires_at: Date.now() + tokens.expires_in * 1000 }
+      : tokens;
     this.authorizationUrl = undefined;
-    await this.persist("tokens", JSON.stringify(tokens));
+    await this.persist("tokens", JSON.stringify(this.tokenSet));
   }
   redirectToAuthorization(url: URL) {
     if (this.refreshFailure) throw this.refreshFailure;
@@ -170,21 +174,25 @@ export class HostedMcpOAuth implements OAuthClientProvider {
     return true;
   }
 
-  /** Current bearer token plus one refresh attempt when the MCP server rejects it. */
+  // A second use of a rotating refresh token can invalidate the first request's new credentials.
+  private refreshBearer() {
+    return this.refreshInFlight ??= this.begin().then(authorization => {
+      if (!authorization) return;
+      this.onAuthorizationRequired(authorization);
+      throw new McpAccountLoginRequiredError(new URL(this.serverUrl).hostname);
+    }).finally(() => { this.refreshInFlight = undefined; });
+  }
+
   bearerProvider(): AuthProvider {
     return {
       token: async () => {
-        if (!this.hasToken()) await this.refreshImported();
+        const tokens = this.tokens();
+        if (this.refreshInFlight) await this.refreshInFlight;
+        else if (tokens?.refresh_token && typeof tokens.qone_expires_at === "number" && tokens.qone_expires_at <= Date.now()) await this.refreshBearer();
+        else if (!tokens?.access_token) await this.refreshImported();
         return this.tokens()?.access_token;
       },
-      onUnauthorized: async () => {
-        const authorization = await this.begin();
-        if (authorization) {
-          // The runtime only forwards this authorization for a user-requested login.
-          this.onAuthorizationRequired(authorization);
-          throw new McpAccountLoginRequiredError(new URL(this.serverUrl).hostname);
-        }
-      },
+      onUnauthorized: () => this.refreshBearer(),
     };
   }
 }

@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import {
   createDefaultVoiceConfig,
+  localModelSpecById,
+  voiceTranscriptionTimeoutMs,
   type LocalWhisperBackend,
   type LocalWhisperMirror,
   type LocalWhisperModelId,
@@ -188,6 +190,10 @@ export function deleteLocalWhisperModel(modelId: LocalWhisperModelId): Promise<V
   return sendStatusCommand((requestId) => ({ type: "voice.local.delete-model", requestId, modelId }), 15_000);
 }
 
+export function deleteLocalWhisperEngine(engineId: string): Promise<VoiceStatusInfo> {
+  return sendStatusCommand((requestId) => ({ type: "voice.local.delete-engine", requestId, engineId }), 15_000);
+}
+
 export async function saveVoiceSecret(secretKey: string, value: string): Promise<VoiceStatusInfo> {
   const trimmed = value.trim();
   if (hasDesktopBridge()) {
@@ -214,6 +220,8 @@ export function transcribeVoiceAudio(options: {
   profileId?: string;
 }): { requestId: string; promise: Promise<VoiceTranscriptionOutcome>; cancel: () => void } {
   const requestId = crypto.randomUUID();
+  const local = snapshot.status.config.local;
+  const isQwen = (options.useLocal ?? local.enabled) && localModelSpecById(local.modelId).sherpaKind === "qwen3-asr";
   let settled = false;
   const promise = new Promise<VoiceTranscriptionOutcome>((resolve, reject) => {
     const timer = window.setTimeout(() => {
@@ -222,7 +230,7 @@ export function transcribeVoiceAudio(options: {
       pendingTranscribe.delete(requestId);
       void sendRuntime({ type: "voice.transcribe.cancel", requestId: crypto.randomUUID(), targetRequestId: requestId });
       reject(new Error(t("voice.errorTimeout")));
-    }, 120_000);
+    }, voiceTranscriptionTimeoutMs(isQwen ? options.audioBase64.length * 3 / 4 : 0));
     pendingTranscribe.set(requestId, {
       resolve: (result) => {
         if (settled) return;
@@ -278,7 +286,7 @@ export function dispatchVoiceProgress(progress: VoiceProgressInfo): void {
   const doneOrError = progress.stage === "done" || progress.stage === "error";
   setSnapshot({
     ...snapshot,
-    progress: progress.stage === "done" ? null : progress,
+    progress: doneOrError ? null : progress,
     status: {
       ...snapshot.status,
       local: { ...snapshot.status.local, downloading: !doneOrError },

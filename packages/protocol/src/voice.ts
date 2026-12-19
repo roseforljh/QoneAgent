@@ -95,22 +95,33 @@ export interface LocalWhisperGpuInfo {
   recommendedBackend: LocalWhisperBackend;
 }
 
-/** 内置本地 whisper.cpp 可选模型规格。 */
+/** 本地语音底层推理引擎类型：sherpa-onnx（轻量跨平台 ONNX）或 whisper.cpp（CPU/CUDA）。 */
+export type LocalSttEngine = "sherpa" | "whisper";
+export type LocalSherpaModelKind = "sense-voice" | "qwen3-asr" | "parakeet-tdt";
+
+/** 内置本地语音可选模型标识（含历史兼容旧档位，界面主列表仅展示精选模型）。 */
 export const LOCAL_WHISPER_MODEL_IDS = [
+  "sense-voice-small",
+  "qwen3-asr-0.6b",
+  "parakeet-tdt-0.6b-v3",
+  "large-v3-turbo-q5_0",
+  "large-v3-turbo-q8_0",
+  "large-v3",
+  // 以下为历史旧档位，已撤下主推荐列表，仅用于兼容旧配置与清理磁盘已下载文件
   "tiny",
   "base",
   "small",
   "medium-q5_0",
-  "large-v3-turbo-q5_0",
-  "large-v3-turbo-q8_0",
   "large-v3-turbo",
   "large-v3-q5_0",
-  "large-v3",
 ] as const;
 export type LocalWhisperModelId = (typeof LOCAL_WHISPER_MODEL_IDS)[number];
 
 export interface LocalWhisperModelSpec {
   id: LocalWhisperModelId;
+  engine: LocalSttEngine;
+  sherpaKind?: LocalSherpaModelKind;
+  /** whisper.cpp 对应单个 .bin 文件名；sherpa-onnx 对应官方模型归档文件名。 */
   fileName: string;
   sizeMB: number;
   gpuRecommended?: boolean;
@@ -120,101 +131,155 @@ export interface LocalWhisperModelSpec {
   descZh: string;
   descEn: string;
   recommended?: boolean;
+  /** 已撤下主列表的旧模型，仅用于兼容旧配置与在已下载存储列表中供用户删除。 */
+  legacy?: boolean;
 }
 
 export const LOCAL_WHISPER_MODELS: readonly LocalWhisperModelSpec[] = [
   {
-    id: "tiny",
-    fileName: "ggml-tiny.bin",
-    sizeMB: 74,
-    labelZh: "Whisper Tiny",
-    labelEn: "Whisper Tiny",
-    descZh: "约 74 MB · 极速轻量，低配纯 CPU 或短句听写",
-    descEn: "~74 MB · Ultra-fast and lightweight for low-end CPUs",
-  },
-  {
-    id: "base",
-    fileName: "ggml-base.bin",
-    sizeMB: 141,
-    labelZh: "Whisper Base",
-    labelEn: "Whisper Base",
-    descZh: "约 141 MB · 速度与体积均衡，大众电脑纯 CPU 默认推荐",
-    descEn: "~141 MB · Balanced speed and size (CPU default)",
+    id: "sense-voice-small",
+    engine: "sherpa",
+    sherpaKind: "sense-voice",
+    fileName: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+    sizeMB: 156,
+    labelZh: "SenseVoice-Small (INT8)",
+    labelEn: "SenseVoice-Small (INT8)",
+    descZh: "约 158 MB · 中/英/粤/日/韩极致轻快，纯 CPU 秒跑，原生标点与数字排版，低配电脑首选",
+    descEn: "~158 MB · Ultra-fast CPU model for ZH/EN/YUE/JA/KO with built-in punctuation & ITN",
     recommended: true,
   },
   {
-    id: "small",
-    fileName: "ggml-small.bin",
-    sizeMB: 465,
-    labelZh: "Whisper Small",
-    labelEn: "Whisper Small",
-    descZh: "约 465 MB · 中文与中英混说准确率明显提升，主流 CPU 可用",
-    descEn: "~465 MB · Noticeably better Chinese & mixed-language accuracy",
+    id: "qwen3-asr-0.6b",
+    engine: "sherpa",
+    sherpaKind: "qwen3-asr",
+    fileName: "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
+    sizeMB: 838,
+    labelZh: "Qwen3-ASR-0.6B (INT8)",
+    labelEn: "Qwen3-ASR-0.6B (INT8)",
+    descZh: "约 838 MB · 30 种主流语言 + 22 种中文方言，4G 以下综合最稳，口语理解与标点极准",
+    descEn: "~838 MB · 30 languages + 22 Chinese dialects, strong natural punctuation under 2 GB RAM",
   },
   {
-    id: "medium-q5_0",
-    fileName: "ggml-medium-q5_0.bin",
-    sizeMB: 514,
-    labelZh: "Whisper Medium (Q5)",
-    labelEn: "Whisper Medium (Q5)",
-    descZh: "约 514 MB · Medium 量化版，中文长句与标点更稳",
-    descEn: "~514 MB · Quantized Medium for steadier Chinese sentences",
+    id: "parakeet-tdt-0.6b-v3",
+    engine: "sherpa",
+    sherpaKind: "parakeet-tdt",
+    fileName: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+    sizeMB: 466,
+    labelZh: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+    labelEn: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+    descZh: "约 466 MB · 25 种欧洲语言/英语速度与准确率天花板，原生标点（不含中文）",
+    descEn: "~466 MB · Top accuracy & speed across 25 European languages with punctuation (non-Chinese)",
   },
   {
     id: "large-v3-turbo-q5_0",
+    engine: "whisper",
     fileName: "ggml-large-v3-turbo-q5_0.bin",
     sizeMB: 547,
     minVramGB: 2,
     labelZh: "Whisper Large V3 Turbo (Q5)",
     labelEn: "Whisper Large V3 Turbo (Q5)",
-    descZh: "约 547 MB · V3 Turbo 量化版，强 CPU 或入门显卡均衡首选",
-    descEn: "~547 MB · Quantized V3 Turbo, great on fast CPUs or entry GPUs",
+    descZh: "约 547 MB · 99+ 语种全能均衡，2 GB 显存或主流 CPU 流畅运行",
+    descEn: "~547 MB · 99+ languages balanced choice for 2 GB+ GPU or modern CPU",
   },
   {
     id: "large-v3-turbo-q8_0",
+    engine: "whisper",
     fileName: "ggml-large-v3-turbo-q8_0.bin",
     sizeMB: 834,
     gpuRecommended: true,
     minVramGB: 2,
     labelZh: "Whisper Large V3 Turbo (Q8)",
     labelEn: "Whisper Large V3 Turbo (Q8)",
-    descZh: "约 834 MB · 接近满血精度的高速版，推荐 2 GB+ 独显开启 GPU 加速",
-    descEn: "~834 MB · Near-full precision Turbo, best with 2 GB+ GPU",
-  },
-  {
-    id: "large-v3-turbo",
-    fileName: "ggml-large-v3-turbo.bin",
-    sizeMB: 1549,
-    gpuRecommended: true,
-    minVramGB: 4,
-    labelZh: "Whisper Large V3 Turbo（满血 FP16）",
-    labelEn: "Whisper Large V3 Turbo (Full FP16)",
-    descZh: "约 1.5 GB · 无损高速旗舰，中英混说与代码术语极准，推荐 4 GB+ 独显",
-    descEn: "~1.5 GB · Full FP16 Turbo for fast high-accuracy GPU inference (4 GB+ VRAM)",
-  },
-  {
-    id: "large-v3-q5_0",
-    fileName: "ggml-large-v3-q5_0.bin",
-    sizeMB: 1031,
-    gpuRecommended: true,
-    minVramGB: 4,
-    labelZh: "Whisper Large V3 (Q5)",
-    labelEn: "Whisper Large V3 (Q5)",
-    descZh: "约 1.0 GB · 完整 Large V3 量化版，口音与生僻词抗噪强，推荐 4 GB+ 独显",
-    descEn: "~1.0 GB · Quantized Large V3 with strong accent robustness (4 GB+ VRAM)",
+    descZh: "约 834 MB · 99+ 语种高精度高速版，推荐 2 GB+ 独显开启 CUDA 加速",
+    descEn: "~834 MB · High-precision fast Turbo for 2 GB+ NVIDIA GPU",
   },
   {
     id: "large-v3",
+    engine: "whisper",
     fileName: "ggml-large-v3.bin",
     sizeMB: 2952,
     gpuRecommended: true,
     minVramGB: 6,
     labelZh: "Whisper Large V3（满血旗舰）",
     labelEn: "Whisper Large V3 (Full Flagship)",
-    descZh: "约 2.95 GB · 最高准确率满血模型，适合 6 GB+ 独立显卡",
+    descZh: "约 2.95 GB · 99+ 语种最高准确率满血版，适合 6 GB+ 独立显卡",
     descEn: "~2.95 GB · Highest accuracy full model for 6 GB+ GPUs",
   },
+  {
+    id: "tiny",
+    engine: "whisper",
+    fileName: "ggml-tiny.bin",
+    sizeMB: 74,
+    labelZh: "Whisper Tiny（旧版）",
+    labelEn: "Whisper Tiny (Legacy)",
+    descZh: "约 74 MB · 旧版超轻模型（已由 SenseVoice-Small 替代）",
+    descEn: "~74 MB · Legacy tiny model (superseded by SenseVoice-Small)",
+    legacy: true,
+  },
+  {
+    id: "base",
+    engine: "whisper",
+    fileName: "ggml-base.bin",
+    sizeMB: 141,
+    labelZh: "Whisper Base（旧版）",
+    labelEn: "Whisper Base (Legacy)",
+    descZh: "约 141 MB · 旧版入门模型（已由 SenseVoice-Small 替代）",
+    descEn: "~141 MB · Legacy base model (superseded by SenseVoice-Small)",
+    legacy: true,
+  },
+  {
+    id: "small",
+    engine: "whisper",
+    fileName: "ggml-small.bin",
+    sizeMB: 465,
+    labelZh: "Whisper Small（旧版）",
+    labelEn: "Whisper Small (Legacy)",
+    descZh: "约 465 MB · 旧版小模型（已由 SenseVoice-Small / Large V3 Turbo Q5 替代）",
+    descEn: "~465 MB · Legacy small model",
+    legacy: true,
+  },
+  {
+    id: "medium-q5_0",
+    engine: "whisper",
+    fileName: "ggml-medium-q5_0.bin",
+    sizeMB: 514,
+    labelZh: "Whisper Medium Q5（旧版）",
+    labelEn: "Whisper Medium Q5 (Legacy)",
+    descZh: "约 514 MB · 旧版中型量化模型",
+    descEn: "~514 MB · Legacy medium quantized model",
+    legacy: true,
+  },
+  {
+    id: "large-v3-turbo",
+    engine: "whisper",
+    fileName: "ggml-large-v3-turbo.bin",
+    sizeMB: 1549,
+    gpuRecommended: true,
+    minVramGB: 4,
+    labelZh: "Whisper Large V3 Turbo FP16（旧版）",
+    labelEn: "Whisper Large V3 Turbo FP16 (Legacy)",
+    descZh: "约 1.5 GB · 旧版 FP16 模型",
+    descEn: "~1.5 GB · Legacy FP16 Turbo model",
+    legacy: true,
+  },
+  {
+    id: "large-v3-q5_0",
+    engine: "whisper",
+    fileName: "ggml-large-v3-q5_0.bin",
+    sizeMB: 1031,
+    gpuRecommended: true,
+    minVramGB: 4,
+    labelZh: "Whisper Large V3 Q5（旧版）",
+    labelEn: "Whisper Large V3 Q5 (Legacy)",
+    descZh: "约 1.0 GB · 旧版 Large V3 量化模型",
+    descEn: "~1.0 GB · Legacy Large V3 Q5 model",
+    legacy: true,
+  },
 ];
+
+export function localModelSpecById(id: string): LocalWhisperModelSpec {
+  return LOCAL_WHISPER_MODELS.find((item) => item.id === id) ?? LOCAL_WHISPER_MODELS[0]!;
+}
 
 export type LocalWhisperMirror = "auto" | "hf-mirror" | "huggingface";
 
@@ -564,8 +629,28 @@ export interface VoiceConfigInfo {
   profiles: VoiceProviderProfile[];
 }
 
+export interface VoiceLocalInstalledModelItem {
+  id: LocalWhisperModelId;
+  engine: LocalSttEngine;
+  labelZh: string;
+  labelEn: string;
+  sizeBytes: number;
+  legacy?: boolean;
+}
+
+export interface VoiceLocalInstalledEngineItem {
+  /** 引擎唯一标识：如 "sherpa:cpu"、"whisper:cpu"、"whisper:cuda-12"。 */
+  id: string;
+  engine: LocalSttEngine;
+  backend?: LocalWhisperBackend;
+  labelZh: string;
+  labelEn: string;
+  sizeBytes: number;
+}
+
 export interface VoiceLocalStatusInfo {
   supported: boolean;
+  activeEngine?: LocalSttEngine;
   activeBackend: LocalWhisperBackend;
   installedBackends: LocalWhisperBackend[];
   supportedBackends: LocalWhisperBackend[];
@@ -575,6 +660,9 @@ export interface VoiceLocalStatusInfo {
   activeModelInstalled: boolean;
   activeModelPath?: string;
   installedModels: LocalWhisperModelId[];
+  installedModelItems?: VoiceLocalInstalledModelItem[];
+  installedEngineItems?: VoiceLocalInstalledEngineItem[];
+  totalStorageBytes?: number;
   modelsDir: string;
   downloading: boolean;
 }
@@ -640,12 +728,17 @@ export function createDefaultVoiceConfig(): VoiceConfigInfo {
     soundEffects: true,
     local: {
       enabled: false,
-      modelId: "base",
+      modelId: "sense-voice-small",
       computeBackend: "cpu",
       mirror: "auto",
     },
     profiles: createDefaultVoiceProfiles(),
   };
+}
+
+/** 本地长录音按实时速度追加解码时间；桌面和 CLI 使用同一预算（16kHz PCM16，每毫秒 32 字节）。 */
+export function voiceTranscriptionTimeoutMs(localWavBytes: number): number {
+  return 120_000 + Math.ceil(localWavBytes / 32);
 }
 
 export type VoiceCommand =
@@ -654,6 +747,7 @@ export type VoiceCommand =
   | { type: "voice.local.install"; requestId: string; modelId?: LocalWhisperModelId; mirror?: LocalWhisperMirror; computeBackend?: LocalWhisperBackend }
   | { type: "voice.local.cancel"; requestId: string }
   | { type: "voice.local.delete-model"; requestId: string; modelId: LocalWhisperModelId }
+  | { type: "voice.local.delete-engine"; requestId: string; engineId: string }
   | { type: "voice.transcribe"; requestId: string; audioBase64: string; mimeType: string; language?: string; prompt?: string; useLocal?: boolean; profileId?: string }
   | { type: "voice.transcribe.cancel"; requestId: string; targetRequestId: string };
 
@@ -718,6 +812,7 @@ export const voiceCommandSchemas: { [K in VoiceCommand["type"]]: z.ZodTypeAny } 
   "voice.local.install": z.object({ type: z.literal("voice.local.install"), ...req, modelId: localModelSchema.optional(), mirror: localMirrorSchema.optional(), computeBackend: localBackendSchema.optional() }),
   "voice.local.cancel": z.object({ type: z.literal("voice.local.cancel"), ...req }),
   "voice.local.delete-model": z.object({ type: z.literal("voice.local.delete-model"), ...req, modelId: localModelSchema }),
+  "voice.local.delete-engine": z.object({ type: z.literal("voice.local.delete-engine"), ...req, engineId: z.string().regex(/^(?:sherpa|whisper):[a-z0-9-]+$/) }),
   // 音频 Base64 上限 40 MB（约 15 分钟 16kHz 单声道 WAV）
   "voice.transcribe": z.object({
     type: z.literal("voice.transcribe"),

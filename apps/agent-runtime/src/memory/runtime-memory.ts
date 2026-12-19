@@ -9,7 +9,7 @@ import { MemoryStore } from "./memory-store.js";
  * Conversation memory uses chat text for summaries and automatic preferences.
  * Execution error records have a separate permission path (ExecutionStats).
  */
-export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" | "complete" | "onChange" | "onError"> & {
+export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelSelection" | "complete" | "onChange" | "onError"> & {
   db: Db;
   settingsRepo: SettingsRepo;
   sessionRepo: SessionRepo;
@@ -21,7 +21,7 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
   /** Tool trajectories feed procedure learning; without it memory stays fact-only. */
   toolCallRepo?: ToolCallRepo;
 }) {
-  const { db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo, toolCallRepo, modelId, complete, onChange, onError } = input;
+  const { db, settingsRepo, sessionRepo, messageRepo, runRepo, workspaceRepo, sideConversations, subagentRunRepo, toolCallRepo, modelSelection, complete, onChange, onError } = input;
   const isMemorySource = (id: string) => !sideConversations.metadata(id) && !subagentRunRepo.getByExecutionSession(id);
   // Filter execution sessions inside the indexed query, not one SQL call per chat.
   const memorySessions = (workspaceId?: string) => sessionRepo.listNonExecution(workspaceId).filter(({ id }) => !sideConversations.metadata(id));
@@ -30,7 +30,7 @@ export function createRuntimeMemory(input: Pick<MemoryServiceOptions, "modelId" 
     return workspace && workspaceRepo.get(workspace) && isMemorySource(id) ? workspace : undefined;
   };
   const memory = new MemoryService({
-    store: new MemoryStore(settingsRepo), modelId, complete, onChange, onError,
+    store: new MemoryStore(settingsRepo), modelSelection, complete, onChange, onError,
     // Conversation summaries are batched per 10 minutes; the long-term rebuild reads
     // every recent summary (tens of thousands of tokens), so it runs at most daily.
     consolidateIntervalMs: 10 * 60_000,

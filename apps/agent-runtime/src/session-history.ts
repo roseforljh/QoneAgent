@@ -1,5 +1,6 @@
 import type { AgentCommunicationInfo, AssistantMessagePart, MessageQuoteInfo } from "@qone/protocol";
 import type { runtimeCommandServices } from "./index.js";
+import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import { historyRelated } from "./session-history-related.js";
 
 type Services = ReturnType<typeof runtimeCommandServices>;
@@ -9,7 +10,8 @@ export type HistoryWindow = { pageSize?: number; beforeMessageId?: string; reset
 export function sendHistory(services: Services, sessionId: string, requestId: string | undefined, sendEvent: Services["send"],
   { pageSize, beforeMessageId, reset }: HistoryWindow = {}) {
   const { messageRepo, eventRepo, runRepo, liveAssistantByRun } = services;
-  const page = pageSize ? messageRepo.displayPage(sessionId, pageSize, beforeMessageId) : undefined;
+  // Budget one standard tool output per display slot; never truncate a message or model history.
+  const page = pageSize ? messageRepo.displayPage(sessionId, pageSize, beforeMessageId, pageSize * DEFAULT_MAX_BYTES) : undefined;
   const history = page?.rows ?? messageRepo.listForDisplay(sessionId);
   const messageIds = new Set(history.map((message) => message.id));
   const compactions = eventRepo.listCompactions(sessionId, messageIds);
@@ -22,20 +24,15 @@ export function sendHistory(services: Services, sessionId: string, requestId: st
     if (row.runId && row.model && !runModelById.has(row.runId)) runModelById.set(row.runId, row.model);
   }
   const live = !beforeMessageId && activeRun ? liveAssistantByRun.get(activeRun.id) : undefined;
-  const coveredTools = page ? new Map<string, Set<string>>() : undefined;
+  const coveredTools: string[] = [];
   const messages = history.map((m) => {
     const parsed = m.communication ? JSON.parse(m.communication) as AgentCommunicationInfo : undefined;
     const fallbackModel = parsed?.fromId.startsWith("schedule:") && !parsed.model
       ? m.model ?? (m.runId ? runModelById.get(m.runId) : undefined)
       : undefined;
     const parts = m.parts ? JSON.parse(m.parts) as AssistantMessagePart[] : undefined;
-    if (coveredTools && m.runId && parts?.length) {
-      let ids = coveredTools.get(m.runId);
-      for (const part of parts) {
-        if (part.type !== "tool-call" || part.args === undefined || part.result === undefined) continue;
-        if (!ids) { ids = new Set<string>(); coveredTools.set(m.runId, ids); }
-        ids.add(part.toolCallId);
-      }
+    if (page && m.runId && parts) for (const part of parts) {
+      if (part.type === "tool-call" && part.args !== undefined && part.result !== undefined) coveredTools.push(`${m.runId}:${part.toolCallId}`);
     }
     return {
       id: m.id, sessionId: m.sessionId, runId: m.runId ?? undefined,

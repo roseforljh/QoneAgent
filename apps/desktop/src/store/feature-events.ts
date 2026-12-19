@@ -10,6 +10,11 @@ import {
   resetAntigravityRequests,
 } from "../lib/antigravity";
 import {
+  dispatchLocalLlmError,
+  dispatchLocalLlmStatus,
+  resetLocalLlmRequests,
+} from "../lib/local-llm";
+import {
   dispatchVoiceError,
   dispatchVoiceProgress,
   dispatchVoiceStatus,
@@ -26,10 +31,11 @@ export function handleFeatureEvent(message: RuntimeEvent): boolean {
     case "antigravity.status": dispatchAntigravityStatus(message); return true;
     case "antigravity.progress": dispatchAntigravityProgress(message.progress); return true;
     case "antigravity.quota": dispatchAntigravityQuota(message); return true;
+    case "localLlm.status": dispatchLocalLlmStatus(message); return true;
     case "voice.status": dispatchVoiceStatus(message); return true;
     case "voice.progress": dispatchVoiceProgress(message.progress); return true;
     case "voice.transcribed": dispatchVoiceTranscribed(message); return true;
-    case "error": return dispatchScheduleError(message.requestId, message.message) || dispatchAntigravityError(message.requestId, message.message) || dispatchVoiceError(message.requestId, message.message);
+    case "error": return dispatchScheduleError(message.requestId, message.message) || dispatchAntigravityError(message.requestId, message.message) || dispatchLocalLlmError(message.requestId, message.message) || dispatchVoiceError(message.requestId, message.message);
     default: return false;
   }
 }
@@ -37,5 +43,6 @@ export function handleFeatureEvent(message: RuntimeEvent): boolean {
 export function resetFeatureRequests() {
   resetTruncateRequests();
   resetAntigravityRequests();
+  resetLocalLlmRequests();
   resetVoiceRequests();
 }

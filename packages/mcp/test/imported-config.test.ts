@@ -86,7 +86,44 @@ test("imported OAuth expires without using Claude Code's refresh token; a Qone l
   provider.clear(); expect(provider.hasToken()).toBe(false);
 });
 
-for (const outcome of ["refresh", "expired", "network", "unavailable"] as const) {
+test("concurrent 401s share a rotating refresh token, including after a restart", async () => {
+  const attempts: string[] = [];
+  let saved = "";
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname.includes("oauth-protected-resource")) return Response.json({ resource: `${url.origin}/mcp`, authorization_servers: [url.origin] });
+    if (url.pathname.includes("oauth-authorization-server")) return Response.json({
+      issuer: url.origin, authorization_endpoint: `${url.origin}/authorize`, token_endpoint: `${url.origin}/token`, response_types_supported: ["code"],
+    });
+    if (url.pathname !== "/token") return new Response(null, { status: 404 });
+    const token = String((await request.formData()).get("refresh_token"));
+    attempts.push(token);
+    if (token !== `refresh-${attempts.length - 1}`) return Response.json({ error: "invalid_grant" }, { status: 400 });
+    return Response.json({ access_token: `access-${attempts.length}`, refresh_token: `refresh-${attempts.length}`, token_type: "Bearer", expires_in: 3600 });
+  } });
+  const issuer = server.url.origin;
+  const restore = (value: string) => {
+    const provider = new HostedMcpOAuth(`${issuer}/mcp`, (kind, data) => { if (kind === "tokens") saved = data; },
+      () => { throw new Error("unexpected login"); }, () => { saved = ""; });
+    provider.restore("client", JSON.stringify({ client_id: "client", issuer, token_endpoint_auth_method: "none" }));
+    provider.restore("tokens", value);
+    return provider.bearerProvider();
+  };
+  try {
+    const auth = restore(JSON.stringify({ access_token: "old", refresh_token: "refresh-0", token_type: "Bearer", issuer }));
+    const ctx = { response: new Response(null, { status: 401 }), serverUrl: new URL("/mcp", issuer), fetchFn: fetch };
+    const results = await Promise.allSettled([auth.onUnauthorized!(ctx), auth.onUnauthorized!(ctx)]);
+    expect(attempts).toEqual(["refresh-0"]);
+    expect(results.map(r => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(await restore(saved).token()).toBe("access-1");
+    const expired = restore(JSON.stringify({ ...JSON.parse(saved), qone_expires_at: Date.now() - 1 }));
+    expect(await Promise.all([expired.token(), expired.token()])).toEqual(["access-2", "access-2"]);
+    expect(attempts).toEqual(["refresh-0", "refresh-1"]);
+    expect(JSON.parse(saved).qone_expires_at).toBeGreaterThan(Date.now());
+  } finally { server.stop(true); }
+});
+
+for (const outcome of ["refresh", "expired", "network", "unavailable", "rate-limited"] as const) {
   test(`stored hosted OAuth ${outcome}: refresh or report login only after the saved credential is tried`, async () => {
     const invalidated: string[] = [], saved: string[] = [];
     let refreshes = 0;
@@ -102,6 +139,7 @@ for (const outcome of ["refresh", "expired", "network", "unavailable"] as const)
         expect((await request.formData()).get("refresh_token")).toBe("refresh-saved");
         if (outcome === "expired") return Response.json({ error: "invalid_grant" }, { status: 400 });
         if (outcome === "unavailable") return Response.json({ error: "server_error" }, { status: 503 });
+        if (outcome === "rate-limited" && refreshes === 1) return Response.json({ error: "temporarily_unavailable" }, { status: 429 });
         return Response.json({ access_token: "renewed", refresh_token: "rotated", token_type: "Bearer" });
       }
       return new Response(null, { status: 404 });
@@ -115,7 +153,8 @@ for (const outcome of ["refresh", "expired", "network", "unavailable"] as const)
       return originalFetch(url, init);
     }) as typeof fetch;
     try {
-      const attempt = provider.bearerProvider().onUnauthorized!();
+      const retry = () => provider.bearerProvider().onUnauthorized!({ response: new Response(null, { status: 401 }), serverUrl: server.url, fetchFn: fetch });
+      const attempt = retry();
       if (outcome === "refresh") {
         await attempt;
         expect(await provider.bearerProvider().token()).toBe("renewed");
@@ -129,12 +168,17 @@ for (const outcome of ["refresh", "expired", "network", "unavailable"] as const)
           expect(await provider.begin()).toMatchObject({ url: expect.stringContaining("/authorize"), state: expect.any(String) });
         } else {
           expect(error.code).not.toBe("mcp.loginRequired");
-          expect(error.message).toContain(outcome === "network" ? "connection refused" : "HTTP 503");
+          expect(error.message).toContain(outcome === "network" ? "connection refused" : outcome === "rate-limited" ? "HTTP 429" : "HTTP 503");
           expect(invalidated).toEqual([]);
           expect(await provider.bearerProvider().token()).toBe("old");
         }
       }
       expect(refreshes).toBe(1);
+      if (outcome === "rate-limited") {
+        await retry();
+        expect(await provider.bearerProvider().token()).toBe("renewed");
+        expect(refreshes).toBe(2);
+      }
     } finally { globalThis.fetch = originalFetch; server.stop(true); }
   });
 }

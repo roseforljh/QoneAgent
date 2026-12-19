@@ -9,14 +9,21 @@ const pending = new Map<string, (reply: Restored) => void>();
 const queuedDiscovery = new Map<string, object>();
 let discoveryQueue: Promise<void> = Promise.resolve();
 
-/** Cache hits are synchronous; only first-time stdio discovery enters the background queue. */
+/** A burst of cached registrations changes one directory, not one directory per server. */
+export function batchMcpChange(notify: () => void) {
+  let queued = false;
+  return () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; notify(); });
+  };
+}
+
+/** Registration itself publishes connection and catalog changes via the manager callbacks. */
 export async function registerMcp(config: McpServerInfo, services: Services): Promise<void> {
-  const cached = services.mcp.register(config);
-  await services.refreshCustomTools();
-  if (cached) { services.send({ type: "mcp.list", servers: mcpServerList(services) }); return; }
+  if (services.mcp.register(config)) return;
   const ticket = {};
   queuedDiscovery.set(config.id, ticket);
-  services.send({ type: "mcp.list", servers: mcpServerList(services) });
   const discover = async () => {
     try {
       if (queuedDiscovery.get(config.id) !== ticket || !services.mcp.isRegistered(config) || services.permissionRepo.get(`mcp:${config.id}`, "mcp.connect") !== "allow") return;

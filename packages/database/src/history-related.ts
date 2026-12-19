@@ -28,7 +28,7 @@ export function historySubagents(db: Db, sessionId: string, runIds: string[]) {
   const messages = db.select({
     ...getTableColumns(subagentMessages),
     // Display only needs presence, not the raw provider transcript (which may include images).
-    rawMessage: sql<string | null>`substr(${subagentMessages.rawMessage}, 1, 1)`,
+    rawMessage: sql<string | null>`CASE WHEN octet_length(${subagentMessages.rawMessage}) > 0 THEN '1' END`,
   }).from(subagentMessages)
     .where(sql`${subagentMessages.subagentRunId} IN (SELECT value FROM json_each(${JSON.stringify([...entries.keys()])}))`)
     .orderBy(subagentMessages.subagentRunId, subagentMessages.sequence).all();

@@ -3,9 +3,10 @@ import { mcpCredentialsRestoredSchema, type McpCredentialsRestored, type McpCred
 export { mcpCredentialKeys } from "./mcp-credentials";
 import type { ClaudeCodeSyncResult, ClaudeCodeSyncTarget } from "./claude-code-sync";
 export type { ClaudeCodeSyncResult, ClaudeCodeSyncTarget, ClaudeCodeSyncIssue } from "./claude-code-sync";
+import { localLlmCommand, type LocalLlmCommand, type LocalLlmEvent } from "./local-llm";
+export * from "./local-llm";
 export { mcpValueSecretKeys, mcpServerIdentity, mcpPackage, isExternalBrowserMcp, isSensitiveMcpField } from "./mcp-config";
-import { MEDIA_APP_IDS } from "./app-media";
-import type { MediaAppId } from "./app-media";
+import { MEDIA_APP_IDS, type MediaAppId } from "./app-media";
 export { MEDIA_APP_IDS, mediaAppFromUrl, mediaAppHostIsAlias, mediaAppContentId, mediaAppProfile, isAppMediaList } from "./app-media";
 export type { MediaAppId, MediaAppMode, AppMediaItem, AppMediaList } from "./app-media";
 export { SITE_CONFIG, findSite, isEmbeddedOnlySite, siteAppId, siteForAppId, siteHosts, siteMatchesHost, siteHostIsAlias, siteHostRegexSource } from "./site-config";
@@ -31,14 +32,9 @@ export * from "./automation";
 export * from "./team";
 export * from "./antigravity"; export * from "./voice";
 export {
-  ECC_BUILTIN_SUBAGENT_REVISION,
-  ECC_BUILTIN_SUBAGENT_SOURCE,
-  ECC_BUILTIN_SUBAGENT_SOURCE_URL,
-  ECC_BUILTIN_SUBAGENTS,
-  eccBuiltinSubagentId,
-  isEccBuiltinSubagentId,
+  ECC_BUILTIN_SUBAGENT_REVISION, ECC_BUILTIN_SUBAGENT_SOURCE, ECC_BUILTIN_SUBAGENT_SOURCE_URL,
+  ECC_BUILTIN_SUBAGENTS, eccBuiltinSubagentId, isEccBuiltinSubagentId, type BuiltinSubagentCatalogEntry,
 } from "./builtin-subagents/catalog";
-export type { BuiltinSubagentCatalogEntry } from "./builtin-subagents/catalog";
 export { runtimeMessage, isRuntimeMessageKey } from "./localized-error";
 export type { RuntimeLocale, RuntimeMessageKey, LocalizedErrorInfo } from "./localized-error";
 
@@ -151,7 +147,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "claude-code.credentials.saved"; requestId: string; saved: boolean }
   | { type: "memory.get"; requestId: string }
   | { type: "memory.enabled.set"; requestId: string; enabled: boolean }
-  | { type: "memory.model.set"; requestId: string; modelId: string | null }
+  | { type: "memory.model.set"; requestId: string; modelId: string | null; thinking?: RunThinkingLevel }
   | { type: "memory.note.save"; requestId: string; id?: string; content: string; preference?: MemoryPreferenceScope | null }
   | { type: "memory.note.delete"; requestId: string; id: string }
   | { type: "memory.preference.edit"; requestId: string; id: string; value: { content: string; preference: MemoryPreferenceScope } | null }
@@ -236,7 +232,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "tool.reject"; requestId: string; approvalId: string; reason?: string }
   | { type: "secret.set"; requestId: string; key: string; value: string }
   | { type: "secret.delete"; requestId: string; key: string }
-  | ServerCommand | AutomationCommand | TeamCommand | AntigravityCommand | VoiceCommand);
+  | ServerCommand | AutomationCommand | TeamCommand | AntigravityCommand | VoiceCommand | LocalLlmCommand);
 
 // ---------- Events (Runtime -> GUI) ----------
 
@@ -282,7 +278,7 @@ export interface LiveAssistantMessage {
 }
 
 export type RuntimeEvent =
-  | ServerEvent | AutomationEvent | TeamEvent | AntigravityEvent | VoiceEvent
+  | ServerEvent | AutomationEvent | TeamEvent | AntigravityEvent | VoiceEvent | LocalLlmEvent
   | { type: "pong"; requestId: string; capabilities?: string[]; compaction?: CompactionSettingsInfo }
   | { type: "session.compacted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo }
   | { type: "session.compactionInterrupted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo; message: string }
@@ -446,6 +442,7 @@ export interface MemorySummaryInfo { id: string; title: string; content: string;
 export interface MemoryStateInfo {
   enabled: boolean;
   modelId?: string;
+  thinking?: RunThinkingLevel;
   overview?: { content: string; generatedAt: number };
   summaries: MemorySummaryInfo[];
   notes: MemoryNoteInfo[];
@@ -973,6 +970,7 @@ const subagentConfig = z.object({
 // Keyed by every RuntimeCommand type, so a command without a schema fails to compile instead of being rejected at runtime.
 const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
   ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas, ...antigravityCommandSchemas, ...voiceCommandSchemas,
+  "localLlm.manage": localLlmCommand,
   ping: z.object({ type: z.literal("ping"), ...request, historyPageSize: pageSize }),
   "session.create": z.object({ type: z.literal("session.create"), ...request, title: z.string().optional(), workspaceId: id, resumeFrom: id.optional() }),
   "session.side-chat.create": z.object({ type: z.literal("session.side-chat.create"), ...request, sessionId: id, queueItemId: id.optional(), title: id.optional() }),
@@ -1049,7 +1047,7 @@ const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
   "global-prompt.set": z.object({ type: z.literal("global-prompt.set"), ...request, content: z.string().max(200_000) }),
   "memory.get": z.object({ type: z.literal("memory.get"), ...request }),
   "memory.enabled.set": z.object({ type: z.literal("memory.enabled.set"), ...request, enabled: z.boolean() }),
-  "memory.model.set": z.object({ type: z.literal("memory.model.set"), ...request, modelId: id.nullable() }),
+  "memory.model.set": z.object({ type: z.literal("memory.model.set"), ...request, modelId: id.nullable(), thinking: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional() }),
   "memory.note.save": z.object({ type: z.literal("memory.note.save"), ...request, id: id.optional(), content: z.string().max(100_000), preference: z.object({ workspaceId: id.optional() }).strict().nullable().optional() }),
   "memory.note.delete": z.object({ type: z.literal("memory.note.delete"), ...request, id }),
   "memory.preference.edit": z.object({ type: z.literal("memory.preference.edit"), ...request, id,

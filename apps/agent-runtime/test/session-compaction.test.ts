@@ -9,6 +9,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@ear
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { createPiSessionEntries, PiAdapter } from "../src/pi-adapter.js";
+import { projectAntigravityForPi } from "../src/antigravity/history.js";
 import { automaticCompactionBoundary, restoreCompactedContext, type SessionCompactionCheckpoint } from "../src/session-compaction.js";
 
 test("automatic checkpoints keep pending input and only trim the saved assistant segment prefix", () => {
@@ -139,6 +140,87 @@ test("automatic Pi compaction survives disposal before a fresh prompt without tr
     closeDb(db);
     if (snapshot) rmSync(dirname(snapshot), { recursive: true, force: true });
   }
+});
+
+test("switching from ACP bounds tool replay before both context preview and Pi's first prompt", async () => {
+  const provider = "qone-acp-switch";
+  const faux = fauxProvider({ provider, models: [{ id: "small", contextWindow: 100_000, maxTokens: 4096 }] });
+  const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
+  runtime.registerNativeProvider(faux.provider);
+  const acp = (content: unknown[]) => ({ role: "assistant", api: "antigravity-acp", provider: "antigravity", content });
+  const tool = (id: string, text: string) => [
+    acp([{ type: "toolCall", id, name: "read", arguments: { path: id } }]),
+    { role: "toolResult", toolName: "read", toolCallId: id, content: [fauxText(text)] },
+  ];
+  const history = [
+    { role: "user", content: "original task", createdAt: 1 },
+    { role: "assistant", content: "first finding", createdAt: 2, rawMessage: [
+      ...tool("old", "OLD_LOG".repeat(40_000)), acp([fauxText("first finding")]),
+    ] },
+    { role: "user", content: "check the fix", createdAt: 3 },
+    { role: "assistant", content: "checked", createdAt: 4, rawMessage: [
+      ...tool("large", "LARGE_LOG".repeat(60_000)), ...tool("recent", "recent evidence"), acp([fauxText("checked")]),
+    ] },
+  ];
+  const requests: TranscriptContext[] = [];
+  faux.setResponses(["reply", "next"].map(text => context => {
+    requests.push(context);
+    return fauxAssistantMessage(text);
+  }));
+  const adapter = new PiAdapter(() => {}, {}, undefined, () => history);
+  Object.assign(adapter, { modelRuntime: runtime });
+  const options = { cwd: process.cwd(), model: `${provider}/small` };
+  try {
+    const usage = await adapter.getContextUsage("switch", options.cwd, options.model);
+    expect(usage.tokens).toBeLessThan(usage.contextWindow);
+    await adapter.run("switch", "continue", options, () => {});
+    expect(requests).toHaveLength(1);
+    const replay = (ctx: TranscriptContext) => ctx.messages.filter(m => m.role !== "system").slice(0, -1);
+    const sent = JSON.stringify(replay(requests[0]!));
+    for (const text of ["original task", "first finding", "check the fix", "checked", "recent evidence"]) expect(sent).toContain(text);
+    expect(sent).not.toContain("OLD_LOG");
+    expect(sent).not.toContain("LARGE_LOG");
+    expect(sent).not.toContain('"toolCallId":"large"');
+    expect(sent).toContain('"id":"recent"');
+    expect(JSON.stringify(history)).toContain("OLD_LOG");
+    await adapter.disposeSession("switch");
+    await adapter.run("switch", "retry", options, () => {});
+    expect(replay(requests[1]!)).toEqual(replay(requests[0]!));
+  } finally {
+    await adapter.disposeSession("switch");
+  }
+});
+
+test("ACP handoff keeps parallel calls paired, snapshots older edits and freezes prior Pi prefixes", () => {
+  const call = (id: string) => ({ role: "assistant", provider: "antigravity", usage: { totalTokens: 999_999 },
+    content: [{ type: "toolCall", name: "edit", id, arguments: { path: `${id}.ts` } }] });
+  const result = (toolCallId: string) => ({ role: "toolResult", toolCallId, toolName: "edit", content: [fauxText("ok")] });
+  const recent = { role: "assistant", content: "", createdAt: 1, rawMessage: [call("recent"), result("recent")] };
+  const checkpoint = { role: "compactionSummary", content: "", createdAt: 2, compaction: { summary: "prior", tokensBefore: 5000 } };
+  const native = { role: "assistant", content: "Pi reply", createdAt: 3, rawMessage: [fauxAssistantMessage("Pi reply")] };
+  const parallel = { role: "assistant", content: "edited both", createdAt: 4, rawMessage: [
+    { ...call("first"), content: [{ type: "thinking", thinking: "x".repeat(2000) }, ...call("first").content] },
+    call("second"), result("first"), result("second"),
+  ] };
+  const history = [parallel, checkpoint, recent, native, parallel];
+  expect(projectAntigravityForPi(history, 100, 1000)).toEqual(history);
+  const projected = projectAntigravityForPi(history, 100, 200);
+  expect(projected.slice(0, 4)).toEqual(history.slice(0, 4));
+  const entries = createPiSessionEntries(process.cwd(), projected.slice(4)).slice(1);
+  expect(entries).toHaveLength(1);
+  const entry = entries[0]!;
+  if (entry.type !== "message" || entry.message.role !== "assistant") throw new Error("Expected an assistant handoff");
+  expect(entry.message.usage.totalTokens).toBe(0);
+  const content = JSON.stringify(entry.message.content);
+  for (const text of ["edited both", "first.ts", "second.ts"]) expect(content).toContain(text);
+  expect(content).not.toContain("toolCall");
+  const stopped = { ...recent, rawMessage: [
+    { ...call("read"), content: [{ type: "toolCall", name: "read", id: "read", arguments: {} }] },
+    { ...result("read"), toolName: "read", content: [fauxText("last output".repeat(2000))] },
+  ] };
+  const handoff = JSON.stringify(projectAntigravityForPi([stopped], 100, 200));
+  expect(handoff).toContain("last output");
+  expect(handoff.length).toBeLessThan(JSON.stringify(stopped).length);
 });
 
 describe("manual session compaction", () => {

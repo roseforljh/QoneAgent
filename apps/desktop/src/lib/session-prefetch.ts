@@ -51,7 +51,8 @@ export function scheduleDeferredHandshakeCommands(params: {
     send({ type: "servers.list", requestId: rid() });
     send({ type: "team.state.get", requestId: rid() });
     const replay = getReplayArgs();
-    send({ type: "events.replay", requestId: rid(), sessionId: replay.sessionId, afterSequence: replay.afterSequence });
+    // Cold starts restore from the session snapshot. Only reconnects can have a live-event gap.
+    if (replay.afterSequence >= 0) send({ type: "events.replay", requestId: rid(), ...replay });
   }, 0);
 }
 

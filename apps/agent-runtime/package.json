@@ -29,6 +29,9 @@
     "undici": "8.12.4",
     "zod": "^4.6.7"
   },
+  "optionalDependencies": {
+    "sherpa-onnx-win-x64": "2.0.4"
+  },
   "devDependencies": {
     "@types/ssh2": "^1.15.6",
     "typescript": "^7.1.2",

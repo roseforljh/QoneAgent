@@ -14,23 +14,22 @@ export const SidebarSessionTitle: FC<SidebarSessionTitleProps> = ({ children, ti
     const viewport = viewportRef.current;
     const content = contentRef.current;
     if (!viewport || !content) return;
-    let disposed = false;
-
-    const measure = () => {
-      if (disposed) return;
-      const distance = Math.max(0, content.getBoundingClientRect().width - viewport.getBoundingClientRect().width);
-      const fontSize = Number.parseFloat(getComputedStyle(content).fontSize);
+    // ResizeObserver delivers initial sizes and font changes after layout. Avoid forcing layout per row.
+    let viewportWidth = 0, contentWidth = 0;
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target === viewport) viewportWidth = entry.contentRect.width;
+        else contentWidth = entry.contentRect.width;
+      }
+      const distance = viewportWidth ? Math.max(0, contentWidth - viewportWidth) : 0;
+      const fontSize = distance ? Number.parseFloat(getComputedStyle(content).fontSize) : 0;
       const duration = fontSize > 0 ? distance / (fontSize * 2) : 0;
       setOverflow((previous) => previous.distance === distance && previous.duration === duration
         ? previous : { distance, duration });
-    };
-
-    const observer = new ResizeObserver(measure);
+    });
     observer.observe(viewport);
     observer.observe(content);
-    measure();
-    void document.fonts.ready.then(measure);
-    return () => { disposed = true; observer.disconnect(); };
+    return () => observer.disconnect();
   }, [title]);
 
   const style = {
