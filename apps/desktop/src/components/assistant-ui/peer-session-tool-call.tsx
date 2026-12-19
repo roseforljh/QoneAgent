@@ -9,12 +9,6 @@ import { CodexChatBubblesIcon } from "./execution-icons";
 import { MarkdownText } from "./markdown-text";
 import { toolActivity } from "./tool-call-display";
 
-const PEER_SESSION_TOOLS = new Set(["project_sessions", "message_session"]);
-
-export function isPeerSessionTool(toolName: string): boolean {
-  return PEER_SESSION_TOOLS.has(toolName);
-}
-
 function details(result: unknown): Record<string, unknown> | undefined {
   const value = result && typeof result === "object" ? (result as { details?: unknown }).details : undefined;
   return value && typeof value === "object" ? value as Record<string, unknown> : undefined;
@@ -31,7 +25,7 @@ export function PeerSessionToolCall({ part, prepared = false, showIcon = false, 
   const { t } = useLocale();
   const call = useConversationStore((state) => toolCallById(state.toolCalls, part.toolCallId));
   const args = (call?.args ?? part.args) as { sessionId?: string; message?: string } | undefined;
-  const targetId = typeof args?.sessionId === "string" ? args.sessionId : undefined;
+  const targetId = typeof args?.sessionId === "string" ? args.sessionId.trim() || undefined : undefined;
   const listedTitle = useStore((state) => sessionById(state.sessions, targetId)?.title);
   const resultTitle = details(call?.result ?? part.result)?.title;
   const title = listedTitle ?? (typeof resultTitle === "string" ? resultTitle : undefined);

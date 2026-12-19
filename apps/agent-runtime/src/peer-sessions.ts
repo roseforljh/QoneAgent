@@ -81,7 +81,7 @@ export class PeerSessions {
 
   private peer(sessionId: string, targetId: string) {
     const target = this.peers(sessionId).find((session) => session.id === targetId);
-    if (!target) throw new Error(`No other conversation ${targetId} in this project. Call ${PEER_SESSIONS_TOOL} to list them.`);
+    if (!target) throw new Error(`No other conversation ${targetId} in this project. Call ${PEER_SESSIONS_TOOL}({"sessionId":""}) to list valid IDs.`);
     return target;
   }
 
@@ -180,9 +180,9 @@ export class PeerSessions {
       name: PEER_SESSIONS_TOOL,
       label: "Project conversations",
       description: "List the other conversations in this project (sessionId, title, running or idle, latest request), or pass sessionId to read what one is doing: its recent requests, replies and tool calls with the files and commands they touched. Check it when shared state changes unexpectedly (tests or builds fail in code you did not touch, files change under you, ports or locks are taken) before assuming the cause is yours.",
-      parameters: Type.Object({ sessionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })) }),
+      parameters: Type.Object({ sessionId: Type.Optional(Type.String({ maxLength: 128, description: 'Omit or pass "" to list conversations. To read one, use its exact sessionId from the list.' })) }),
       execute: async (_toolCallId, params) => {
-        const targetId = (params as { sessionId?: string }).sessionId;
+        const targetId = (params as { sessionId?: string }).sessionId?.trim();
         return json(targetId ? this.read(sessionId, targetId) : { sessions: this.list(sessionId) });
       },
     }, {

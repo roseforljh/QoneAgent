@@ -21,7 +21,7 @@ import { ACTIVITY_TITLE_TOOL, toolFileChanges, type McpServerInfo, type Subagent
 import { selectActiveToolIndex } from "./tool-timeline-state";
 import { isSubagentTool, shouldRenderSubagentTool, subagentForTool } from "./subagent-navigation";
 import { SubagentToolCall } from "./subagent-tool-call";
-import { isPeerSessionTool, PeerSessionToolCall } from "./peer-session-tool-call";
+import { PeerSessionToolCall } from "./peer-session-tool-call";
 import { failureResult, toolFileActivities } from "./file-change-activity-data";
 import { FileChangeActivityRow } from "./file-change-activity";
 import { integrationIcon, toolIntegration, type ToolIntegration } from "./tool-integration";
@@ -170,7 +170,8 @@ const ToolCallEntry: FC<ToolCallEntryProps> = (props) => {
   const job = backgroundJobLink(call?.args, call?.result) ?? backgroundJobLink(part.args, part.result);
   if (part.toolName === "finalize_response") return null;
   if (isSubagentTool(part.toolName)) return <SubagentToolCall {...props} />;
-  if (isPeerSessionTool(part.toolName)) return <PeerSessionToolCall {...props} />;
+  // Failed lookups need the standard expandable error row, not a conversation link.
+  if (part.toolName === "message_session" || (part.toolName === "project_sessions" && !props.step.failed)) return <PeerSessionToolCall {...props} />;
   if (isBuiltInBrowserTool(part.toolName)) return <BrowserToolCall {...props} />;
   if (job) return <BackgroundJobRow jobId={job.id} command={job.command} showIcon={showIcon} shimmer={props.shimmer} />;
   if (isFileReadTool(part.toolName) || (part.toolName === "qone_media_extract_audio" && extractFileReadTarget(part.toolName, call?.args ?? part.args, call?.result ?? part.result))) {
@@ -234,7 +235,7 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   const running = status === "running" || status === "generating";
   const baseLabel = status === "cancelled" ? t("servers.view.cancelled") : status === "queued" || status === "waiting" ? activeLabel : failed ? t("chat.toolActionFailed", { operation: step.integration?.name ?? step.verb })
     : step.integration ? (step.integration.id === "web" ? t("chat.toolReadWeb") : t("chat.toolGroupSource", { sources: step.integration.name })) : operationLabels.completed;
-  const label = !running && shimmer && !step.chip && awaitingLabel ? awaitingLabel : baseLabel;
+  const label = !failed && !running && shimmer && !step.chip && awaitingLabel ? awaitingLabel : baseLabel;
 
   const toolCall = (
     <ToolCall

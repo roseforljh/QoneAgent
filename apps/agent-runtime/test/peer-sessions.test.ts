@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { AgentCommunicationInfo, AssistantMessagePart } from "@qone/protocol";
 import { PeerSessions, type PeerSessionHost } from "../src/peer-sessions";
 import { isSubagentUpdatePrompt } from "../src/subagent-notifications";
@@ -64,6 +65,20 @@ test("lists and reads only other conversations of the same project", () => {
   expect(() => peers.read("a", "side")).toThrow();
   expect(peers.tools("side")).toEqual([]);
   expect(peers.tools("a").map((tool) => tool.name)).toEqual(["project_sessions", "message_session"]);
+});
+
+test("project_sessions accepts empty list arguments even when a provider requires a string", async () => {
+  const { peers } = fixture();
+  const tool = peers.tools("a")[0]!;
+  const call = async (args: { sessionId?: string }) => {
+    const params = validateToolArguments(tool, { type: "toolCall", id: "list", name: tool.name, arguments: args });
+    return (await tool.execute("list", params, undefined, undefined, {} as never)).details;
+  };
+  for (const args of [{}, { sessionId: "" }, { sessionId: " " }]) {
+    expect(await call(args)).toEqual({ sessions: peers.list("a") });
+  }
+  expect(await call({ sessionId: "b" })).toMatchObject({ sessionId: "b", title: "改测试" });
+  await expect(call({ sessionId: ":" })).rejects.toThrow('project_sessions({"sessionId":""})');
 });
 
 test("a running conversation receives the message at its next step as a positioned card", async () => {

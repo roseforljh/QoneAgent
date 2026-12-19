@@ -36,6 +36,20 @@ test("a tool handle from a stale cached schema still calls after the live schema
   } finally { await manager.disconnectAll(); }
 });
 
+test("a tool handle held by an active turn follows a config edit and stops after removal", async () => {
+  const manager = new McpManager();
+  try {
+    const tools = await manager.connect({ id: "edited", name: "Edited", command: process.execPath, args: ["run", fixture] });
+    const echo = tools.find(tool => tool.qoneToolName?.endsWith(":echo"))!;
+    manager.register({ id: "edited", name: "Edited", command: process.execPath, args: ["run", fixture], env: { QONE_EDITED: "1" } });
+    expect(manager.tools().map(tool => tool.name)).toEqual(tools.map(tool => tool.name));
+    const result = await echo.execute("after-edit", { text: "still" }, undefined, undefined, {} as never);
+    expect(result.structuredContent).toEqual({ text: "still", length: 5 });
+    await manager.disconnect("edited");
+    await expect(echo.execute("removed", { text: "gone" }, undefined, undefined, {} as never)).rejects.toThrow();
+  } finally { await manager.disconnectAll(); }
+});
+
 test("cancelling one waiter does not cancel another caller's shared handshake", async () => {
   let release!: () => void;
   const ready = new Promise<void>(resolve => { release = resolve; });

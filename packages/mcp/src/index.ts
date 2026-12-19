@@ -543,7 +543,11 @@ export class McpManager {
     this.registrations.set(config.id, registration);
     let cached: ReturnType<typeof readCatalogEntry>;
     try { cached = readCatalogEntry(this.lifecycle.catalog?.get(catalogKey(config.id)), fingerprint); } catch { /* Cache is not authoritative. */ }
+    // An env/header edit keeps the same server program: its last tool list stays visible until the next handshake replaces it.
+    const sameProgram = previous?.metadata && !previous.authRequired
+      && isDeepStrictEqual([previous.config.command, previous.config.args, previous.config.cwd, previous.config.url, previous.config.transport], [normalized.command, normalized.args, normalized.cwd, normalized.url, normalized.transport]);
     if (cached) this.updateCatalog(registration, cached.tools, false, cached.instructions);
+    else if (sameProgram) this.updateCatalog(registration, previous.metadata!, false, previous.instructions);
     this.onConnectionChange?.();
     return registration.metadata !== undefined;
   }
@@ -739,7 +743,8 @@ export class McpManager {
       outputSchema: t.outputSchema && typeof t.outputSchema === "object"
         ? Type.Unsafe(t.outputSchema as Record<string, unknown>) : undefined,
       execute: async (_id, params, signal) => {
-        const res = await this.invoke(registration, t.name, params as Record<string, unknown>, signal);
+        // An active turn keeps its tool handles; a config edit (e.g. env) replaces the registration, so call the live one.
+        const res = await this.invoke(this.registrations.get(serverId) ?? registration, t.name, params as Record<string, unknown>, signal);
         const text = Array.isArray(res.content)
           ? res.content
               .map((c: { type: string; text?: string }) => (c.type === "text" ? c.text ?? "" : `[${c.type}]`))

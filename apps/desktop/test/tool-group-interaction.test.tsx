@@ -103,7 +103,7 @@ test("tool group shows the active command over narration and retains disclosure 
   running = false; completed = true;
   await render();
   expect(trigger().getAttribute("aria-expanded")).toBe("false");
-  expect(trigger().title).not.toContain(command);
+  expect([`运行了 ${command}`, `Ran ${command}`]).toContain(trigger().title);
   await toggle();
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
   expect(panel().textContent).toContain(command);
@@ -179,6 +179,35 @@ test("subagent creation becomes a one-click child link and follow-up calls keep 
     window.removeEventListener(OPEN_SUBAGENT_EVENT, onOpen);
     await act(async () => { useStore.setState(previous); });
   }
+});
+
+test("project session lookups distinguish failures, blank list requests and linked conversations", async () => {
+  const reason = "No other conversation : in this project.";
+  function Message() {
+    return <aui.MessagePrimitive.Root>{[0, 1, 2].map((i) => (
+      <SessionTimeline key={i} startIndex={i} endIndex={i + 1} awaitingNext={i === 0} awaitingLabel="Waiting" />
+    ))}</aui.MessagePrimitive.Root>;
+  }
+  function Fixture() {
+    const messages: ThreadMessageLike[] = [{ id: "lookups", role: "assistant", status: { type: "complete", reason: "stop" }, content: [
+      { type: "tool-call", toolName: "project_sessions", toolCallId: "bad", args: { sessionId: ":" }, isError: true, result: { content: [{ type: "text", text: reason }] } },
+      { type: "tool-call", toolName: "project_sessions", toolCallId: "list", args: { sessionId: " " }, result: { details: { sessions: [] } } },
+      { type: "tool-call", toolName: "project_sessions", toolCallId: "read", args: { sessionId: "s2" }, result: { details: { title: "改测试" } } },
+    ] }];
+    const runtime = aui.useExternalStoreRuntime({ messages, convertMessage: (message) => message, onNew: async () => {} });
+    return <aui.AssistantRuntimeProvider runtime={runtime}><aui.ThreadPrimitive.Messages components={{ AssistantMessage: Message }} /></aui.AssistantRuntimeProvider>;
+  }
+  const container = document.createElement("div"); document.body.append(container);
+  root = createRoot(container);
+  await act(async () => { root!.render(<Fixture />); });
+  const [failed, list, read] = container.querySelectorAll<HTMLElement>('[data-slot="tool-call"]');
+  expect(failed!.textContent).toMatch(/查看其他会话失败|Check conversations failed/);
+  expect(failed!.textContent).not.toMatch(/查看了会话|Checked conversation/);
+  expect(failed!.textContent).not.toContain(reason);
+  await act(async () => { failed!.querySelector("button")!.click(); });
+  expect(failed!.textContent).toContain(reason);
+  expect(list!.textContent).toMatch(/查看了项目里的其他会话|Checked other conversations in this project/);
+  expect(read!.querySelector('[data-slot="tool-target-link"]')?.textContent).toBe("改测试");
 });
 
 test("built-in browser tool calls render the same underlined target link and open the right dock browser on click", async () => {
