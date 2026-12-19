@@ -3,6 +3,12 @@ import { LoaderCircle } from "lucide-react";
 import { check, type UpdateResult } from "../../lib/desktop-bridge";
 import { confirmAction } from "../../lib/confirm-action";
 import { localizeError } from "../../lib/error-localization";
+import {
+  sendTestDesktopNotification,
+  setTaskNotificationMode,
+  useTaskNotificationMode,
+  type TaskNotificationMode,
+} from "../../lib/task-notifications";
 import { saveLanguageSetting, useLocale, type LanguageSetting, type LocalizedMessage } from "../../localization";
 import { AppearanceOptions } from "./AppearanceOptions";
 import { AdministratorLaunchOption } from "./administrator-launch-option";
@@ -12,6 +18,7 @@ type UpdatePhase = { kind: "idle" } | { kind: "checking" } | { kind: "downloadin
 
 export function GeneralSection() {
   const { t, languageSetting } = useLocale();
+  const notificationMode = useTaskNotificationMode();
   const [updateStatus, setUpdateStatus] = useState<LocalizedMessage | null>(null);
   const [phase, setPhase] = useState<UpdatePhase>({ kind: "idle" });
 
@@ -74,6 +81,27 @@ export function GeneralSection() {
         </div>
       </div>
       <AdministratorLaunchOption />
+      <div className="settings-preference-row">
+        <div><strong>{t("general.taskNotifications")}</strong><span>{t("general.taskNotificationsDescription")}</span></div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <SettingsSelect
+            value={notificationMode}
+            onChange={(value) => setTaskNotificationMode(value as TaskNotificationMode)}
+            options={[
+              { value: "background", label: t("general.taskNotificationsBackground") },
+              { value: "always", label: t("general.taskNotificationsAlways") },
+              { value: "off", label: t("general.taskNotificationsOff") },
+            ]}
+          />
+          <button
+            className="settings-secondary-action"
+            type="button"
+            onClick={() => void sendTestDesktopNotification()}
+          >
+            {t("general.testNotification")}
+          </button>
+        </div>
+      </div>
       <div className="settings-preference-row">
         <div><strong>{t("general.updates")}</strong><span>{t("general.updateDescription")}</span></div>
         <button className="settings-secondary-action" type="button" disabled={busy} onClick={runUpdate}>

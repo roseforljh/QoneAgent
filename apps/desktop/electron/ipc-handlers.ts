@@ -1,5 +1,5 @@
 import type { AppWindow } from "./app-window";
-import { ipcMain, shell } from "electron";
+import { ipcMain, shell, type Tray } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { SidecarManager } from "./sidecar";
@@ -10,6 +10,7 @@ import * as secretStore from "./secret-store";
 import * as fileDialogs from "./file-dialogs";
 import { administratorLaunchEnabled, setAdministratorLaunchEnabled } from "./windows-administrator";
 import { updateNativeCopy } from "./native-menus";
+import { showDesktopNotification } from "./desktop-notifications";
 
 export function registerIpcHandlers(
   getMainWindow: () => AppWindow | null,
@@ -19,6 +20,7 @@ export function registerIpcHandlers(
   updater: DesktopUpdater,
   privilege: { restricted: boolean; systemPathReady?: Promise<void>; administratorReady?: Promise<void>; administratorSupported?: boolean } = { restricted: false },
   nativeCopyChanged: () => void = () => {},
+  getTray: () => Tray | null = () => null,
 ): void {
   // 统一 invoke 入口或分命 handlers
   ipcMain.handle("desktop_invoke", async (event, cmd: string, args: Record<string, any> = {}) => {
@@ -189,6 +191,18 @@ export function registerIpcHandlers(
       case "shell_show_item_in_folder": {
         await revealPathInFolder(args.path);
         return;
+      }
+      case "show_desktop_notification": {
+        return showDesktopNotification(
+          {
+            title: typeof args.title === "string" ? args.title : "QoneAgent",
+            body: typeof args.body === "string" ? args.body : "",
+            sessionId: typeof args.sessionId === "string" ? args.sessionId : undefined,
+            onlyWhenUnfocused: args.onlyWhenUnfocused === true,
+          },
+          getMainWindow,
+          getTray,
+        );
       }
       case "update_check": {
         return updater.check(typeof args.timeout === "number" ? args.timeout : undefined);

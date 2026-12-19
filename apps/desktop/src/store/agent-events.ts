@@ -8,6 +8,8 @@ import { preserveServerOperationResult, serverOperationInfo, serverOperationCanc
 import { getQoneMessageQueue } from "../lib/qone-message-queue";
 import { lastUserTurn } from "../lib/agent-communication";
 import { sessionStore } from "../lib/session-execution-state";
+import { notifyAgentTaskFinished } from "../lib/task-notifications";
+import { sessionById } from "../lib/store-indexes";
 
 
 import type { ExecutionPhase, ToolCall } from "../store";
@@ -389,6 +391,7 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
           }
           const terminalRunStatus = ev.type === "agent.completed" ? "completed" : ev.type === "agent.cancelled" ? "cancelled" : "failed";
           const completedAt = Date.now();
+          const shouldClearRunning = isActiveRun || !eventStore.getState().activeRunId;
           // 合并单次终态更新为一次原子 setState，消除完成时连续多次整树重渲与状态浅拷贝。
           eventStore.setState((st) => {
             const nextToolCalls: ToolCall[] = st.toolCalls.map((call) => call.runId === ev.runId && (call.status === "running" || call.status === "waiting")
@@ -430,14 +433,25 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
                 activeRunId: undefined,
                 executionPhase: undefined,
                 approvals: [],
-                runningSessionIds: ev.sessionId ? st.runningSessionIds.filter((id) => id !== ev.sessionId) : st.runningSessionIds,
               } : {}),
+              ...(shouldClearRunning && ev.sessionId ? { runningSessionIds: st.runningSessionIds.filter((id) => id !== ev.sessionId) } : {}),
               ...(ev.sessionId && !st.completedSessionIds.includes(ev.sessionId) ? { completedSessionIds: [...st.completedSessionIds, ev.sessionId] } : {}),
               ...(ev.type === "agent.cancelled" ? {
                 titleGeneratingSessionIds: st.titleGeneratingSessionIds.filter((id) => id !== (ev.sessionId ?? st.currentSessionId)),
               } : {}),
             };
           });
+          if (ev.type === "agent.completed" || ev.type === "agent.failed") {
+            const state = eventStore.getState();
+            const session = sessionId ? (sessionById(state.sessions, sessionId) ?? state.sideChats[sessionId]) : undefined;
+            notifyAgentTaskFinished({
+              sessionId,
+              sessionTitle: session?.title,
+              status: ev.type === "agent.completed" ? "completed" : "failed",
+              summary: appendedMessage?.content,
+              error: typeof p?.message === "string" ? p.message : undefined,
+            });
+          }
           if (sessionId) {
             const state = eventStore.getState();
             requestSessionMessages(sessionId);

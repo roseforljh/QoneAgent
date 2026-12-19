@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionInfo, SubagentRunInfo } from "@qone/protocol";
 import { createSidebarSessionsSelector, isSidebarSessionRunning, recentSidebarSessions } from "../src/lib/sidebar-sessions";
 import { createSubagentImagesSelector } from "../src/lib/subagent-images";
-import { useSidebarRows } from "../src/lib/sidebar-rows";
+import { useSidebarRows, resetSidebarActivity, setSidebarGoalRunning } from "../src/lib/sidebar-rows";
 import { useStore } from "../src/store";
 import { conversationSession, conversationWorkspace } from "../src/lib/session-execution-state";
 import { createSubagentMediaSelector, subagentImageGenerations } from "../src/lib/subagent-image-generations";
@@ -53,6 +53,47 @@ test("sidebar spins while a chat compacts its context after the run ended", () =
   expect(isSidebarSessionRunning({ ...idle, compactionStatuses: { a: { requestId: "r", throughMessageId: "m", startedAt: 1 } } }, "a")).toBe(true);
   expect(isSidebarSessionRunning({ ...idle, autoCompactionStatuses: { a: { id: "c", runId: "run", throughMessageId: "m", startedAt: 1 } } }, "a")).toBe(true);
   expect(isSidebarSessionRunning({ ...idle, autoCompactionStatuses: { a: { id: "c", runId: "run", throughMessageId: "m", startedAt: 1 } } }, "b")).toBe(false);
+});
+
+test("sidebar spins while background shell jobs or active goals are running in any session", () => {
+  const previous = useStore.getState();
+  try {
+    resetSidebarActivity();
+    useStore.setState({
+      backgroundJobs: [{
+        id: "job-1",
+        sessionId: "bg-chat",
+        command: "bun run build",
+        status: "running",
+        startedAt: 1,
+        output: "",
+      }],
+    });
+    expect(isSidebarSessionRunning(useSidebarRows.getState(), "bg-chat")).toBe(true);
+    expect(isSidebarSessionRunning(useSidebarRows.getState(), "idle-chat")).toBe(false);
+
+    useStore.setState({
+      backgroundJobs: [{
+        id: "job-1",
+        sessionId: "bg-chat",
+        command: "bun run build",
+        status: "exited",
+        exitCode: 0,
+        startedAt: 1,
+        endedAt: 2,
+        output: "",
+      }],
+    });
+    expect(isSidebarSessionRunning(useSidebarRows.getState(), "bg-chat")).toBe(false);
+
+    setSidebarGoalRunning("goal-chat", true);
+    expect(isSidebarSessionRunning(useSidebarRows.getState(), "goal-chat")).toBe(true);
+    setSidebarGoalRunning("goal-chat", false);
+    expect(isSidebarSessionRunning(useSidebarRows.getState(), "goal-chat")).toBe(false);
+  } finally {
+    resetSidebarActivity();
+    useStore.setState(previous, true);
+  }
 });
 
 test("assistant activity leaves sidebar summaries stable, while user activity and title/project changes update only their row", () => {

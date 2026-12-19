@@ -1,10 +1,60 @@
-import type { SessionInfo } from "@qone/protocol";
+import type { BackgroundShellJobInfo, SessionInfo } from "@qone/protocol";
 import type { AgentState } from "../store";
 import { sessionActivityAt } from "./session-recency";
 import { sessionById } from "./store-indexes";
 
-export function isSidebarSessionRunning(state: Pick<AgentState, "runningSessionIds" | "subagentRunningSessionIds" | "compactionStatuses" | "autoCompactionStatuses">, sessionId: string) {
-  return state.runningSessionIds.includes(sessionId) || state.subagentRunningSessionIds.includes(sessionId)
+export type SidebarRunningState = Pick<AgentState, "runningSessionIds" | "subagentRunningSessionIds" | "compactionStatuses" | "autoCompactionStatuses"> & {
+  backgroundJobRunningSessionIds?: readonly string[];
+  activeGoalSessionIds?: readonly string[];
+};
+
+/** 收集当前仍有运行中后台命令的会话 ID（按出现顺序去重）。 */
+export function runningBackgroundJobSessionIds(jobs: readonly BackgroundShellJobInfo[]): string[] {
+  const ids: string[] = [];
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i]!;
+    if (job.status === "running" && job.sessionId && !ids.includes(job.sessionId)) ids.push(job.sessionId);
+  }
+  return ids;
+}
+
+let activeGoalSessionIds: string[] = [];
+const goalActivityListeners = new Set<() => void>();
+
+export function getSidebarGoalRunningIds(): readonly string[] {
+  return activeGoalSessionIds;
+}
+
+export function subscribeSidebarGoalRunning(listener: () => void): () => void {
+  goalActivityListeners.add(listener);
+  return () => goalActivityListeners.delete(listener);
+}
+
+/** 同步侧栏中处于活跃状态的 Goal 会话集合，确保目标回合衔接与等待期间左侧栏持续转圈。 */
+export function setSidebarGoalRunning(sessionId: string, active: boolean): void {
+  const has = activeGoalSessionIds.includes(sessionId);
+  if (has === active) return;
+  activeGoalSessionIds = active ? [...activeGoalSessionIds, sessionId] : activeGoalSessionIds.filter((id) => id !== sessionId);
+  for (const listener of goalActivityListeners) listener();
+}
+
+export function pruneSidebarGoalRunning(isLive: (id: string) => boolean): void {
+  if (activeGoalSessionIds.every(isLive)) return;
+  activeGoalSessionIds = activeGoalSessionIds.filter(isLive);
+  for (const listener of goalActivityListeners) listener();
+}
+
+export function resetSidebarActivity(): void {
+  if (activeGoalSessionIds.length === 0) return;
+  activeGoalSessionIds = [];
+  for (const listener of goalActivityListeners) listener();
+}
+
+export function isSidebarSessionRunning(state: SidebarRunningState, sessionId: string) {
+  return state.runningSessionIds.includes(sessionId)
+    || state.subagentRunningSessionIds.includes(sessionId)
+    || Boolean(state.backgroundJobRunningSessionIds?.includes(sessionId))
+    || Boolean(state.activeGoalSessionIds?.includes(sessionId))
     || Boolean(state.compactionStatuses[sessionId] || state.autoCompactionStatuses[sessionId]);
 }
 

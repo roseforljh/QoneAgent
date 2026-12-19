@@ -5,6 +5,7 @@ import { useStore } from "../../store";
 import { useLocale } from "../../localization";
 import { filterSidebarSessions, sortSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences, useSidebarSort } from "../../lib/sidebar-preferences";
 import { RECENT_SIDEBAR_SESSION_LIMIT, recentSidebarSessions } from "../../lib/sidebar-sessions";
+import { useSidebarRows } from "../../lib/sidebar-rows";
 import { CodexIcon } from "../ui/CodexIcon";
 import folderIcon from "../../assets/codex-icons/folder-light-16.svg";
 import chevronIcon from "../../assets/codex-icons/chevron-right-md-light-16.svg";
@@ -51,12 +52,14 @@ function SessionCard({ title, hint, sessions, newChatLabel, onNewChat, onClose }
   onClose: () => void;
 }) {
   const loaded = useStore((state) => state.sessionsLoaded);
-  const currentSessionId = useStore((state) => state.currentSessionId);
-  const runningIds = useStore((state) => state.runningSessionIds);
-  const subagentRunningIds = useStore((state) => state.subagentRunningSessionIds);
-  const compactionStatuses = useStore((state) => state.compactionStatuses);
-  const autoCompactionStatuses = useStore((state) => state.autoCompactionStatuses);
-  const selectSession = useStore((state) => state.selectSession);
+  const currentSessionId = useSidebarRows((state) => state.currentSessionId);
+  const runningIds = useSidebarRows((state) => state.runningSessionIds);
+  const subagentRunningIds = useSidebarRows((state) => state.subagentRunningSessionIds);
+  const backgroundJobRunningIds = useSidebarRows((state) => state.backgroundJobRunningSessionIds);
+  const activeGoalIds = useSidebarRows((state) => state.activeGoalSessionIds);
+  const compactionStatuses = useSidebarRows((state) => state.compactionStatuses);
+  const autoCompactionStatuses = useSidebarRows((state) => state.autoCompactionStatuses);
+  const selectSession = useSidebarRows((state) => state.selectSession);
   return <>
     <div className="q-project-popover-heading">
       <span className="min-w-0 flex-1 truncate" title={hint}>{title}</span>
@@ -66,7 +69,7 @@ function SessionCard({ title, hint, sessions, newChatLabel, onNewChat, onClose }
     </div>
     <div className="q-project-popover-list">
       {loaded || sessions.length > 0 ? <ProjectSessionList sessions={sessions} currentSessionId={currentSessionId}
-        runningIds={[...runningIds, ...subagentRunningIds, ...Object.keys(compactionStatuses), ...Object.keys(autoCompactionStatuses)]} onSelect={(id) => { selectSession(id); onClose(); }} />
+        runningIds={[...runningIds, ...subagentRunningIds, ...backgroundJobRunningIds, ...activeGoalIds, ...Object.keys(compactionStatuses), ...Object.keys(autoCompactionStatuses)]} onSelect={(id) => { selectSession(id); onClose(); }} />
         : <SidebarLoadingSkeleton layout="list" />}
     </div>
   </>;

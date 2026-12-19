@@ -27,6 +27,7 @@ import { administratorLaunchEnabled, tryAdministratorTerminal } from "./windows-
 import { DockCdp } from "./dock-cdp";
 import { installApplicationMenu, installContextMenu, nativeCopy } from "./native-menus";
 import { isAuthorizedAsset } from "./file-dialogs";
+import { ensureWindowsNotificationIdentity } from "./desktop-notifications";
 
 const windows = process.platform === "win32";
 const integrity = windows ? app.getAppMetrics().find(({ pid }) => pid === process.pid)?.integrityLevel : undefined;
@@ -366,6 +367,7 @@ function startDesktop(): void {
   app.whenReady().then(() => {
     ensureGlobalInstructions();
     installApplicationMenu();
+    void ensureWindowsNotificationIdentity();
 
     // 处理 app:// 生产页面协议
     protocol.handle("app", (request) => {
@@ -406,7 +408,7 @@ function startDesktop(): void {
 
     registerIpcHandlers(() => mainWindow, sidecar, terminal, browserDock, updater, {
       restricted: restricted || administratorRequested, systemPathReady, administratorReady, administratorSupported,
-    }, updateTrayMenu);
+    }, updateTrayMenu, () => tray);
 
     mainWindow = createMainWindow();
     createTray();

@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { SessionInfo } from "@qone/protocol";
+import type { AgentState } from "../store";
 import type { BrowserDockRequest } from "./browser-dock";
 import type { RunChangesTarget } from "./run-changes-navigation";
 import type { WorkspaceFileLocation, WorkspaceFileTarget } from "./workspace-file-navigation";
@@ -9,6 +11,8 @@ export type DockView = "session" | "terminal" | "files" | "file" | "git" | "brow
 export type DockFileTarget = WorkspaceFileLocation & Pick<WorkspaceFileTarget, "attachment"> & { path: string; requestId: string };
 export type DockTab = { id: string; view: DockView; workspaceId?: string; /** SSH terminal target. */ serverId?: string; browserTarget?: BrowserDockRequest; fileTarget?: DockFileTarget; changesTarget?: RunChangesTarget; refreshNonce?: number };
 export interface DockScope {
+  /** 首条消息创建会话后仍沿用草稿的 React 实例，避免重建原生视图。 */
+  mountKey?: string;
   sessionId?: string;
   workspaceId?: string;
   openTabs: DockTab[];
@@ -66,6 +70,17 @@ export function createDockStateStore(storage = createJSONStorage<DockPersistedSt
 }
 
 export const useDockState = createDockStateStore();
+
+export function promoteDraftDock(draft: AgentState, session: SessionInfo) {
+  if (draft.currentSessionId || !draft.creatingSession || draft.pendingMessage === undefined) return;
+  if (draft.draftWorkspaceId !== session.workspaceId || draft.currentWorkspaceId !== session.workspaceId) return;
+  const mountKey = dockScopeKey(undefined, session.workspaceId, draft.draftDockId);
+  const key = dockScopeKey(session.id);
+  const { scopes } = useDockState.getState();
+  if (!scopes[mountKey] || scopes[key]) return;
+  const { [mountKey]: scope, ...remaining } = scopes;
+  useDockState.setState({ scopes: { ...remaining, [key]: { ...scope, mountKey, sessionId: session.id } } });
+}
 
 export function removeDockTab(scope: DockScope, id: string): DockScope {
   const index = scope.openTabs.findIndex((tab) => tab.id === id);

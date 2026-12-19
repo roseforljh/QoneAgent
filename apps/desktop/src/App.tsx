@@ -47,6 +47,7 @@ import closeIcon from "./assets/codex-icons/xmark-md-light-16.svg";
 import gearIcon from "./assets/codex-icons/gear-light-16.svg";
 import { cn } from "./lib/utils";
 import { ConfirmationDialogHost } from "./components/ui/ConfirmationDialog";
+import { listen } from "./lib/desktop-bridge";
 import { confirmDestructiveAction } from "./lib/confirm-action";
 import { AnimatedSidebarIcon } from "./components/ui/AnimatedSidebarIcon";
 import { useLocale } from "./localization";
@@ -417,8 +418,12 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
   const openSidebar = useCallback(() => setSidebarCollapsed(false), [setSidebarCollapsed]);
   useEffect(() => {
     window.addEventListener("qone-open-settings", openSettings);
-    return () => window.removeEventListener("qone-open-settings", openSettings);
-  }, [openSettings]);
+    window.addEventListener("qone-close-settings", closeSettings);
+    return () => {
+      window.removeEventListener("qone-open-settings", openSettings);
+      window.removeEventListener("qone-close-settings", closeSettings);
+    };
+  }, [openSettings, closeSettings]);
   useEffect(() => {
     // 用户在当前会话里有任何交互（点击、按键、滚轮）即视为已读，清掉侧栏完成小圆点。
     // selectSession 传入当前会话 id 时只做"已读"处理，不会触发切换。
@@ -632,6 +637,24 @@ export default function App() {
   useEffect(() => {
     reportStartup("Application route mounted");
     initBridge();
+  }, []);
+
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    let active = true;
+    void listen<{ sessionId?: string }>("notification:clicked", (event) => {
+      const sessionId = event.payload?.sessionId;
+      if (!sessionId) return;
+      window.dispatchEvent(new CustomEvent("qone-close-settings"));
+      useStore.getState().selectSession(sessionId);
+    }).then((unlisten) => {
+      if (active) dispose = unlisten;
+      else unlisten();
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      dispose?.();
+    };
   }, []);
 
   const pageKey = pageTransitionKey(pathname);

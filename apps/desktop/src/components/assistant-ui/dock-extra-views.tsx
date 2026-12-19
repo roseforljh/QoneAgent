@@ -54,7 +54,6 @@ export function DockBrowserView({ browserId, sessionId, agentManaged = false, se
   const { t } = useLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef(active);
-  const selectedRef = useRef(selected);
   const browserUrlRef = useRef(initialUrl);
   const previewHtmlRef = useRef(previewHtml);
   const previewIdRef = useRef(previewId);
@@ -68,7 +67,6 @@ export function DockBrowserView({ browserId, sessionId, agentManaged = false, se
   const [snapshot, setSnapshot] = useState<string>();
   const routePresent = useIsPresent();
   activeRef.current = active && routePresent && !failed;
-  selectedRef.current = selected;
   const sessionRef = useRef<ReturnType<typeof createDockBrowserSession> | undefined>(undefined);
 
   useEffect(() => {
@@ -105,16 +103,6 @@ export function DockBrowserView({ browserId, sessionId, agentManaged = false, se
       },
     );
     sessionRef.current = session;
-    const detachHost = !isCodePreview
-      ? attachDockBrowserTab({
-          browserId,
-          sessionId,
-          url: initialUrl,
-          agentManaged,
-          selected: selectedRef.current,
-          ensureOpen: () => session.ensureOpen(),
-        })
-      : undefined;
     const sync = () => {
       if (!alive) return;
       const bounds = clipBrowserBounds(host.getBoundingClientRect(), window.innerWidth, window.innerHeight);
@@ -144,10 +132,20 @@ export function DockBrowserView({ browserId, sessionId, agentManaged = false, se
       window.removeEventListener("resize", sync);
       window.removeEventListener("transitionend", sync);
       unNav.then((off) => off()).catch(() => {});
-      detachHost?.();
       session.dispose();
       sessionRef.current = undefined;
     };
+  }, [browserId, agentManaged, isCodePreview]);
+
+  // 草稿获得会话 ID 时只重绑工具登记，不关闭或重新导航正在浏览的网页。
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || isCodePreview) return;
+    return attachDockBrowserTab({
+      browserId, sessionId, agentManaged, selected,
+      url: currentPageUrl ?? currentDataUrl ?? initialUrl,
+      ensureOpen: () => session.ensureOpen(),
+    });
   }, [browserId, agentManaged, sessionId, isCodePreview]);
 
   useEffect(() => {

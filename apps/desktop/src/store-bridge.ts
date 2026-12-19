@@ -12,6 +12,7 @@ import { DEFAULT_RUN_PERMISSION_MODE, saveNewSessionRunOptions, saveRunOptions, 
 import { reconcileServerOptions } from "./store/server-options";
 import { sessionById } from "./lib/store-indexes";
 import { composerDrafts } from "./lib/composer-drafts";
+import { promoteDraftDock } from "./lib/dock-state";
 import { pruneThreadScrollStates } from "./lib/thread-scroll-state";
 import { getQoneMessageQueue, prunePausedQueues } from "./lib/qone-message-queue";
 import { queueEditsOnDisconnect, sessionStore, switchSessionState } from "./lib/session-execution-state";
@@ -20,14 +21,9 @@ import { dispatchMemoryError, dispatchMemoryState, resetMemoryRequests } from ".
 import { dispatchExecutionStatsError, dispatchExecutionStatsSession, dispatchExecutionStatsState, markExecutionStatsChanged, resetExecutionStatsRequests } from "./lib/execution-stats-state";
 import { dispatchServerError, dispatchServerEvent } from "./lib/server-state";
 import { dispatchServerTerminal, dispatchServerTerminalError } from "./lib/server-terminal";
-import {
-  clearTrackedWorkspaceRequests,
-  dispatchFileRead,
-  dispatchWorkspaceError,
-  dispatchWorkspaceFiles,
-  dispatchWorkspaceGit,
-  dispatchWorkspaceGitDiff,
-} from "./lib/workspace-view-state";
+import { clearTrackedWorkspaceRequests, dispatchFileRead, dispatchWorkspaceError, dispatchWorkspaceFiles, dispatchWorkspaceGit, dispatchWorkspaceGitDiff } from "./lib/workspace-view-state";
+import { pruneSidebarGoalRunning, resetSidebarActivity, setSidebarGoalRunning } from "./lib/sidebar-sessions";
+import { notifyBackgroundJobUpdate, notifyGoalStatusTransition, seedBackgroundJobs, seedGoalStatus } from "./lib/task-notifications";
 import type { AgentState } from "./store";
 import { handleSideConversationEvent, retrySideConversationTransfers } from "./lib/side-conversation";
 import { applySubagentPatch, applySubagentStreaming, mergeSubagentSnapshots, subagentActivity, updateSubagent } from "./lib/subagent-state";
@@ -96,7 +92,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
       disconnectClaudeSync();
       disconnectFilePreviews();
       for (const request of metadataRequests.values()) request.reject(new Error(t("error.runtimeExited")));
-      resetMemoryRequests(); resetExecutionStatsRequests(); resetFeatureRequests();
+      resetMemoryRequests(); resetExecutionStatsRequests(); resetFeatureRequests(); resetSidebarActivity();
       useStore.setState((st) => {
         const userMessage = lastUserTurn(st.messages);
         return {
@@ -258,6 +254,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         break;
       case "session.created":
         flushNow();
+        promoteDraftDock(eventStore.getState(), msg.session);
         eventStore.setState((st) => {
           const modelId = st.draftRunOptions.modelId
             ?? (st.creatingSession ? st.selectedModelId : undefined)
@@ -300,9 +297,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
             modelRequest: undefined,
             approvals: [],
             ...switchSessionState(st, msg.session.id),
-            // A newly created conversation has no persisted queue. Establish
-            // that baseline before it can send queue.sync; its first echo is
-            // an acknowledgement, not a snapshot to restore over local work.
+            // Hydrate the empty queue before the first queue.sync echo so it cannot overwrite local work.
             queueItems: [],
             queueLoadedSessionId: msg.session.id,
             editingQueueItem: undefined,
@@ -347,7 +342,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         // Prune after computing the switch, so a deleted selection isn't cached again.
         const sideById = sideChats ? Object.fromEntries(sideChats.map((session) => [session.id, session])) : state.sideChats;
         const isLive = (id: string) => deletedId ? id !== deletedId : page?.partial || Object.hasOwn(sideById, id) || Boolean(sessionById(sessions, id));
-        if (!page?.partial) prunePausedQueues(isLive);
+        if (!page?.partial) { prunePausedQueues(isLive); pruneSidebarGoalRunning(isLive); }
         const switchState = selectionChanged ? switchSessionState(state, selected?.id) : undefined;
         const cached = switchState?.backgroundSessions ?? state.backgroundSessions;
         const backgroundSessions = Object.keys(cached).every(isLive) ? undefined
@@ -533,14 +528,15 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         break;
       }
       case "goal.current":
-        if (msg.sessionId === eventStore.getState().currentSessionId) eventStore.setState({ goal: msg.goal });
+        seedGoalStatus(msg.goal); setSidebarGoalRunning(msg.sessionId, msg.goal?.status === "active");
+        if (msg.sessionId === s.currentSessionId) eventStore.setState({ goal: msg.goal });
         break;
       case "goal.updated":
-        if (msg.goal.sessionId === eventStore.getState().currentSessionId) eventStore.setState({ goal: msg.goal });
+        setSidebarGoalRunning(msg.goal.sessionId, msg.goal.status === "active");
+        notifyGoalStatusTransition(msg.goal, (sessionById(s.sessions, msg.goal.sessionId) ?? s.sideChats[msg.goal.sessionId])?.title);
+        if (msg.goal.sessionId === s.currentSessionId) eventStore.setState({ goal: msg.goal });
         break;
-      case "goal.cleared":
-        if (msg.sessionId === eventStore.getState().currentSessionId) eventStore.setState({ goal: undefined });
-        break;
+      case "goal.cleared": setSidebarGoalRunning(msg.sessionId, false); if (msg.sessionId === s.currentSessionId) eventStore.setState({ goal: undefined }); break;
       case "session.queue":
         if (msg.sessionId === eventStore.getState().currentSessionId) eventStore.setState({ queueItems: msg.items, queueLoadedSessionId: msg.sessionId });
         break;
@@ -598,10 +594,12 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         if (msg.sessionId === eventStore.getState().currentSessionId) eventStore.setState({ subagentNotifications: msg.notifications });
         break;
       case "background-shell.job":
+        notifyBackgroundJobUpdate(msg.job, (sessionById(s.sessions, msg.job.sessionId) ?? s.sideChats[msg.job.sessionId])?.title);
         eventStore.setState((st) => ({ backgroundJobs: st.backgroundJobs.some((job) => job.id === msg.job.id)
           ? st.backgroundJobs.map((job) => job.id === msg.job.id ? msg.job : job) : [...st.backgroundJobs, msg.job] }));
         break;
       case "background-shell.jobs":
+        seedBackgroundJobs(msg.jobs);
         eventStore.setState((st) => ({ backgroundJobs: [...st.backgroundJobs.filter((job) => job.sessionId !== msg.sessionId), ...msg.jobs] }));
         break;
       case "subagent.patch":
@@ -989,6 +987,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
           delete compactionStatuses[msg.sessionId];
           return {
             compactionStatuses,
+            ...(msg.type === "session.compacted" ? { contextUsage: undefined, contextUsageRequestId: undefined } : {}),
             ...(msg.type === "session.compactionInterrupted" ? { lastError: displayRuntimeError(msg.message) } : {}),
             ...(state.currentSessionId === msg.sessionId
               ? { compactions: [...state.compactions.filter((item) => item.id !== marker.id), marker] }

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useStore } from "../../store";
 import { sessionById } from "../../lib/store-indexes";
-import { dockScopeKey } from "../../lib/dock-state";
+import { dockScopeKey, useDockState } from "../../lib/dock-state";
 
 // Terminal, diff, shiki and file readers stay out of the startup bundle.
 const WorkspaceDock = lazy(async () => ({ default: (await import("./workspace-dock")).WorkspaceDock }));
@@ -18,10 +18,6 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
   const [retained, setRetained] = useState<DockOwner[]>([]);
 
   useEffect(() => {
-    setRetained((owners) => owners.some((owner) => owner.key === current.key) ? owners : [...owners, current]);
-  }, [current.key, current.sessionId, current.workspaceId]);
-
-  useEffect(() => {
     if (!sessionsLoaded) return;
     setRetained((owners) => owners.filter((owner) => owner.key === current.key || (
       owner.hasTabs && !!owner.sessionId && sessionById(sessions, owner.sessionId)
@@ -29,6 +25,8 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
   }, [sessions, sessionsLoaded, current.key]);
 
   const handleTabsChange = useCallback((scopeKey: string, hasTabs: boolean, sessionId?: string, workspaceId?: string) => {
+    // 草稿仅在选中时挂载，首条消息创建的会话会直接接管同一个实例。
+    if (!sessionId) return;
     setRetained((owners) => {
       const existing = owners.find((item) => item.key === scopeKey);
       if (!existing) return hasTabs ? [...owners, { key: scopeKey, sessionId, workspaceId, hasTabs }] : owners;
@@ -37,7 +35,7 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
     });
   }, []);
 
-  // Render the selected owner immediately, before the retention effect runs.
+  // Render the selected owner immediately, before its tabs are reported.
   const owners = retained.some((owner) => owner.key === current.key) ? retained : [...retained, current];
   return <Suspense fallback={null}>{owners.map((owner) => {
     const active = owner.key === current.key;
@@ -45,7 +43,7 @@ export function ScopedWorkspaceDocks({ onViewChange }: { onViewChange: (view: st
       ? sessionById(sessions, owner.sessionId)?.workspaceId ?? owner.workspaceId
       : owner.workspaceId;
     return <WorkspaceDock
-      key={owner.key}
+      key={useDockState.getState().scopes[owner.key]?.mountKey ?? owner.key}
       scopeKey={owner.key}
       scopeActive={active}
       sessionId={owner.sessionId}

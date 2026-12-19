@@ -95,3 +95,29 @@ test("background conversation receives its own live usage without changing the s
   expect(useStore.getState().currentSessionId).toBe("foreground");
   expect(useStore.getState().contextUsage).toBeUndefined();
 });
+
+test("session.compacted clears stale context usage and zero tokens stays hidden", () => {
+  useStore.setState({
+    connected: true,
+    currentSessionId: "chat",
+    selectedModelId: usage.model,
+    contextUsage: usage,
+    contextUsageRequestId: "stale-req",
+    compactionStatuses: { chat: { requestId: "cmp-1", throughMessageId: "m1", startedAt: 1 } },
+  });
+  emit({
+    type: "session.compacted",
+    requestId: "cmp-1",
+    sessionId: "chat",
+    marker: { id: "cmp-1", throughMessageId: "m1", createdAt: 2, status: "completed", source: "manual" },
+  });
+  expect(useStore.getState().contextUsage).toBeUndefined();
+  expect(useStore.getState().contextUsageRequestId).toBeUndefined();
+
+  useStore.getState().refreshContextUsage();
+  const reqId = useStore.getState().contextUsageRequestId!;
+  emit({ type: "session.context", requestId: reqId, sessionId: "chat", model: usage.model, tokens: 0, contextWindow: 524_288 });
+  expect(useStore.getState().contextUsage).toEqual({ sessionId: "chat", model: usage.model, tokens: 0, contextWindow: 524_288 });
+  Object.assign(serverState, { currentSessionId: "chat", selectedModelId: usage.model, contextUsage: useStore.getState().contextUsage });
+  expect(renderToStaticMarkup(<AssistantContext />)).toBe("");
+});
