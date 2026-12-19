@@ -1562,6 +1562,7 @@ export const en: Messages = {
   "voice.baseUrl": "Base URL / Endpoint",
   "voice.customEndpointOptional": "Custom endpoint (optional, auto-built from region)",
   "voice.apiKey": "API Key",
+  "voice.getApiKey": "Get API key",
   "voice.apiKeyPlaceholder": "Enter API key (stored encrypted)",
   "voice.apiKeyOptional": "Optional (leave blank for keyless self-hosted servers)",
   "voice.keySavedPlaceholder": "Saved securely; leave blank to keep",

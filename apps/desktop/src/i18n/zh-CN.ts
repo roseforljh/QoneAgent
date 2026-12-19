@@ -1561,6 +1561,7 @@ export const zh = {
   "voice.baseUrl": "接口地址 (Base URL)",
   "voice.customEndpointOptional": "自定义端点（可选，留空按区域自动生成）",
   "voice.apiKey": "API Key",
+  "voice.getApiKey": "获取密钥",
   "voice.apiKeyPlaceholder": "输入 API Key（安全加密存储）",
   "voice.apiKeyOptional": "可选（本地自建服务无需密钥可留空）",
   "voice.keySavedPlaceholder": "已安全保存，留空则保持不变",

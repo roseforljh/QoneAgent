@@ -314,6 +314,8 @@ export interface VoiceProviderPreset {
   defaultRegion?: string;
   defaultApiVersion?: string;
   brandHost: string;
+  /** Official console page where the user creates the credentials this preset asks for. */
+  apiKeyUrl?: string;
   summaryZh: string;
   summaryEn: string;
 }
@@ -337,6 +339,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsPrompt: true,
     supportsResponseFormat: true,
     brandHost: "https://api.openai.com",
+    apiKeyUrl: "https://platform.openai.com/api-keys",
     summaryZh: "GPT-4o Transcribe / Whisper",
     summaryEn: "GPT-4o Transcribe / Whisper",
   },
@@ -356,6 +359,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsPrompt: true,
     supportsResponseFormat: true,
     brandHost: "https://api.groq.com",
+    apiKeyUrl: "https://console.groq.com/keys",
     summaryZh: "极速 Whisper V3 推理",
     summaryEn: "Ultra-fast Whisper V3 inference",
   },
@@ -372,6 +376,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     ],
     requiresApiKey: true,
     brandHost: "https://api.siliconflow.cn",
+    apiKeyUrl: "https://cloud.siliconflow.cn/account/ak",
     summaryZh: "SenseVoiceSmall / TeleSpeech",
     summaryEn: "SenseVoiceSmall / TeleSpeech",
   },
@@ -389,6 +394,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     requiresApiKey: true,
     supportsPrompt: true,
     brandHost: "https://open.bigmodel.cn",
+    apiKeyUrl: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
     summaryZh: "GLM-ASR 语音识别",
     summaryEn: "GLM-ASR speech recognition",
   },
@@ -406,6 +412,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     requiresApiKey: true,
     supportsEnableItn: true,
     brandHost: "https://dashscope.aliyuncs.com",
+    apiKeyUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key",
     summaryZh: "通义 Qwen3-ASR Flash",
     summaryEn: "Qwen3-ASR Flash",
   },
@@ -425,6 +432,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsEnableItn: true,
     defaultResourceId: "volc.bigasr.auc_turbo",
     brandHost: "https://www.volcengine.com",
+    apiKeyUrl: "https://console.volcengine.com/speech/app",
     summaryZh: "豆包大模型极速识别 V3",
     summaryEn: "Doubao BigModel Flash ASR",
   },
@@ -444,6 +452,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsSmartFormat: true,
     supportsPrompt: true,
     brandHost: "https://api.deepgram.com",
+    apiKeyUrl: "https://console.deepgram.com/",
     summaryZh: "Nova-3 / Nova-2 语音识别",
     summaryEn: "Nova-3 / Nova-2 speech API",
   },
@@ -463,6 +472,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsDiarize: true,
     supportsTagAudioEvents: true,
     brandHost: "https://api.elevenlabs.io",
+    apiKeyUrl: "https://elevenlabs.io/app/developers/api-keys",
     summaryZh: "Scribe v3 / v2 多语种转写",
     summaryEn: "Scribe v3 / v2 transcription",
   },
@@ -482,6 +492,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsTemperature: true,
     supportsPrompt: true,
     brandHost: "https://generativelanguage.googleapis.com",
+    apiKeyUrl: "https://aistudio.google.com/apikey",
     summaryZh: "Gemini 专用转写 / 原生音频",
     summaryEn: "Gemini dedicated transcribe & native audio",
   },
@@ -500,6 +511,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsRegion: true,
     defaultRegion: "eastus",
     brandHost: "https://azure.microsoft.com",
+    apiKeyUrl: "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices",
     summaryZh: "微软语音短音频识别 REST",
     summaryEn: "Microsoft Speech REST API",
   },
@@ -521,6 +533,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsPrompt: true,
     defaultApiVersion: "2024-06-01",
     brandHost: "https://azure.microsoft.com",
+    apiKeyUrl: "https://ai.azure.com/",
     summaryZh: "Azure 托管 Whisper / GPT-4o",
     summaryEn: "Azure hosted Whisper / GPT-4o",
   },
@@ -540,6 +553,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsTemperature: true,
     supportsPrompt: true,
     brandHost: "https://api.mistral.ai",
+    apiKeyUrl: "https://console.mistral.ai/api-keys",
     summaryZh: "Voxtral 语音模型",
     summaryEn: "Voxtral audio models",
   },

@@ -182,10 +182,78 @@
 .local-llm-item-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+/* One quiet button style; only "Use" carries the accent so the list reads at a glance. */
+.local-llm-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 64px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, opacity .15s ease;
+}
+
+.local-llm-action:hover:not(:disabled) {
+  background: var(--q-hover);
+  border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+}
+
+.local-llm-action:focus-visible,
+.local-llm-remove:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.local-llm-action:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+.local-llm-action.is-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.local-llm-action.is-primary:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary);
+  opacity: .85;
+}
+
+.local-llm-action.is-current {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--q-settings-icon-models) 10%, transparent);
+  color: var(--q-settings-icon-models);
+}
+
+.local-llm-action.is-current:disabled {
+  opacity: 1;
+}
+
+.local-llm-action.is-ghost {
+  min-width: 0;
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+
+.local-llm-action.is-ghost:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--foreground);
 }
 
 .local-llm-pill {
@@ -251,17 +319,23 @@
   transition: width 160ms ease;
 }
 
-.local-llm-remove {
+.local-llm-remove,
+.local-llm-remove-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 28px;
   height: 28px;
+  flex: 0 0 28px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+}
+
+.local-llm-remove-slot {
+  cursor: default;
 }
 
 .local-llm-remove:hover:not(:disabled) {
@@ -296,6 +370,5 @@
   }
   .local-llm-item-actions {
     width: 100%;
-    justify-content: flex-start;
   }
 }

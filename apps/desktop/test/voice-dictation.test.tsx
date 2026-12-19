@@ -271,12 +271,21 @@ test("VoiceSection 展示内置本地模型开关、主流云端商家及商家�
   const volcCard = [...document.querySelectorAll(".voice-provider-card")]
     .find((card) => /火山引擎|Volcengine/.test(card.textContent ?? ""));
   expect(volcCard).not.toBeUndefined();
-  const configBtn = volcCard!.querySelector<HTMLButtonElement>(".voice-provider-btns button")!;
+  // 未配置的商家显示官方密钥页入口，已配置的不再打扰
+  expect(openaiCard?.querySelector(".voice-key-link")).toBeNull();
+  const opened: unknown[] = [];
+  Object.assign(window, { electronBridge: { invoke: async (cmd: string, args?: unknown) => { opened.push([cmd, args]); } } });
+  try {
+    await act(async () => { volcCard!.querySelector<HTMLButtonElement>(".voice-key-link")!.click(); });
+  } finally { delete (window as { electronBridge?: unknown }).electronBridge; }
+  expect(opened).toEqual([["shell_open_external", { url: "https://console.volcengine.com/speech/app" }]]);
+  const configBtn = [...volcCard!.querySelectorAll<HTMLButtonElement>(".voice-provider-btns button")].at(-1)!;
   await act(async () => { configBtn.click(); });
 
   const dialog = document.querySelector('[role="dialog"]');
   expect(dialog).not.toBeNull();
   expect(dialog!.querySelector('input[placeholder="volc.bigasr.auc_turbo"]')).not.toBeNull();
+  expect(dialog!.querySelectorAll(".voice-key-link")).toHaveLength(1);
 });
 
 test("VoiceSection 检测到 NVIDIA 显卡时展示硬件加速条与满血大模型 CPU 提示", async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { LOCAL_LLM_PROVIDER_ID, localLlmCatalog, type LocalLlmSpec, type LocalLlmStatus } from "@qone/protocol";
-import { Download, LoaderCircle, X } from "lucide-react";
+import { Check, Download, LoaderCircle, X } from "lucide-react";
 import laptopIcon from "../../assets/codex-icons/laptop-light-20.svg";
 import refreshIcon from "../../assets/codex-icons/arrows-clockwise-rotate-lg-light-16.svg";
 import trashIcon from "../../assets/codex-icons/trash-light-16.svg";
@@ -344,60 +344,61 @@ export function LocalLlmSection({ selected = false, onSelect }: LocalLlmSectionP
                             </div>
 
                             <div className="local-llm-item-actions">
+                              {installed && !progress && (running || loading) && (
+                                <button
+                                  type="button"
+                                  className="local-llm-action is-ghost"
+                                  disabled={Boolean(busyAction)}
+                                  onClick={() => void handleUnload()}
+                                >
+                                  {busyAction === "unload" && <LoaderCircle size={13} className="settings-spin" />}
+                                  {t("localLlm.unload")}
+                                </button>
+                              )}
                               {progress ? (
                                 <button
                                   type="button"
-                                  className="settings-secondary-action"
+                                  className="local-llm-action"
                                   disabled={busyAction === "cancel"}
                                   onClick={() => void handleCancel()}
                                 >
                                   {t("localLlm.cancel")}
                                 </button>
                               ) : installed ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className={isCurrent ? "settings-secondary-action" : "settings-primary-action"}
-                                    disabled={isCurrent || Boolean(busyAction)}
-                                    onClick={() => handleUse(model.id)}
-                                  >
-                                    {t(isCurrent ? "localLlm.inUse" : "localLlm.use")}
-                                  </button>
-                                  {(running || loading) && (
-                                    <button
-                                      type="button"
-                                      className="settings-secondary-action"
-                                      disabled={Boolean(busyAction)}
-                                      onClick={() => void handleUnload()}
-                                    >
-                                      {busyAction === "unload" && <LoaderCircle size={14} className="settings-spin" />}
-                                      {t("localLlm.unload")}
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="local-llm-remove"
-                                    disabled={Boolean(busyAction) || Boolean(activeProgress)}
-                                    onClick={() => void handleDelete(model)}
-                                    title={t("localLlm.delete")}
-                                    aria-label={`${t("localLlm.delete")}: ${model.name}`}
-                                  >
-                                    <CodexIcon src={trashIcon} className="size-4" />
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  className={cn("local-llm-action", isCurrent ? "is-current" : "is-primary")}
+                                  disabled={isCurrent || Boolean(busyAction)}
+                                  onClick={() => handleUse(model.id)}
+                                >
+                                  {isCurrent && <Check size={13} />}
+                                  {t(isCurrent ? "localLlm.inUse" : "localLlm.use")}
+                                </button>
                               ) : (
                                 <button
                                   type="button"
-                                  className="settings-primary-action"
+                                  className="local-llm-action"
                                   disabled={installBlocked}
                                   onClick={() => void handleInstall(model.id)}
                                 >
                                   {busyAction === "install" && busyModelId === model.id
-                                    ? <LoaderCircle size={14} className="settings-spin" />
-                                    : <Download size={14} />}
+                                    ? <LoaderCircle size={13} className="settings-spin" />
+                                    : <Download size={13} />}
                                   {t("localLlm.download")}
                                 </button>
                               )}
+                              {installed && !progress ? (
+                                <button
+                                  type="button"
+                                  className="local-llm-remove"
+                                  disabled={Boolean(busyAction) || Boolean(activeProgress)}
+                                  onClick={() => void handleDelete(model)}
+                                  title={t("localLlm.delete")}
+                                  aria-label={`${t("localLlm.delete")}: ${model.name}`}
+                                >
+                                  <CodexIcon src={trashIcon} className="size-4" />
+                                </button>
+                              ) : <span className="local-llm-remove-slot" aria-hidden="true" />}
                             </div>
                           </div>
 

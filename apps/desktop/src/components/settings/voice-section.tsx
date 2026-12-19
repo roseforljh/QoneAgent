@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Cpu, Download, FolderOpen, LoaderCircle, Mic, Plus, Settings2, Square, Trash2 } from "lucide-react";
-import { invoke, isDesktop } from "../../lib/desktop-bridge";
+import { Check, Cpu, Download, ExternalLink, FolderOpen, LoaderCircle, Mic, Plus, Settings2, Square, Trash2 } from "lucide-react";
+import { invoke, isDesktop, openUrl } from "../../lib/desktop-bridge";
 import {
   LOCAL_WHISPER_BACKEND_SPECS,
   LOCAL_WHISPER_MODELS,
@@ -814,6 +814,12 @@ export function VoiceSection() {
                       {isSelected ? <><Check size={12} />{t("voice.inUse")}</> : t("voice.useProvider")}
                     </button>
                     <div className="voice-provider-btns">
+                      {!credentialsReady && preset?.apiKeyUrl && (
+                        <button type="button" className="voice-key-link" onClick={() => void openUrl(preset.apiKeyUrl!)}>
+                          {t("voice.getApiKey")}
+                          <ExternalLink size={11} aria-hidden="true" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="voice-mini-btn"

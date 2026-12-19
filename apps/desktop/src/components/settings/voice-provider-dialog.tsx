@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Save, Trash2, X } from "lucide-react";
+import { ExternalLink, Save, Trash2, X } from "lucide-react";
 import {
   VOICE_PROVIDER_PROTOCOLS,
   voiceApiKeySecret,
@@ -11,6 +11,7 @@ import {
   type VoiceProviderProtocol,
 } from "@qone/protocol";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
+import { openUrl } from "../../lib/desktop-bridge";
 import { deleteVoiceSecret, saveVoiceSecret } from "../../lib/voice-state";
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
@@ -123,6 +124,13 @@ export function VoiceProviderDialog({
   const presetModels = preset?.models ?? [];
   const isCustom = Boolean(profile.custom || isNewCustom);
   const needsAppKey = protocol === "volcengine-flash";
+  const keyUrl = isCustom ? undefined : preset?.apiKeyUrl;
+  const keyLink = keyUrl && (
+    <button type="button" className="voice-key-link" onClick={() => void openUrl(keyUrl)}>
+      {t("voice.getApiKey")}
+      <ExternalLink size={11} aria-hidden="true" />
+    </button>
+  );
   const showTemperature = protocol === "openai-whisper" || protocol === "azure-openai" || protocol === "gemini-audio";
   const showResponseFormat = protocol === "openai-whisper"
     && profile.presetId !== "siliconflow"
@@ -336,7 +344,7 @@ export function VoiceProviderDialog({
 
           {needsAppKey && (
             <label>
-              {t("voice.volcAppKey")}
+              <span className="voice-key-label">{t("voice.volcAppKey")}{keyLink}</span>
               <div className="voice-key-row">
                 <input
                   type="password"
@@ -354,7 +362,7 @@ export function VoiceProviderDialog({
           )}
 
           <label>
-            {needsAppKey ? t("voice.volcAccessKey") : t("voice.apiKey")}
+            <span className="voice-key-label">{needsAppKey ? t("voice.volcAccessKey") : t("voice.apiKey")}{!needsAppKey && keyLink}</span>
             <div className="voice-key-row">
               <input
                 type="password"
