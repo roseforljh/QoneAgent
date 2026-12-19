@@ -35,16 +35,26 @@ test("selected servers use one colored capsule with a count and clear all togeth
   useServerStore.setState({ servers: [] });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
+  let opened = 0;
   try {
-    await act(async () => root.render(<ComposerServers open={false} onOpenChange={() => {}} />));
+    await act(async () => root.render(<ComposerServers open={false} onOpenChange={(next) => { if (next) opened += 1; }} />));
     expect(host.textContent).toMatch(/服务器|Servers/);
     expect(host.textContent).toContain("2");
-    expect(host.querySelectorAll("button")).toHaveLength(2);
+    const buttons = host.querySelectorAll<HTMLButtonElement>("button");
+    expect(buttons).toHaveLength(2);
     expect(host.firstElementChild?.className).toContain("rounded-full");
     expect(host.firstElementChild?.className).toContain("q-composer-servers");
     expect(host.firstElementChild?.className).toContain("min-w-0");
     expect(host.firstElementChild?.className).toContain("overflow-hidden");
-    await act(async () => host.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
+    // 与目标胶囊一致：左侧图标位承载原位切换的清除按钮，右侧标签位打开服务器选择器。
+    expect(buttons[0]!.className).toContain("q-composer-mode-pill-icon");
+    expect(buttons[0]!.className).toContain("q-composer-servers-clear");
+    expect(buttons[0]!.querySelector(".q-composer-mode-pill-glyph")).not.toBeNull();
+    expect(buttons[0]!.querySelector(".q-composer-mode-pill-close")).not.toBeNull();
+    expect(buttons[1]!.className).toContain("q-composer-servers-trigger");
+    await act(async () => buttons[1]!.click());
+    expect(opened).toBe(1);
+    await act(async () => buttons[0]!.click());
     expect(useStore.getState().runOptionsBySession.a?.serverIds).toEqual([]);
     expect(loadRunOptions().a?.serverIds).toEqual([]);
     expect(withRunOptionDefaults({ serverIds: [] }, { serverIds: ["b"] }).serverIds).toEqual([]);

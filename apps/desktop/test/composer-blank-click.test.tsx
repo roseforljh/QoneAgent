@@ -235,6 +235,71 @@ test("focus and clicks after a leading quote chip keep the caret on the right si
     const selection = $getSelection();
     expect($isRangeSelection(selection) && selection.anchor).toMatchObject({ type: "element", offset: 0 });
   });
+
+  // 4. 行首标签后有正文时，点在正文更右侧或下方即使浏览器退回行首 (p, 0) 也应落到末尾，且焦点同步重置 (p, 0) 仍能恢复右侧光标。
+  await act(async () => { aui.composer().setText(":qone-command[mcp:mcp-rea] 1"); });
+  const cmdParagraph = input.querySelector("p")!;
+  const cmdDecorator = input.querySelector<HTMLElement>('[data-lexical-decorator="true"]')!;
+  const cmdTextSpan = input.querySelector<HTMLElement>('[data-lexical-text="true"]')!;
+  cmdDecorator.getBoundingClientRect = () => ({ x: 20, y: 10, width: 60, height: 20, top: 10, right: 80, bottom: 30, left: 20, toJSON: () => ({}) });
+  cmdTextSpan.getBoundingClientRect = () => ({ x: 80, y: 10, width: 20, height: 20, top: 10, right: 100, bottom: 30, left: 80, toJSON: () => ({}) });
+  input.getBoundingClientRect = () => ({ x: 20, y: 10, width: 300, height: 20, top: 10, right: 320, bottom: 30, left: 20, toJSON: () => ({}) });
+  let textKey = "";
+  editor.getEditorState().read(() => {
+    const last = $getRoot().getLastDescendant();
+    if (!$isTextNode(last)) throw new Error("missing text after command");
+    textKey = last.getKey();
+  });
+
+  // 4a. 在行内点击正文右侧时，即使选区误落回 (p, 0) 也修正到正文末尾而非标签左侧。
+  await act(async () => editor.update(() => { $getRoot().selectStart(); }, { discrete: true }));
+  await act(async () => {
+    cmdParagraph.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 240, clientY: 20 }));
+    cmdParagraph.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, clientX: 240, clientY: 20 }));
+  });
+  editor.getEditorState().read(() => {
+    const selection = $getSelection();
+    expect($isRangeSelection(selection) && selection.anchor).toMatchObject({ key: textKey, offset: 2 });
+  });
+
+  // 4b. 点在文本行下方空白区且 caretRangeFromPoint 误返回 (p, 0) 时，不回落到最左侧。
+  Object.assign(document, {
+    caretRangeFromPoint: () => {
+      const range = document.createRange();
+      range.setStart(cmdParagraph, 0);
+      return range;
+    },
+  });
+  try {
+    await act(async () => {
+      host.querySelector("[data-blank]")!.dispatchEvent(
+        new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 240, clientY: 25 }),
+      );
+    });
+    editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      expect($isRangeSelection(selection) && selection.anchor).toMatchObject({ key: textKey, offset: 2 });
+    });
+  } finally {
+    Reflect.deleteProperty(document, "caretRangeFromPoint");
+  }
+
+  // 4c. 指针在输入框内按下后未触发 pointerup 即失焦，再聚焦且 Chromium 同步触发 selectionchange 到 (p, 0) 时仍恢复到末尾。
+  await act(async () => {
+    input.dispatchEvent(new dom.window.PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    editor.blur();
+    input.dispatchEvent(new dom.window.FocusEvent("blur"));
+  });
+  await act(async () => {
+    input.focus();
+    dom.window.getSelection()?.setBaseAndExtent(cmdParagraph, 0, cmdParagraph, 0);
+    document.dispatchEvent(new dom.window.Event("selectionchange"));
+    await Promise.resolve();
+  });
+  editor.getEditorState().read(() => {
+    const selection = $getSelection();
+    expect($isRangeSelection(selection) && selection.anchor).toMatchObject({ key: textKey, offset: 2 });
+  });
 });
 
 test("clicking beside a line, slightly above or below it, puts the caret at the nearest text position", async () => {

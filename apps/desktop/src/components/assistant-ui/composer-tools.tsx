@@ -135,6 +135,7 @@ export const ComposerToolsPopover: FC<{
   const disabled = useAuiState((s) => s.thread.isDisabled || !!s.composer.dictation?.inputDisabled);
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const goalMode = useComposerGoalMode(sessionId);
+  const hasServers = useConversationStore((state) => ((state.currentSessionId ? state.runOptionsBySession[state.currentSessionId] : state.draftRunOptions)?.serverIds?.length ?? 0) > 0);
   const label = t("composer.openTools");
   const selectedToolRef = useRef<ComposerTool["id"] | null>(null);
 
@@ -162,7 +163,7 @@ export const ComposerToolsPopover: FC<{
                 onToolSelect(tool);
               }}>
               <ComposerToolRow tool={tool}>
-                {tool.id === "goal" && goalMode && <CodexCheckIcon className="q-composer-tool-check size-3.5" />}
+                {((tool.id === "goal" && goalMode) || (tool.id === "servers" && hasServers)) && <CodexCheckIcon className="q-composer-tool-check size-3.5" />}
               </ComposerToolRow>
             </Menu.Item>)}
           </div>

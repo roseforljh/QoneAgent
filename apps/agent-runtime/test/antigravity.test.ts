@@ -1237,8 +1237,8 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       allProxy: undefined,
       noProxy: ["localhost", "127.0.0.1", "[::1]", "10.0.0.0/8", "172.16.0.0/16", "192.168.0.0/16", ".corp.local"],
     });
-
     const { env, proxyKey } = buildAntigravityChildEnv({}, { winProxy: parsed });
+    expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe(process.platform === "win32" ? "true" : undefined);
     expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7897");
     expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7897");
     expect(env.NO_PROXY).toContain("127.0.0.1");

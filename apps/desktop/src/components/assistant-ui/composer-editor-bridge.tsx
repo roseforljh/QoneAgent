@@ -192,11 +192,29 @@ function $moveSelectionAfterClickedDirective(editor: LexicalEditor, click: { x: 
   const dom = editor.getElementByKey(directive.getKey());
   if (!dom) return false;
   const rect = getDecoratorRect(dom);
-  if (rect.width <= 0 || click.y < rect.top - 6 || click.y > rect.bottom + 6 || click.x * 2 <= rect.left + rect.right) {
+  if (rect.width <= 0 || click.y < rect.top - 6) {
+    return false;
+  }
+  const parent = directive.getParent();
+  if (click.y > rect.bottom + 6) {
+    if ($isElementNode(parent)) {
+      parent.selectEnd();
+      return true;
+    }
+    return false;
+  }
+  if (click.x * 2 <= rect.left + rect.right) {
     return false;
   }
   const next = directive.getNextSibling();
   if ($isTextNode(next)) {
+    const nextDom = editor.getElementByKey(next.getKey());
+    const nextRect = nextDom?.getBoundingClientRect();
+    if (nextRect && nextRect.width > 0 && click.x >= nextRect.right) {
+      if ($isElementNode(parent)) parent.selectEnd();
+      else next.select(next.getTextContentSize(), next.getTextContentSize());
+      return true;
+    }
     const offset = click.x >= rect.right && next.getTextContent().startsWith(" ") ? 1 : 0;
     next.select(offset, offset);
   } else {
@@ -383,6 +401,7 @@ export function ComposerEditorBridge({
     const clearPendingClick = () => { pendingClick.current = null; };
     const onRootBlur = () => {
       clearPendingClick();
+      pointerInsideRoot = false;
       if (focusingFromBridge.current) return;
       // 失焦前同步捕获仍残留在 root 内的 DOM 选区，防止异步 selectionchange 丢光标。
       editor.getEditorState().read(() => {
@@ -398,8 +417,15 @@ export function ComposerEditorBridge({
         return $isRangeSelection(current) ? { selection: current.clone(), offset: $getSelectionEndOffset(current) } : null;
       }) ?? savedSelection.current;
       queueMicrotask(() => {
-        // 若 focus 之后用户或代码已主动更新选区，不再用旧选区覆盖。
-        if (!editor.isEditable() || pointerInsideRoot || ownerDoc.activeElement !== root || selectionVersion.current !== versionAtFocus) return;
+        // 若 focus 之后用户或代码已主动更新选区，不再用旧选区覆盖；但若只是 Chromium 把选区重置到行首标签左侧，则仍需恢复。
+        if (!editor.isEditable() || pointerInsideRoot || ownerDoc.activeElement !== root) return;
+        if (selectionVersion.current !== versionAtFocus) {
+          const resetBeforeLeadingChip = Boolean(target?.offset) && editor.getEditorState().read(() => {
+            const current = $getSelection();
+            return $isRangeSelection(current) && $getSelectionEndOffset(current) === 0 && Boolean($leadingDirectiveAtCaret(current));
+          });
+          if (!resetBeforeLeadingChip) return;
+        }
         editor.update(() => $restoreOrSelectEnd(target), { discrete: true });
       });
     };
@@ -429,6 +455,27 @@ export function ComposerEditorBridge({
       const node = range?.startContainer;
       const host = node && (node instanceof Element ? node : node.parentElement);
       if (!range || !host || !element.contains(host) || host.closest('[contenteditable="false"]')) return false;
+      // 点击标签右侧或下方空白时，若 Chromium caretRangeFromPoint 退回到行首不可编辑标签之前，拒绝把光标落到最左侧。
+      if (node instanceof Element) {
+        const child = node.childNodes[range.startOffset];
+        if (child instanceof HTMLElement && child.matches('[data-lexical-decorator="true"]')) {
+          const rect = getDecoratorRect(child);
+          if (rect.width > 0 && (y > rect.bottom + 6 || x * 2 > rect.left + rect.right)) {
+            focusingFromBridge.current = true;
+            try {
+              element.focus({ preventScroll: true });
+            } finally {
+              focusingFromBridge.current = false;
+            }
+            editor.update(() => {
+              const target = $getRoot().getLastDescendant();
+              if ($isTextNode(target)) target.select(target.getTextContentSize(), target.getTextContentSize());
+              else $getRoot().selectEnd();
+            }, { discrete: true });
+            return true;
+          }
+        }
+      }
       focusingFromBridge.current = true;
       try {
         element.focus({ preventScroll: true });
@@ -438,6 +485,7 @@ export function ComposerEditorBridge({
       ownerDoc.getSelection()?.collapse(range.startContainer, range.startOffset);
       return true;
     };
+    const ownerWin = ownerDoc.defaultView;
     composer.addEventListener("mousedown", onMouseDown);
     root.addEventListener("pointerdown", onRootPointerDown, true);
     root.addEventListener("mousedown", onRootMouseDown);
@@ -446,6 +494,7 @@ export function ComposerEditorBridge({
     root.addEventListener("blur", onRootBlur);
     ownerDoc.addEventListener("pointerup", clearPointerInsideRoot, true);
     ownerDoc.addEventListener("pointercancel", clearPointerInsideRoot, true);
+    ownerWin?.addEventListener("blur", clearPointerInsideRoot);
     return () => {
       composer.removeEventListener("mousedown", onMouseDown);
       root.removeEventListener("pointerdown", onRootPointerDown, true);
@@ -455,6 +504,7 @@ export function ComposerEditorBridge({
       root.removeEventListener("blur", onRootBlur);
       ownerDoc.removeEventListener("pointerup", clearPointerInsideRoot, true);
       ownerDoc.removeEventListener("pointercancel", clearPointerInsideRoot, true);
+      ownerWin?.removeEventListener("blur", clearPointerInsideRoot);
     };
   }), [editor, focusWithSelection, selectionActions]);
   return null;

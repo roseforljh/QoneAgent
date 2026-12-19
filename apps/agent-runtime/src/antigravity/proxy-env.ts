@@ -127,6 +127,8 @@ export function buildAntigravityChildEnv(
   resolved: { url?: string; winProxy?: ParsedWindowsProxy },
 ): { env: NodeJS.ProcessEnv; proxyKey: string } {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
+  // Qone checks for updates itself. agy's detached updater opens a visible --version console on Windows (#1866).
+  if (process.platform === "win32") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   const existingNoProxy = env.NO_PROXY ?? env.no_proxy;
 
   if (hasExplicitProxy(baseEnv)) {

@@ -18,25 +18,26 @@
 .q-composer-slash-back { display: flex; align-items: center; gap: 8px; padding: 8px; margin-bottom: 3px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; cursor: pointer; }
 .q-composer-slash-back:hover { color: var(--foreground); }
 
-/* 对齐 Codex 26.1215 行内提及样式：无框、无彩底胶囊，以 15px 图标 + 3px 间距 + 柔和语义色融入正文。 */
+/* 输入框内将不可编辑标签宿主收束为与行高一致的原子 inline-block，避免 Chromium 在纯 inline contenteditable="false" 上出现光标落回行首或定位错乱。 */
+.aui-composer-input [data-lexical-decorator="true"]:has(.q-composer-tool-chip) {
+  display: inline-block !important;
+  line-height: inherit;
+  vertical-align: baseline;
+}
+
+/* 对齐 Codex 26.1215 Mention-hIgCkC[data-layout=inline-flow]：纯行内流式、无框无底色，与正文共享同一基线不偏移。 */
 .q-composer-tool-chip {
   --q-chip-color: var(--q-mention-color);
-  display: inline-flex;
-  box-sizing: border-box;
-  max-width: min(18rem, 60vw);
-  height: 1.35em;
-  align-items: center;
-  gap: 3px;
-  padding: 0 2px;
+  display: inline;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 3px;
   background: transparent;
   color: var(--q-chip-color);
   font-size: inherit;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: inherit;
   white-space: nowrap;
-  vertical-align: -0.22em;
   user-select: none;
   transition: background-color .14s ease;
 }
@@ -46,18 +47,22 @@
   justify-content: center;
   width: 15px;
   height: 15px;
-  flex: none;
+  margin-inline-end: 4px;
+  vertical-align: middle;
+  transform: translateY(calc(0.5ex - 0.5cap));
   line-height: 1;
   stroke-width: 1.8;
 }
 img.q-composer-tool-chip-icon,
-svg.q-composer-tool-chip-icon { display: block; }
+svg.q-composer-tool-chip-icon {
+  display: inline-block;
+}
+.q-composer-tool-chip span.q-composer-tool-chip-icon:not([data-slot="codex-icon"]) {
+  background: color-mix(in srgb, var(--q-chip-color) 16%, transparent);
+  color: var(--q-chip-color);
+}
 .q-composer-tool-chip-label {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  line-height: 1.35;
-  text-overflow: ellipsis;
+  display: inline;
 }
 @media (hover: hover) {
   .q-composer-tool-chip:hover .q-composer-tool-chip-label {
@@ -79,23 +84,19 @@ svg.q-composer-tool-chip-icon { display: block; }
 :root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="skill"] { --q-chip-color: #924ff7; }
 :root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="goal"] { --q-chip-color: #b4690e; }
 
-/* 用户消息气泡内（含紫/蓝/橙等主题强调色气泡）：对齐 Codex [data-user-message] 覆盖规则，跟随气泡文字色并配通透微底。 */
+/* 用户消息气泡内（对齐 Codex 26.1215 [data-user-message]）：保持纯行内无背景无套娃，继承气泡前景色。 */
 .q-user-message-bubble .q-composer-tool-chip,
 :root:not([data-theme="dark"]) .q-user-message-bubble .q-composer-tool-chip {
   --q-chip-color: currentColor;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, currentColor 14%, transparent);
+  padding: 0;
+  background: transparent;
   color: currentColor;
-}
-.q-user-message-bubble .q-composer-tool-chip:hover {
-  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 .q-user-message-bubble .q-composer-tool-chip-icon {
   opacity: 0.92;
 }
-.q-user-message-bubble .q-composer-tool-chip span.q-composer-tool-chip-icon {
-  background: color-mix(in srgb, currentColor 18%, transparent);
+.q-user-message-bubble .q-composer-tool-chip span.q-composer-tool-chip-icon:not([data-slot="codex-icon"]) {
+  background: color-mix(in srgb, currentColor 20%, transparent);
   color: currentColor;
 }
 
@@ -122,7 +123,8 @@ svg.q-composer-tool-chip-icon { display: block; }
   transition: background-color .15s ease, color .15s ease;
 }
 .q-composer-mode-pill:hover,
-.q-composer-mode-pill:focus-visible {
+.q-composer-mode-pill:focus-visible,
+.q-composer-mode-pill:focus-within {
   background: color-mix(in srgb, var(--q-mode-accent) 19%, transparent);
 }
 .q-composer-mode-pill:focus-visible {
@@ -157,11 +159,11 @@ svg.q-composer-tool-chip-icon { display: block; }
   opacity: 0;
   transform: scale(0.8);
 }
-.q-composer-goal-mode:is(:hover, :focus-visible) .q-composer-mode-pill-glyph {
+.q-composer-mode-pill:is(:hover, :focus-visible, :focus-within) .q-composer-mode-pill-glyph {
   opacity: 0;
   transform: scale(0.8);
 }
-.q-composer-goal-mode:is(:hover, :focus-visible) .q-composer-mode-pill-close {
+.q-composer-mode-pill:is(:hover, :focus-visible, :focus-within) .q-composer-mode-pill-close {
   opacity: 1;
   transform: scale(1);
 }
@@ -171,9 +173,23 @@ svg.q-composer-tool-chip-icon { display: block; }
   text-overflow: ellipsis;
 }
 .q-composer-servers {
-  padding: 0 5px 0 9px;
-  gap: 2px;
   cursor: default;
+}
+.q-composer-servers-clear {
+  width: 18px;
+  height: 18px;
+  margin-inline: -2px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color .14s ease;
+}
+.q-composer-servers-clear:hover,
+.q-composer-servers-clear:focus-visible {
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 .q-composer-servers-trigger {
   display: inline-flex;
@@ -181,6 +197,7 @@ svg.q-composer-tool-chip-icon { display: block; }
   height: 100%;
   align-items: center;
   gap: 5px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
@@ -195,28 +212,6 @@ svg.q-composer-tool-chip-icon { display: block; }
   font-size: 10px;
   line-height: 14px;
   font-variant-numeric: tabular-nums;
-}
-.q-composer-servers-clear {
-  display: inline-grid;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  place-items: center;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  opacity: 0.65;
-  cursor: pointer;
-  transition: opacity .14s ease, background-color .14s ease;
-}
-.q-composer-servers:is(:hover, :focus-within) .q-composer-servers-clear {
-  opacity: 0.9;
-}
-.q-composer-servers-clear:hover,
-.q-composer-servers-clear:focus-visible {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 .q-composer-servers-trigger:focus-visible,
 .q-composer-servers-clear:focus-visible {
