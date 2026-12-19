@@ -2,13 +2,12 @@ import type { AppWindow } from "./app-window";
 import { spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
 import path from "node:path";
-import { app, session, Notification } from "electron";
+import { app, session } from "electron";
 import { getRootDataDir } from "./data-paths";
 import { getSecrets, persistRuntimeSecret } from "./secret-store";
 import { killProcessTree } from "./process-tree";
 import { elevatedTerminalEnv, type ShellHostRequest } from "@qone/protocol/terminal-host";
 import type { AdministratorTerminalHost } from "./administrator-terminal-host";
-import { nativeCopy } from "./native-menus";
 import { readToolSystemProxy } from "./tool-proxy";
 import { toolProxyEnvironmentKey } from "@qone/protocol/proxy-environment";
 
@@ -33,6 +32,8 @@ const IMMEDIATE_FLUSH_TYPES = new Set([
   "model.list",
   "file.read",
   "file.preview",
+  "voice.status",
+  "voice.transcribed",
   "error",
 ]);
 
@@ -195,17 +196,6 @@ export class SidecarManager {
     for (let i = 0; i < events.length; i++) {
       const event = events[i];
       if (!event || typeof event !== "object") continue;
-      const record = event as { type?: unknown; event?: { type?: unknown } };
-      if (record.type === "agent.event" && record.event?.type === "agent.completed") {
-        try {
-          new Notification({
-            title: "QoneAgent",
-            body: nativeCopy.completed,
-          }).show();
-        } catch (e) {
-          console.error("[sidecar] notification failed:", e);
-        }
-      }
       if (shouldFlushImmediately(event)) flushNow = true;
       this.batchQueue.push(event);
     }

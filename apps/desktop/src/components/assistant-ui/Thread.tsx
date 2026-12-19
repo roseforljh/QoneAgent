@@ -13,6 +13,7 @@ import { ServerPickerDialog } from "./server-picker-dialog";
 import { ComposerTriggers } from "./composer-triggers";
 import { ComposerEditorBridge, type ComposerSelectionActions, type InsertComposerCommand, type InsertComposerTool, type InsertComposerToolOptions } from "./composer-editor-bridge";
 import { ComposerActionGlyph } from "./composer-action-glyph";
+import { ComposerDictationBar, ComposerDictationButton, ComposerDictationErrorBanner, useComposerDictation, type ComposerDictationController } from "./composer-dictation";
 import { LongPasteAttachmentPlugin } from "./long-paste-attachment";
 import { ComposerLinkNode } from "./composer-link-node";
 import { ComposerLinkPastePlugin } from "./composer-link-paste";
@@ -31,7 +32,6 @@ import { pairMessageIds } from "./message-pairing";
 import { messageDaySeparators } from "./message-day-separators";
 import { MessageSourcesView } from "./message-sources-view";
 import { AssistantContext } from "./assistant-context";
-import { TooltipIconButton } from "./tooltip-icon-button";
 import { AssistantMessageActions, UserMessageActions } from "./message-actions";
 import { SelectedTextActions } from "./selected-text-actions";
 import { Button } from "../ui/Button";
@@ -77,8 +77,6 @@ import type { ThreadMessage } from "@assistant-ui/react";
 import { LexicalComposerInput } from "@assistant-ui/react-lexical";
 import {
   CornerDownRightIcon,
-  MicIcon,
-  SquareIcon,
   FolderPlusIcon,
   Loader2Icon,
 } from "lucide-react";
@@ -454,6 +452,21 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
   const setServerIds = useConversationStore((state) => state.setServerIds);
   const openServerPicker = useCallback(() => setServersOpen(true), []);
   const menuOpen = toolsMenuOpen || mentionOpen || slashOpen;
+  const onDictationInsert = useCallback((text: string) => { selectionActionsRef.current?.insertText(text); }, []);
+  const onDictationSend = useCallback(() => {
+    const thread = aui.thread.getState();
+    if (compacting || (thread.isRunning && !thread.capabilities.queue)) return;
+    aui.composer().send();
+  }, [aui, compacting]);
+  const dictationSendBlocked = useAuiState((state) => compacting || (state.thread.isRunning && !state.thread.capabilities.queue));
+  const dictation = useComposerDictation({
+    onInsertText: onDictationInsert,
+    onSend: onDictationSend,
+    disabled: compacting,
+    isSideChat,
+    containerRef: shellRef,
+  });
+  const dictationActive = dictation.phase === "recording" || dictation.phase === "transcribing";
 
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
@@ -485,9 +498,14 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
             <ComposerHistoryPlugin menuOpen={menuOpen} />
           </LexicalComposerInput>
           <ComposerTriggers tools={tools} suspended={toolsMenuOpen} onToolSelect={onToolSelect} readTriggerOffset={readTriggerOffset} restoreCursorOffset={restoreCursorOffset} onCommandSelect={onCommandSelect} onMentionStateChange={setMentionOpen} onSlashStateChange={setSlashOpen} />
-          <ComposerAction showServersPill={!showContextBar} serversOpen={serversOpen} onServersOpenChange={setServersOpen} toolsMenu={
-            <ComposerToolsPopover anchor={shellRef} tools={tools} open={toolsMenuOpen} onOpenChange={setToolsMenuOpen} onToolSelect={onToolSelect} />
-          } />
+          <ComposerDictationErrorBanner controller={dictation} />
+          {dictationActive ? (
+            <ComposerDictationBar controller={dictation} sendDisabled={dictationSendBlocked} />
+          ) : (
+            <ComposerAction showServersPill={!showContextBar} serversOpen={serversOpen} onServersOpenChange={setServersOpen} dictation={dictation} toolsMenu={
+              <ComposerToolsPopover anchor={shellRef} tools={tools} open={toolsMenuOpen} onOpenChange={setToolsMenuOpen} onToolSelect={onToolSelect} />
+            } />
+          )}
         </div>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
       {showContextBar && <ServerPickerDialog open={serversOpen} onOpenChange={setServersOpen} title={t("servers.title")} description={t("composer.toolServersDescription")} ids={serverIds} onChange={setServerIds} />}
@@ -495,7 +513,7 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
   );
 });
 
-const ComposerAction: FC<{ toolsMenu: ReactNode; showServersPill: boolean; serversOpen: boolean; onServersOpenChange: (open: boolean) => void }> = memo(({ toolsMenu, showServersPill, serversOpen, onServersOpenChange }) => {
+const ComposerAction: FC<{ toolsMenu: ReactNode; showServersPill: boolean; serversOpen: boolean; onServersOpenChange: (open: boolean) => void; dictation: ComposerDictationController }> = memo(({ toolsMenu, showServersPill, serversOpen, onServersOpenChange, dictation }) => {
   const { t } = useLocale();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const stopping = useConversationStore((state) => state.stoppingRunId !== undefined);
@@ -517,22 +535,7 @@ const ComposerAction: FC<{ toolsMenu: ReactNode; showServersPill: boolean; serve
       <div className="q-composer-actions-trailing flex min-w-0 flex-1 items-center justify-end gap-1">
         <AssistantContext />
         <ModelPicker />
-        <AuiIf condition={(s) => s.thread.capabilities.dictation}>
-          <AuiIf condition={(s) => s.composer.dictation == null}>
-            <ComposerPrimitive.Dictate asChild>
-              <TooltipIconButton tooltip={t("chat.voiceInput")} side="bottom" type="button" variant="ghost" size="icon" className="aui-composer-dictate text-muted-foreground hover:text-foreground size-7 rounded-full" aria-label={t("chat.startVoiceInput")}>
-                <MicIcon className="aui-composer-dictate-icon size-4" />
-              </TooltipIconButton>
-            </ComposerPrimitive.Dictate>
-          </AuiIf>
-          <AuiIf condition={(s) => s.composer.dictation != null}>
-            <ComposerPrimitive.StopDictation asChild>
-              <TooltipIconButton tooltip={t("chat.stopDictation")} side="bottom" type="button" variant="ghost" size="icon" className="aui-composer-stop-dictation text-destructive size-7 rounded-full" aria-label={t("chat.stopVoiceInput")}>
-                <SquareIcon className="aui-composer-stop-dictation-icon size-3.5 animate-pulse fill-current" />
-              </TooltipIconButton>
-            </ComposerPrimitive.StopDictation>
-          </AuiIf>
-        </AuiIf>
+        <ComposerDictationButton controller={dictation} disabled={compacting} />
         <div className="q-composer-submit-control relative size-7 shrink-0">
           <span className="q-composer-submit-glyph pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
             <ComposerActionGlyph stopped={!showSend} />

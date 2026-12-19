@@ -1,0 +1,525 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LoaderCircle } from "lucide-react";
+import arrowUpIcon from "../../assets/codex-icons/arrow-up-lg-light-16.svg";
+import checkIcon from "../../assets/codex-icons/checkmark-md-light-16.svg";
+import micIcon from "../../assets/codex-icons/microphone-light-20.svg";
+import retryIcon from "../../assets/codex-icons/arrow-rotate-counterclockwise-light-16.svg";
+import xmarkIcon from "../../assets/codex-icons/xmark-md-light-16.svg";
+import { TooltipIconButton } from "./tooltip-icon-button";
+import { CodexIcon } from "../ui/CodexIcon";
+import { useLocale } from "../../localization";
+import {
+  playDictationCue,
+  ScrollingWaveformRenderer,
+  VoiceRecorder,
+  type RecordedAudioResult,
+} from "../../lib/voice-audio";
+import {
+  requestVoiceStatus,
+  transcribeVoiceAudio,
+  useVoiceState,
+} from "../../lib/voice-state";
+import { useStore } from "../../store";
+import "./composer-dictation.css";
+
+export type DictationPhase = "idle" | "starting" | "recording" | "transcribing" | "retry";
+export type DictationSubmitAction = "insert" | "send";
+
+export interface ComposerDictationController {
+  phase: DictationPhase;
+  submitAction: DictationSubmitAction | null;
+  elapsedSec: number;
+  error: string | null;
+  ready: boolean;
+  activeEngineLabel: string;
+  waveformCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  startDictation: () => Promise<void>;
+  stopDictation: (action: DictationSubmitAction | "abort") => Promise<void>;
+  retryDictation: () => Promise<void>;
+  clearError: () => void;
+  openVoiceSettings: () => void;
+}
+
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function activeEngineName(voice: ReturnType<typeof useVoiceState>["status"]): string {
+  if (voice.config.local.enabled) return `Whisper ${voice.config.local.modelId}`;
+  const profile = voice.config.profiles.find((p) => p.id === voice.config.activeProfileId);
+  return profile ? `${profile.name} · ${profile.model}` : "";
+}
+
+// 全局互斥锁：避免主会话与侧边聊天同时响应快捷键或抢占同一个麦克风设备
+let activeDictationOwnerId: symbol | null = null;
+
+export function normalizeMicError(error: unknown, t: ReturnType<typeof useLocale>["t"]): string {
+  if (error instanceof DOMException) {
+    if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") {
+      return t("voice.micPermissionDenied");
+    }
+    if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
+      return t("voice.micNotFound");
+    }
+    if (error.name === "NotReadableError") {
+      return t("voice.micBusy");
+    }
+  }
+  return error instanceof Error && error.message.trim() ? error.message.trim() : t("voice.micStartFailed");
+}
+
+export function useComposerDictation(options: {
+  onInsertText: (text: string) => void;
+  onSend: () => void;
+  disabled?: boolean;
+  isSideChat?: boolean;
+  containerRef?: React.RefObject<HTMLElement | null>;
+}): ComposerDictationController {
+  const { onInsertText, onSend, disabled, isSideChat = false, containerRef } = options;
+  const { t } = useLocale();
+  const connected = useStore((state) => state.connected);
+  const voiceState = useVoiceState();
+  const [phase, setPhase] = useState<DictationPhase>("idle");
+  const [submitAction, setSubmitAction] = useState<DictationSubmitAction | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  const ownerIdRef = useRef<symbol>(Symbol("dictation"));
+  const waveformCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const recorderRef = useRef<VoiceRecorder | null>(null);
+  const rendererRef = useRef<ScrollingWaveformRenderer | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const lastAudioRef = useRef<RecordedAudioResult | null>(null);
+  const lastActionRef = useRef<DictationSubmitAction>("insert");
+  const activeRequestRef = useRef<{ cancel: () => void } | null>(null);
+  const phaseRef = useRef<DictationPhase>("idle");
+  phaseRef.current = phase;
+
+  useEffect(() => {
+    if (connected && !voiceState.loaded) {
+      void requestVoiceStatus().catch(() => undefined);
+    }
+  }, [connected, voiceState.loaded]);
+
+  const stopWaveformLoop = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const startWaveformLoop = useCallback(() => {
+    stopWaveformLoop();
+    const renderer = new ScrollingWaveformRenderer();
+    rendererRef.current = renderer;
+    const reducedMotion = typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let lastTs = performance.now();
+    const step = (now: number) => {
+      renderer.advance(now - lastTs, reducedMotion);
+      const canvas = waveformCanvasRef.current;
+      if (canvas) renderer.draw(canvas, reducedMotion);
+      lastTs = now;
+      rafRef.current = window.requestAnimationFrame(step);
+    };
+    rafRef.current = window.requestAnimationFrame(step);
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    timerRef.current = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+  }, [stopWaveformLoop]);
+
+  const openVoiceSettings = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("qone-open-settings", { detail: { section: "voice" } }));
+  }, []);
+
+  const clearError = useCallback(() => {
+    setError(null);
+    if (phaseRef.current === "retry") {
+      lastAudioRef.current = null;
+      setPhase("idle");
+    }
+  }, []);
+
+  const runTranscription = useCallback(async (audio: RecordedAudioResult, action: DictationSubmitAction) => {
+    lastAudioRef.current = audio;
+    lastActionRef.current = action;
+    setPhase("transcribing");
+    setSubmitAction(action);
+    setError(null);
+
+    const request = transcribeVoiceAudio({
+      audioBase64: audio.audioBase64,
+      mimeType: audio.mimeType,
+    });
+    activeRequestRef.current = { cancel: request.cancel };
+    try {
+      const outcome = await request.promise;
+      if (activeRequestRef.current?.cancel !== request.cancel) return;
+      activeRequestRef.current = null;
+      lastAudioRef.current = null;
+      setSubmitAction(null);
+      setPhase("idle");
+      const text = outcome.text.trim();
+      if (!text) {
+        setError(t("voice.emptyResult"));
+        return;
+      }
+      onInsertText(text);
+      if (action === "send") {
+        // 等待 Lexical 将插入文本同步回 assistant-ui composer 状态后再触发发送
+        window.requestAnimationFrame(() => {
+          window.setTimeout(() => onSend(), 20);
+        });
+      }
+    } catch (err) {
+      if (activeRequestRef.current?.cancel !== request.cancel) return;
+      activeRequestRef.current = null;
+      setSubmitAction(null);
+      const message = err instanceof Error ? err.message : t("voice.transcribeFailed");
+      if (message === t("voice.errorCancelled")) {
+        setPhase("idle");
+        return;
+      }
+      if (voiceState.status.config.soundEffects) playDictationCue("error");
+      setError(message);
+      setPhase("retry");
+    }
+  }, [onInsertText, onSend, t, voiceState.status.config.soundEffects]);
+
+  const startDictation = useCallback(async () => {
+    if (disabled || phaseRef.current === "starting" || phaseRef.current === "recording" || phaseRef.current === "transcribing") {
+      return;
+    }
+    if (activeDictationOwnerId && activeDictationOwnerId !== ownerIdRef.current) {
+      return;
+    }
+    let currentStatus = voiceState.status;
+    if (!voiceState.loaded && connected) {
+      try {
+        currentStatus = await requestVoiceStatus();
+      } catch { /* 继续使用缓存状态 */ }
+    }
+    if (!currentStatus.ready) {
+      openVoiceSettings();
+      return;
+    }
+    activeDictationOwnerId = ownerIdRef.current;
+    setError(null);
+    lastAudioRef.current = null;
+    setPhase("starting");
+    const recorder = new VoiceRecorder();
+    recorderRef.current = recorder;
+    try {
+      await recorder.start((level) => {
+        rendererRef.current?.receive(level);
+      });
+      // 若启动期间用户已点击取消，立即释放麦克风
+      if (recorderRef.current !== recorder) {
+        recorder.abort();
+        if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
+        return;
+      }
+      if (currentStatus.config.soundEffects) playDictationCue("start");
+      setPhase("recording");
+      startWaveformLoop();
+    } catch (err) {
+      recorder.abort();
+      if (recorderRef.current === recorder) recorderRef.current = null;
+      if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
+      if (currentStatus.config.soundEffects) playDictationCue("error");
+      setError(normalizeMicError(err, t));
+      setPhase("idle");
+    }
+  }, [connected, disabled, openVoiceSettings, startWaveformLoop, t, voiceState.loaded, voiceState.status]);
+
+  const stopDictation = useCallback(async (action: DictationSubmitAction | "abort") => {
+    stopWaveformLoop();
+    rendererRef.current = null;
+    if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
+
+    if (action === "abort") {
+      if (recorderRef.current) {
+        recorderRef.current.abort();
+        recorderRef.current = null;
+      }
+      if (activeRequestRef.current) {
+        const req = activeRequestRef.current;
+        activeRequestRef.current = null;
+        req.cancel();
+      }
+      setSubmitAction(null);
+      setPhase("idle");
+      return;
+    }
+
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (!recorder) {
+      setPhase("idle");
+      return;
+    }
+    const recorded = recorder.stop();
+    if (voiceState.status.config.soundEffects) playDictationCue("stop");
+    if (recorded.durationMs < 250) {
+      setError(t("voice.tooShort"));
+      setPhase("idle");
+      return;
+    }
+    await runTranscription(recorded, action);
+  }, [runTranscription, stopWaveformLoop, t, voiceState.status.config.soundEffects]);
+
+  const retryDictation = useCallback(async () => {
+    const audio = lastAudioRef.current;
+    if (!audio) {
+      setPhase("idle");
+      return;
+    }
+    await runTranscription(audio, lastActionRef.current);
+  }, [runTranscription]);
+
+  // 快捷键支持：Alt+Shift+V 开关听写；录音中 Esc 取消、Enter 转写并发送
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === "KeyV") {
+        if (document.querySelector('[role="dialog"], [data-settings-fullscreen]')) return;
+        if (phaseRef.current === "recording") {
+          event.preventDefault();
+          void stopDictation("insert");
+          return;
+        }
+        if (phaseRef.current === "idle" && !activeDictationOwnerId) {
+          const activeEl = document.activeElement;
+          const isFocusedHere = Boolean(containerRef?.current && activeEl && containerRef.current.contains(activeEl));
+          const isFocusedInAnyComposer = Boolean(activeEl instanceof Element && activeEl.closest(".aui-composer-root"));
+          // 优先响应当前聚焦输入框；均未聚焦时仅由主会话输入框响应，避免主会话与侧边聊天冲突
+          if (isFocusedHere || (!isFocusedInAnyComposer && !isSideChat)) {
+            event.preventDefault();
+            void startDictation();
+          }
+        }
+        return;
+      }
+      if (phaseRef.current === "recording") {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          void stopDictation("abort");
+        } else if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          void stopDictation("send");
+        }
+      } else if (phaseRef.current === "transcribing" && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        void stopDictation("abort");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [containerRef, isSideChat, startDictation, stopDictation]);
+
+  useEffect(() => () => {
+    stopWaveformLoop();
+    if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
+    recorderRef.current?.abort();
+    recorderRef.current = null;
+    activeRequestRef.current?.cancel();
+    activeRequestRef.current = null;
+  }, [stopWaveformLoop]);
+
+  return {
+    phase,
+    submitAction,
+    elapsedSec,
+    error,
+    ready: voiceState.status.ready,
+    activeEngineLabel: activeEngineName(voiceState.status),
+    waveformCanvasRef,
+    startDictation,
+    stopDictation,
+    retryDictation,
+    clearError,
+    openVoiceSettings,
+  };
+}
+
+/** 发送按钮左侧的麦克风按钮（对齐 Codex 26.1215 DictationButton：idle / starting / retry）。 */
+export function ComposerDictationButton({
+  controller,
+  disabled,
+}: {
+  controller: ComposerDictationController;
+  disabled?: boolean;
+}) {
+  const { t } = useLocale();
+  const { phase, ready, startDictation, stopDictation, retryDictation } = controller;
+  const isStarting = phase === "starting";
+  const isRetry = phase === "retry";
+
+  const tooltip = isStarting
+    ? t("voice.startingTooltip")
+    : isRetry
+      ? t("voice.retryTooltip")
+      : ready
+        ? t("voice.dictateTooltip")
+        : t("voice.configureTooltip");
+
+  const ariaLabel = isStarting
+    ? t("voice.startingAria")
+    : isRetry
+      ? t("voice.retryTooltip")
+      : t("voice.dictateAria");
+
+  const onClick = () => {
+    if (isStarting) {
+      void stopDictation("abort");
+    } else if (isRetry) {
+      void retryDictation();
+    } else {
+      void startDictation();
+    }
+  };
+
+  return (
+    <TooltipIconButton
+      tooltip={tooltip}
+      side="top"
+      type="button"
+      variant="ghost"
+      size="icon"
+      disabled={disabled}
+      data-dictation-button={phase}
+      aria-label={ariaLabel}
+      aria-busy={isStarting || undefined}
+      className="q-dictation-trigger"
+      onClick={onClick}
+    >
+      {isStarting ? (
+        <LoaderCircle className="size-4 animate-spin" />
+      ) : isRetry ? (
+        <CodexIcon src={retryIcon} className="size-4" />
+      ) : (
+        <CodexIcon src={micIcon} className="size-[18px]" />
+      )}
+    </TooltipIconButton>
+  );
+}
+
+/** 录音与转写态控制栏（对齐 Codex 26.1215 whisperModeControls：取消 × | 实时波形/转写中 | 停止填入 ✓ | 转写发送 ↑）。 */
+export function ComposerDictationBar({
+  controller,
+  sendDisabled,
+}: {
+  controller: ComposerDictationController;
+  sendDisabled?: boolean;
+}) {
+  const { t } = useLocale();
+  const { phase, submitAction, elapsedSec, activeEngineLabel, waveformCanvasRef, stopDictation } = controller;
+  const isTranscribing = phase === "transcribing";
+  const cancelLabel = isTranscribing ? t("voice.cancelTranscription") : t("voice.cancelDictation");
+
+  return (
+    <div className="q-dictation-bar" data-dictation-recording-controls="" tabIndex={-1}>
+      <TooltipIconButton
+        tooltip={cancelLabel}
+        side="top"
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={cancelLabel}
+        className="q-dictation-circle-btn"
+        onClick={() => void stopDictation("abort")}
+      >
+        <CodexIcon src={xmarkIcon} className="size-3.5" />
+      </TooltipIconButton>
+
+      <div className="q-dictation-waveform-slot" role={isTranscribing ? "status" : undefined}>
+        {isTranscribing ? (
+          <span className="q-dictation-transcribing-label">
+            <LoaderCircle className="size-3.5 animate-spin shrink-0" />
+            <span>{t("voice.transcribing")}</span>
+            {activeEngineLabel && <span className="opacity-65">({activeEngineLabel})</span>}
+          </span>
+        ) : (
+          <>
+            <canvas ref={waveformCanvasRef} className="q-dictation-waveform-canvas" aria-hidden="true" />
+            <span className="q-dictation-timer">{formatDuration(elapsedSec)}</span>
+          </>
+        )}
+      </div>
+
+      <TooltipIconButton
+        tooltip={t("voice.stopAndInsertTooltip")}
+        side="top"
+        type="button"
+        variant="ghost"
+        size="icon"
+        disabled={isTranscribing}
+        aria-label={t("voice.stopAndInsertTooltip")}
+        aria-busy={submitAction === "insert" || undefined}
+        className="q-dictation-circle-btn"
+        onClick={() => void stopDictation("insert")}
+      >
+        {submitAction === "insert" ? (
+          <LoaderCircle className="size-3.5 animate-spin" />
+        ) : (
+          <CodexIcon src={checkIcon} className="size-3.5" />
+        )}
+      </TooltipIconButton>
+
+      <TooltipIconButton
+        tooltip={t("voice.transcribeAndSendTooltip")}
+        side="top"
+        type="button"
+        variant="default"
+        size="icon"
+        disabled={Boolean(sendDisabled) || isTranscribing}
+        aria-label={t("voice.transcribeAndSendTooltip")}
+        aria-busy={submitAction === "send" || undefined}
+        className="q-dictation-circle-btn is-primary"
+        onClick={() => void stopDictation("send")}
+      >
+        {submitAction === "send" ? (
+          <LoaderCircle className="size-3.5 animate-spin" />
+        ) : (
+          <CodexIcon src={arrowUpIcon} className="size-3.5" />
+        )}
+      </TooltipIconButton>
+    </div>
+  );
+}
+
+/** 录音或转写失败时的紧凑提示条，支持一键重试或直达语音设置。 */
+export function ComposerDictationErrorBanner({ controller }: { controller: ComposerDictationController }) {
+  const { t } = useLocale();
+  if (!controller.error) return null;
+  return (
+    <div className="q-dictation-error-banner" role="alert">
+      <span className="q-dictation-error-text" title={controller.error}>{controller.error}</span>
+      <div className="q-dictation-error-actions">
+        {controller.phase === "retry" && (
+          <button type="button" className="q-dictation-error-link" onClick={() => void controller.retryDictation()}>
+            {t("voice.retryAction")}
+          </button>
+        )}
+        <button type="button" className="q-dictation-error-link" onClick={controller.openVoiceSettings}>
+          {t("voice.openSettings")}
+        </button>
+        <button type="button" className="q-dictation-error-link" aria-label={t("common.close")} onClick={controller.clearError}>
+          ×
+        </button>
+      </div>
+    </div>
+  );
+}

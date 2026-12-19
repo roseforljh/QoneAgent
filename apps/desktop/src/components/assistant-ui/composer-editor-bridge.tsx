@@ -18,6 +18,8 @@ export type ComposerSelectionActions = {
   readTriggerOffset: (char: string) => number | undefined;
   /** 在外部同步重建文本后将光标恢复到指定逻辑偏移。 */
   restoreOffset: (offset: number) => void;
+  /** 在当前光标处插入纯文本（如语音转写结果），保留撤销历史与焦点。 */
+  insertText: (text: string) => void;
 };
 
 type SavedCaret = { selection: RangeSelection; offset?: number };
@@ -332,7 +334,21 @@ export function ComposerEditorBridge({
       }
       focusWithSelection(nextSelection ?? savedSelection.current);
     },
-  }), [editor, focusWithSelection]);
+    insertText: (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      insertAtCaret(() => {
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) {
+          const before = $getRuntimeText();
+          const offset = $getSelectionEndOffset(selection) ?? before.length;
+          const prevChar = offset > 0 ? before[offset - 1] : "";
+          const needsSpace = Boolean(prevChar && /[A-Za-z0-9]$/.test(prevChar) && /^[A-Za-z0-9]/.test(clean));
+          selection.insertText(needsSpace ? ` ${clean}` : clean);
+        }
+      });
+    },
+  }), [editor, focusWithSelection, insertAtCaret]);
 
   // "Add to chat" sets assistant-ui's composer quote; it becomes a chip where the caret was.
   useEffect(() => {

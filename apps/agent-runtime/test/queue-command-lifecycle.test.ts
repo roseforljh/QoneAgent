@@ -143,3 +143,29 @@ test("queued Goal kickoff keeps queue identity through decoding and consumes onl
     expect(f.state.messageRepo.listBySession(f.session.id).map(message => message.content)).toEqual([f.item.text]);
   } finally { closeDb(f.db); }
 });
+
+test("goal kickoff and turn completion only dispose Pi sessions without wiping Antigravity ACP state", async () => {
+  const f = fixture();
+  try {
+    const disposeCalls: Array<[string, boolean | undefined]> = [];
+    Object.assign(f.state.adapter, {
+      disposeSession: async (sessionId: string, includeAntigravity?: boolean) => {
+        disposeCalls.push([sessionId, includeAntigravity]);
+      },
+    });
+    await handleSessionCommand({ type: "goal.start", requestId: "goal-keep-acp", sessionId: f.session.id, objective: "保持 ACP 缓存" }, f.services);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(disposeCalls).toEqual([
+      [f.session.id, false],
+      [f.session.id, false],
+    ]);
+
+    disposeCalls.length = 0;
+    Object.assign(f.state.adapter, {
+      run: async () => { throw new Error("boom"); },
+    });
+    await handleRuntimeCommand({ type: "agent.run", requestId: "goal-fail-keep-acp", sessionId: f.session.id, message: "继续", goal: true, goalContinuation: true }, f.services);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(disposeCalls).toEqual([[f.session.id, false]]);
+  } finally { closeDb(f.db); }
+});

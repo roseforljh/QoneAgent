@@ -175,11 +175,11 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     case "team.state.get": case "team.state.import": case "team.bot.save": case "team.bot.delete":
     case "team.group.create": case "team.group.update": case "team.group.delete": case "team.group.clear":
     case "team.message.send": case "team.run.action":
-      try {
-        await services.team.handle(cmd);
-      } catch (error) {
-        services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
-      }
+      try { await services.team.handle(cmd); } catch (error) { services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) }); }
+      return true;
+    case "voice.status": case "voice.config.set": case "voice.local.install": case "voice.local.cancel":
+    case "voice.local.delete-model": case "voice.transcribe": case "voice.transcribe.cancel":
+      try { await services.voice.handle(cmd); } catch (error) { services.send({ type: "error", requestId: cmd.requestId, message: error instanceof Error ? error.message : String(error) }); }
       return true;
 
     case "mcp.elicitation.respond":
@@ -610,10 +610,10 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     }
 
     case "secret.set": {
-      if (cmd.key === "reach.groq.apiKey") {
+      if (cmd.key === "reach.groq.apiKey" || cmd.key.startsWith("voice.")) {
         services.runtimeSecrets.set(cmd.key, cmd.value);
         services.send({ type: "secret.saved", requestId: cmd.requestId });
-        services.sendReachChannels();
+        if (cmd.key === "reach.groq.apiKey") services.sendReachChannels();
         return true;
       }
       const changed = services.runtimeSecrets.get(cmd.key) !== cmd.value;
@@ -628,14 +628,13 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         else await services.adapter.setSecret(cmd.key, cmd.value);
       }
       services.send({ type: "secret.saved", requestId: cmd.requestId });
-      if (changed && cmd.key.startsWith("model.apiKey:")) {
-        void services.memory.refresh();
-      }
+      if (changed && cmd.key.startsWith("model.apiKey:")) void services.memory.refresh();
       return true;
     }
 
     case "secret.delete": {
       services.runtimeSecrets.delete(cmd.key);
+      if (cmd.key.startsWith("voice.")) { services.send({ type: "pong", requestId: cmd.requestId }); return true; }
       for (const config of services.mcpServerRepo.list().filter(server => mcpCredentialKeys(server).includes(cmd.key))) {
         services.mcp.clearCredentials(config.id);
         services.mcp.invalidateConnection(config.id);
@@ -796,7 +795,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.turnRepo.finish(turn.id, status);
           services.runRepo.finish(run.id, status);
           services.touchSession(cmd.sessionId);
-          if (goal) await services.adapter.disposeSession(cmd.sessionId);
+          if (goal) await services.adapter.disposeSession(cmd.sessionId, false);
           await services.releaseBrowserSession(cmd.sessionId);
           services.emit(cancelled ? "agent.cancelled" : "agent.completed", assistantMessage ? {
             message: {
@@ -843,7 +842,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
           services.turnRepo.finish(turn.id, status);
           services.runRepo.finish(run.id, status, cancelled ? undefined : String(err));
           services.touchSession(cmd.sessionId);
-          if (goal) await services.adapter.disposeSession(cmd.sessionId);
+          if (goal) await services.adapter.disposeSession(cmd.sessionId, false);
           await services.releaseBrowserSession(cmd.sessionId);
           services.emit(cancelled ? "agent.cancelled" : "agent.failed", cancelled
             ? (assistantMessage ? { message: { id: assistantMessage.id, role: assistantMessage.role, content: assistantMessage.content, parts: parts, runId: assistantMessage.runId, createdAt: assistantMessage.createdAt } } : {})

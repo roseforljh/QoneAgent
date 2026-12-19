@@ -16,6 +16,7 @@ import {
 import backIcon from "../../assets/codex-icons/arrow-left-lg-light-16.svg";
 import brainIcon from "../../assets/codex-icons/brain-light-16.svg";
 import desktopIcon from "../../assets/codex-icons/desktop-light-16.svg";
+import microphoneIcon from "../../assets/codex-icons/microphone-light-16.svg";
 import searchIcon from "../../assets/codex-icons/magnifying-glass-lg-light-16.svg";
 import { getConfirmationRequest } from "../../lib/confirm-action";
 import { cn } from "../../lib/utils";
@@ -32,6 +33,7 @@ import { PersonalizationSection } from "./personalization-section";
 import { ServersSection } from "./servers/servers-section";
 import { SkillsSection } from "./SkillsSection";
 import { SubagentsSection } from "./subagents-section";
+import { VoiceSection } from "./voice-section";
 import "./model-layout.css";
 import "./settings-fullscreen.css";
 
@@ -46,6 +48,7 @@ export type SettingsSectionId =
   | "mcp"
   | "skills"
   | "subagents"
+  | "voice"
   | "compaction";
 
 type SettingsGroupKey = "primary" | "data" | "integrations" | "models";
@@ -61,6 +64,7 @@ type SettingsSection = {
 const MemoryIcon = ({ size }: { size?: number }) => <CodexIcon src={brainIcon} style={{ width: size, height: size }} />;
 const ChartIcon = ({ size }: { size?: number }) => <ChartNoAxesColumn size={size ?? 16} />;
 const ServersIcon = ({ size }: { size?: number }) => <CodexIcon src={desktopIcon} style={{ width: size, height: size }} />;
+const VoiceIcon = ({ size }: { size?: number }) => <CodexIcon src={microphoneIcon} style={{ width: size, height: size }} />;
 
 const ORDER_STORAGE_KEY = "qone-settings-section-order";
 const LONG_PRESS_MS = 280;
@@ -72,6 +76,7 @@ const WIDE_SECTIONS = new Set<SettingsSectionId>([
   "skills",
   "configuration",
   "models",
+  "voice",
   "subagents",
 ]);
 const SUBDIALOG_SELECTOR =
@@ -95,6 +100,7 @@ const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "skills", group: "integrations", labelKey: "nav.skills", keywords: "skill workflow claude 技能 工作流 扩展", icon: BrainCircuit },
   { id: "configuration", group: "models", labelKey: "nav.configuration", keywords: "provider api key endpoint antigravity vertex openai gemini claude 供应商 接口 密钥 商家", icon: MonitorCog },
   { id: "models", group: "models", labelKey: "nav.models", keywords: "model thinking reasoning image video audio 模型 思考 推理 多模态", icon: Bot },
+  { id: "voice", group: "models", labelKey: "nav.voice", keywords: "voice speech stt whisper dictation microphone audio transcribe 语音 听写 麦克风 识别 转写 本地 模型", icon: VoiceIcon },
   { id: "subagents", group: "models", labelKey: "nav.subagents", keywords: "subagent agent delegate team 子代理 代理 分派", icon: BotMessageSquare },
 ];
 
@@ -136,6 +142,7 @@ function SectionContent({ activeSection, onClose, onOpenExecution }: { activeSec
     case "mcp": return <McpSection />;
     case "skills": return <SkillsSection onClose={onClose} />;
     case "subagents": return <SubagentsSection />;
+    case "voice": return <VoiceSection />;
     case "compaction": return <CompactionSection />;
   }
 }

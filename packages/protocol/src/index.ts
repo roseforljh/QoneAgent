@@ -23,13 +23,13 @@ import { serverCommandSchemas, type ServerCommand, type ServerEvent } from "./se
 import { automationCommandSchemas, type AutomationCommand, type AutomationEvent } from "./automation";
 import { DIRECTORY_MIME_TYPE, messageAttachmentSchema as messageAttachment, nonMediaAttachmentBytes } from "./attachments";
 import { teamCommandSchemas, type TeamCommand, type TeamEvent } from "./team";
-import { antigravityCommandSchemas, type AntigravityCommand, type AntigravityEvent } from "./antigravity";
+import { antigravityCommandSchemas, type AntigravityCommand, type AntigravityEvent } from "./antigravity"; import { voiceCommandSchemas, type VoiceCommand, type VoiceEvent } from "./voice";
 export { DIRECTORY_MIME_TYPE };
 export { composerRuntimePrompt, parseMcpCommand } from "./composer-directives";
 export * from "./servers";
 export * from "./automation";
 export * from "./team";
-export * from "./antigravity";
+export * from "./antigravity"; export * from "./voice";
 export {
   ECC_BUILTIN_SUBAGENT_REVISION,
   ECC_BUILTIN_SUBAGENT_SOURCE,
@@ -236,7 +236,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "tool.reject"; requestId: string; approvalId: string; reason?: string }
   | { type: "secret.set"; requestId: string; key: string; value: string }
   | { type: "secret.delete"; requestId: string; key: string }
-  | ServerCommand | AutomationCommand | TeamCommand | AntigravityCommand);
+  | ServerCommand | AutomationCommand | TeamCommand | AntigravityCommand | VoiceCommand);
 
 // ---------- Events (Runtime -> GUI) ----------
 
@@ -282,7 +282,7 @@ export interface LiveAssistantMessage {
 }
 
 export type RuntimeEvent =
-  | ServerEvent | AutomationEvent | TeamEvent | AntigravityEvent
+  | ServerEvent | AutomationEvent | TeamEvent | AntigravityEvent | VoiceEvent
   | { type: "pong"; requestId: string; capabilities?: string[]; compaction?: CompactionSettingsInfo }
   | { type: "session.compacted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo }
   | { type: "session.compactionInterrupted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo; message: string }
@@ -972,7 +972,7 @@ const subagentConfig = z.object({
 });
 // Keyed by every RuntimeCommand type, so a command without a schema fails to compile instead of being rejected at runtime.
 const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
-  ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas, ...antigravityCommandSchemas,
+  ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas, ...antigravityCommandSchemas, ...voiceCommandSchemas,
   ping: z.object({ type: z.literal("ping"), ...request, historyPageSize: pageSize }),
   "session.create": z.object({ type: z.literal("session.create"), ...request, title: z.string().optional(), workspaceId: id, resumeFrom: id.optional() }),
   "session.side-chat.create": z.object({ type: z.literal("session.side-chat.create"), ...request, sessionId: id, queueItemId: id.optional(), title: id.optional() }),

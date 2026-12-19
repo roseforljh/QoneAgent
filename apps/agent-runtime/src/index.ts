@@ -61,6 +61,7 @@ import { AppMediaService } from "./app-media-service.js";
 import { AppOpenCliBridge } from "./app-opencli-bridge.js";
 import { createRuntimeMemory } from "./memory/runtime-memory.js";
 import { ServerService } from "./servers/server-service.js";
+import { VoiceService } from "./voice/service.js";
 import { RunCheckpoints } from "./run-checkpoints.js";
 import { recoverInterruptedRuns, restoreModelKeys, resumeInterruptedRuns } from "./run-recovery.js";
 import { ScheduleService } from "./schedules/schedule-service.js";
@@ -138,6 +139,7 @@ const queueRepo = new QueueRepo(settingsRepo);
 const sideConversations = new SideConversationService(db);
 // Late-bound adapter: server changes rebuild idle agent sessions so tool lists stay current.
 const servers: ServerService = new ServerService(preferencesRepo, (event) => send(event), () => adapter.invalidateSessions());
+const voice = new VoiceService({ prefs: preferencesRepo, runtimeSecrets, requestStoredSecrets: (keys) => requestStoredSecrets(send, "voice", keys), send });
 // Execution statistics record locally; only the global memory grant permits analysis.
 const executionUsageRepo = new ExecutionUsageRepo(db);
 const executionIncidentRepo = new ExecutionIncidentRepo(db);
@@ -1029,6 +1031,7 @@ export function runtimeCommandServices() {
     toolCallRepo,
     touchSession,
     turnRepo,
+    voice,
     workspaceRepo,
   };
 }

@@ -1,0 +1,175 @@
+.q-dictation-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.q-dictation-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+.q-dictation-trigger:active:not(:disabled) {
+  opacity: 0.8;
+}
+
+.q-dictation-trigger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.q-dictation-trigger[data-dictation-button="retry"] {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+}
+
+.q-dictation-trigger[data-dictation-button="retry"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+
+/* Codex 26.1215 同款录音波形控制栏（替换底部操作栏） */
+.q-dictation-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 8px 8px;
+  margin-top: 4px;
+  outline: none;
+}
+
+.q-dictation-circle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.q-dictation-circle-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 11%, transparent);
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+}
+
+.q-dictation-circle-btn:active:not(:disabled) {
+  opacity: 0.8;
+}
+
+.q-dictation-circle-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.q-dictation-circle-btn.is-primary {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.q-dictation-circle-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--primary);
+}
+
+.q-dictation-waveform-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  user-select: none;
+}
+
+.q-dictation-waveform-canvas {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  color: var(--foreground);
+}
+
+.q-dictation-timer {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.q-dictation-transcribing-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-dictation-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 10px 4px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.q-dictation-error-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-dictation-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.q-dictation-error-link {
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
+  color: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.q-dictation-error-link:hover {
+  background: color-mix(in srgb, var(--destructive) 22%, transparent);
+}

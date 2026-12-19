@@ -9,6 +9,13 @@ import {
   dispatchAntigravityStatus,
   resetAntigravityRequests,
 } from "../lib/antigravity";
+import {
+  dispatchVoiceError,
+  dispatchVoiceProgress,
+  dispatchVoiceStatus,
+  dispatchVoiceTranscribed,
+  resetVoiceRequests,
+} from "../lib/voice-state";
 
 /** Runtime events owned by feature stores outside the main agent store. Returns true when consumed. */
 export function handleFeatureEvent(message: RuntimeEvent): boolean {
@@ -19,7 +26,10 @@ export function handleFeatureEvent(message: RuntimeEvent): boolean {
     case "antigravity.status": dispatchAntigravityStatus(message); return true;
     case "antigravity.progress": dispatchAntigravityProgress(message.progress); return true;
     case "antigravity.quota": dispatchAntigravityQuota(message); return true;
-    case "error": return dispatchScheduleError(message.requestId, message.message) || dispatchAntigravityError(message.requestId, message.message);
+    case "voice.status": dispatchVoiceStatus(message); return true;
+    case "voice.progress": dispatchVoiceProgress(message.progress); return true;
+    case "voice.transcribed": dispatchVoiceTranscribed(message); return true;
+    case "error": return dispatchScheduleError(message.requestId, message.message) || dispatchAntigravityError(message.requestId, message.message) || dispatchVoiceError(message.requestId, message.message);
     default: return false;
   }
 }
@@ -27,4 +37,5 @@ export function handleFeatureEvent(message: RuntimeEvent): boolean {
 export function resetFeatureRequests() {
   resetTruncateRequests();
   resetAntigravityRequests();
+  resetVoiceRequests();
 }
