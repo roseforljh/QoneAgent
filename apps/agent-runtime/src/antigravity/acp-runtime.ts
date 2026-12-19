@@ -449,9 +449,13 @@ export class AntigravityAcpRuntime {
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
       await slot.client.prompt(slot.acpSessionId, [{ type: "text", text: "/compact" }]);
+      // agy /compact 上报的 usage_update 是压缩摘要调用本身（含压缩前完整输入），并非压缩后剩余上下文；
+      // 置为 0 以等待下一轮真实对话上报压缩后的实际占用，避免切会话后回退到未压缩历史估算或展示压缩前高占比。
+      slot.contextUsage = { tokens: 0, contextWindow: slot.contextUsage?.contextWindow ?? 1_048_576 };
     } finally {
       signal?.removeEventListener("abort", onAbort);
       this.persistSession(sessionId, slot);
+      if (!slot.activeTurn) this.scheduleIdleRelease(sessionId);
     }
   }
 
@@ -592,11 +596,7 @@ export class AntigravityAcpRuntime {
     }
     const turn = slot.activeTurn;
     if (!turn) {
-      // `/compact` runs outside a turn; its usage_update is the context left after compaction.
-      // agy reports the base model window, so keep the documented window from the last turn.
-      if (kind === "usage_update" && typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
-        slot.contextUsage = { tokens: Math.round(update.used), contextWindow: Math.min(Math.round(update.size), slot.contextUsage?.contextWindow ?? Infinity) };
-      }
+      // 回合外（如 /compact）的 usage_update 为摘要请求自身计费占用，不覆盖上下文窗口用量。
       return;
     }
 

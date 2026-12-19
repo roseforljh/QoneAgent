@@ -211,7 +211,6 @@ test("goal bar uses the attached composer rail structure with distinct per-statu
     ["active", "waiting for CI", "waiting", false, true],
     ["paused", undefined, "paused", false, true],
     ["blocked", undefined, "blocked", false, true],
-    ["complete", undefined, "complete", false, false],
   ] as const) {
     Object.assign(serverState, {
       goal: {
@@ -234,4 +233,17 @@ test("goal bar uses the attached composer rail structure with distinct per-statu
     expect(markup.includes('aria-label="恢复"') || markup.includes('aria-label="Resume"')).toBe(expectResume);
     expect(markup).not.toContain('type="submit"');
   }
+
+  Object.assign(serverState, {
+    goal: {
+      id: "g-1",
+      sessionId,
+      objective: "保持前端不变并对齐全部功能",
+      status: "complete",
+      epoch: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  });
+  expect(renderToStaticMarkup(<ComposerGoalBar />)).toBe("");
 });

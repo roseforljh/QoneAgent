@@ -305,9 +305,8 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
       if (previous) {
         services.goalRepo.deleteForSession(cmd.sessionId);
       }
-      // Rebuild the Pi session so a session that was created for a normal
-      // message receives the Goal tools before the kickoff turn.
-      await services.adapter.disposeSession(cmd.sessionId);
+      // 仅重建 Pi 会话以注入 Goal 工具，保留 Antigravity ACP 会话记录、提示缓存与上下文用量。
+      await services.adapter.disposeSession(cmd.sessionId, false);
       const goal = services.goalRepo.create(cmd.sessionId, objective, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
       services.publishGoal(goal);
       await services.handle({ type: "agent.run", requestId: cmd.requestId, sessionId: cmd.sessionId, message: cmd.objective, queueItemId: cmd.queueItemId, goal: true, attachments: cmd.attachments, quote: cmd.quote, messageId: cmd.messageId, replaceFromMessageId: cmd.replaceFromMessageId, model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });

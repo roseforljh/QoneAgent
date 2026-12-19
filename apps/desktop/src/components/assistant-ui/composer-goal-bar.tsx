@@ -27,7 +27,8 @@ export const ComposerGoalBar: FC = () => {
   const pause = useConversationStore((state) => state.pauseGoal);
   const resume = useConversationStore((state) => state.resumeGoal);
   const clear = useConversationStore((state) => state.clearGoal);
-  if (!goal) return null;
+  // 对齐 Codex 26.1215：目标完成后不再占用输入框上方空间，仅展示未完成态目标栏。
+  if (!goal || goal.status === "complete") return null;
 
   const visualStatus = goalVisualStatus(goal);
   const statusLabel = visualStatus === "waiting"

@@ -289,7 +289,7 @@ export class PiAdapter {
     this.customTools = tools;
     for (const [sessionId, session] of this.sessions) {
       if (session.isIdle) {
-        await this.disposeSession(sessionId);
+        await this.disposeSession(sessionId, false);
       } else {
         // Do not interrupt an active run. It will be recreated after settling.
         this.staleSessions.add(sessionId);
@@ -384,7 +384,7 @@ export class PiAdapter {
   async invalidateSessions(): Promise<void> {
     for (const [sessionId, session] of this.sessions) {
       if (session.isIdle) {
-        await this.disposeSession(sessionId);
+        await this.disposeSession(sessionId, false);
       } else {
         this.staleSessions.add(sessionId);
       }
@@ -506,7 +506,7 @@ export class PiAdapter {
     return this.thinkingLevels.get(`${provider}/${model}`) ?? this.thinkingLevels.get(`${provider}:${model}`);
   }
 
-  async disposeSession(sessionId: string): Promise<void> {
+  async disposeSession(sessionId: string, includeAntigravity = true): Promise<void> {
     this.sessionEpochs.delete(sessionId);
     const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
@@ -521,7 +521,7 @@ export class PiAdapter {
       this.resourceLoaderLoads.delete(key);
     }
     if (session) await session.dispose();
-    if (this.antigravityRuntime?.hasSession(sessionId)) await this.antigravityRuntime.disposeSession(sessionId);
+    if (includeAntigravity && this.antigravityRuntime) await this.antigravityRuntime.disposeSession(sessionId);
   }
 
   getSessions(): AgentSession[] { return [...this.sessions.values()]; }
@@ -639,7 +639,7 @@ export class PiAdapter {
     try {
       return { tokens: contextTokens(session), contextWindow: model.contextWindow };
     } finally {
-      if (this.restoreMessages && session.isIdle && !this.isRunning(sessionId)) await this.disposeSession(sessionId);
+      if (this.restoreMessages && session.isIdle && !this.isRunning(sessionId)) await this.disposeSession(sessionId, false);
     }
   }
 
@@ -749,7 +749,7 @@ export class PiAdapter {
     return this.sessionInputs.run(args[0], () => {
       if (!isCurrent()) throw new Error("run aborted");
       return this.createSession(...args).catch(async error => {
-        if (!this.sessions.has(args[0]) && isCurrent()) await this.disposeSession(args[0]);
+        if (!this.sessions.has(args[0]) && isCurrent()) await this.disposeSession(args[0], false);
         throw error;
       });
     });
@@ -766,7 +766,7 @@ export class PiAdapter {
     if (existing) {
       if ((mcpServerId || freshContext) && !existing.isIdle) throw new Error("session is busy");
       if ((mcpServerId || freshContext || Boolean(goalId) || this.staleSessions.has(sessionId) || (serverIds !== undefined && this.toolScopes.get(existing) !== scopeKey)) && existing.isIdle) {
-        await this.disposeSession(sessionId);
+        await this.disposeSession(sessionId, false);
       } else {
       if (modelName) {
         this.modelRuntime = await this.ensureModelRuntime();
@@ -775,7 +775,7 @@ export class PiAdapter {
         if (!nextModel) throw new Error(`configured model not found: ${modelName}`);
         const currentModel = existing.agent.state.model;
         if (currentModel && `${currentModel.provider}/${currentModel.id}` !== modelName && existing.isIdle) {
-          await this.disposeSession(sessionId);
+          await this.disposeSession(sessionId, false);
           return this.createSession(sessionId, cwd, modelName, thinkingOverride, eventSessionId, mcpServerId, subagentDepth, subagentRunId, goalId, goalEpoch, goalRunId, serverIds, freshContext);
         }
         await existing.setModel(nextModel);
@@ -1043,8 +1043,8 @@ export class PiAdapter {
       const runId = this.activeRunIds.get(sessionId);
       if (runId && this.runs.get(runId) === session) {
         onAutomaticCompaction(sessionId, runId, captureCompactedContext(session));
-        // 若该会话此前保留有 Antigravity ACP 进程，压缩后释放它，避免切回 Antigravity 时持有压缩前旧上下文。
-        if (this.antigravityRuntime?.hasSession(sessionId)) void this.antigravityRuntime.disposeSession(sessionId);
+        // 若该会话此前保留有 Antigravity ACP 进程或恢复记录，压缩后一并释放，避免切回 Antigravity 时持有压缩前旧上下文。
+        if (this.antigravityRuntime) void this.antigravityRuntime.disposeSession(sessionId);
       }
     });
     if (eventSessionId === sessionId && !freshContext) subscribeContextUsage(session, (usage) => {
@@ -1062,7 +1062,7 @@ export class PiAdapter {
     touchSessionLru(this.sessions, sessionId, session);
     this.sessionSettingsManagers.set(sessionId, sessionSettings);
     this.toolScopes.set(session, scopeKey);
-    for (const staleId of collectEvictableIdleSessions(this.sessions, sessionId, (id, item) => !item.isIdle || this.activeRunIds.has(id) || this.compactingSessions.has(id) || Boolean(this.pendingApprovalIds.get(id)?.size))) void this.disposeSession(staleId);
+    for (const staleId of collectEvictableIdleSessions(this.sessions, sessionId, (id, item) => !item.isIdle || this.activeRunIds.has(id) || this.compactingSessions.has(id) || Boolean(this.pendingApprovalIds.get(id)?.size))) void this.disposeSession(staleId, false);
     return session;
   }
 
@@ -1391,10 +1391,11 @@ export class PiAdapter {
           this.runModes.delete(sessionId);
           this.pendingApprovalIds.delete(sessionId);
           try {
-            const shouldDispose = configuredAntigravityModel
-              ? Boolean(opts.mcpServerId || isolated || opts.freshContext || opts.subagentRunId)
-              : Boolean(!session || opts.mcpServerId || isolated || opts.freshContext || ((this.restoreMessages || this.staleSessions.has(sessionId)) && session.isIdle));
-            if (shouldDispose) await this.disposeSession(sessionId);
+            if (configuredAntigravityModel) {
+              if (opts.mcpServerId || isolated || opts.freshContext || opts.subagentRunId) await this.disposeSession(sessionId);
+            } else if (!session || opts.mcpServerId || isolated || opts.freshContext || ((this.restoreMessages || this.staleSessions.has(sessionId)) && session.isIdle)) {
+              await this.disposeSession(sessionId, false);
+            }
             if (opts.freshContext) this.isolatedServerTargets.delete(runId);
           } finally {
             if (this.mediaRunControllers.get(runId) === mediaController && this.activeRunIds.get(sessionId) === runId) {

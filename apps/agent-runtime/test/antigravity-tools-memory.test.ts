@@ -159,18 +159,27 @@ test("compaction asks agy's own /compact inside the conversation and never runs 
   const { launcher, calls } = await mockAgy();
   const store = memoryStore();
   const runtime = new AntigravityAcpRuntime({ resolveBinary: async () => launcher, getSandbox: () => false, store, hooks: { push: () => {} } });
+  const largeHistory = [{ id: "m1", role: "user", content: "x".repeat(400_000), createdAt: 1 }] as never;
   try {
     await expect(runtime.compactSession("none")).rejects.toThrow("no Antigravity context");
-    await runtime.run("c", "hello", { model: "antigravity/m", cwd: os.tmpdir(), runId: "c1", eventSessionId: "c", permissionMode: "full" });
+    await runtime.run("c", "hello", { model: "antigravity/m", cwd: os.tmpdir(), runId: "c1", eventSessionId: "c", permissionMode: "full", contextWindow: 524_288 });
+    expect(runtime.getContextUsage("c", 524_288, largeHistory).tokens).toBeGreaterThan(20_000);
     await runtime.compactSession("c");
+    // /compact 上报的是摘要请求自身的预压缩占用，压缩完成后应重置为 0，不能保留旧值或回退到历史估算。
+    expect(runtime.getContextUsage("c", 524_288, largeHistory)).toEqual({ tokens: 0, contextWindow: 524_288 });
     await runtime.disposeAll();
+    // 重启或切回会话后仍应读取持久化的压缩后状态（0），而非按未压缩历史估算。
+    expect(runtime.getContextUsage("c", 524_288, largeHistory)).toEqual({ tokens: 0, contextWindow: 524_288 });
     // After a restart, compaction resumes the recorded ACP session instead of opening a new one.
     await runtime.compactSession("c");
+    expect(runtime.getContextUsage("c", 524_288, largeHistory)).toEqual({ tokens: 0, contextWindow: 524_288 });
+    await runtime.run("c", "after", { model: "antigravity/m", cwd: os.tmpdir(), runId: "c2", eventSessionId: "c", permissionMode: "full", contextWindow: 524_288 });
+    expect(runtime.getContextUsage("c", 524_288, largeHistory).tokens).toBeGreaterThan(20_000);
   } finally { await runtime.disposeAll(); }
   const log = await calls();
   expect(log.filter((call) => call.method === "session/new")).toHaveLength(1);
   const prompts = log.filter((call) => call.method === "session/prompt");
-  expect(prompts.map(promptText)).toEqual(["hello", "/compact", "/compact"]);
+  expect(prompts.map(promptText)).toEqual(["hello", "/compact", "/compact", "after"]);
   expect(new Set(prompts.map((call) => call.params.sessionId)).size).toBe(1);
 });
 

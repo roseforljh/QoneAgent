@@ -130,3 +130,21 @@ test("compaction replaces the old context baseline before streaming resumes", ()
   listener({ type: "compaction_end", reason: "manual", result: undefined, aborted: false });
   expect(updates).toEqual([42_000, 1_000]);
 });
+
+test("Pi getContextUsage cleanup does not dispose an Antigravity ACP session", async () => {
+  const adapter = new PiAdapter(() => {}, {}, undefined, () => []);
+  Object.assign(adapter, { modelRuntime: { getModel: () => ({ contextWindow: 256_000 }) } });
+  const sessions = (adapter as unknown as { sessions: Map<string, unknown> }).sessions;
+  sessions.set("shared", { isIdle: true, dispose: async () => {}, getContextUsage: () => ({ tokens: 12_000, contextWindow: 256_000 }), messages: [] });
+  let agyDisposed = 0;
+  adapter.setAntigravityRuntime({
+    hasSession: () => true,
+    disposeSession: async () => { agyDisposed += 1; },
+  } as never);
+
+  expect(await adapter.getContextUsage("shared", "C:/workspace", "provider/model")).toEqual({ tokens: 12_000, contextWindow: 256_000 });
+  expect(agyDisposed).toBe(0);
+
+  await adapter.disposeSession("shared");
+  expect(agyDisposed).toBe(1);
+});
