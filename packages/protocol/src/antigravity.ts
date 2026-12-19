@@ -163,7 +163,7 @@ export type AntigravityEvent =
 
 const request = { requestId: z.string().min(1), locale: z.enum(["en", "zh-CN"]).optional() };
 
-export const antigravityCommandSchemas: Record<string, z.ZodTypeAny> = {
+export const antigravityCommandSchemas = {
   "antigravity.status": z.object({
     type: z.literal("antigravity.status"),
     ...request,
@@ -218,4 +218,4 @@ export const antigravityCommandSchemas: Record<string, z.ZodTypeAny> = {
     ...request,
     force: z.boolean().optional(),
   }),
-};
+} satisfies Record<AntigravityCommand["type"], z.ZodTypeAny>;

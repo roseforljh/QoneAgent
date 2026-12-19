@@ -30,7 +30,8 @@ test("accent values and Qone theme tokens match the extracted Codex functions", 
     for (const contrast of [0, 1, 30, 45, 60, 75, 99, 100]) {
       const tokens = appearanceTokens(theme, contrast, accent);
       const expectedColors = oracle.colors(theme, contrast, actual.accent);
-      expect(tokens["--background"]).toBe(expectedColors.under);
+      expect(tokens["--background"]).toBe(theme === "dark" ? values.seeds.dark.surface : expectedColors.under);
+      expect(tokens["--q-sidebar"]).toBe(theme === "dark" ? expectedColors.under : values.seeds.light.surface);
       expect(tokens["--muted"]).toBe(canonicalColor(expectedColors.controlBackgroundOpaque));
       expect(tokens["--popover"]).toBe(canonicalColor(expectedColors.elevatedPrimaryOpaque));
       expect(tokens["--border"]).toBe(expectedColors.border);

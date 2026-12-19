@@ -10,7 +10,7 @@ import "../settings/servers/servers.css";
 import "./server-picker-dialog.css";
 
 const COLLAPSED_KEY = "qone-server-picker-collapsed";
-const loadCollapsed = (): string[] => { try { return JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]") as string[]; } catch { return []; } };
+const loadCollapsed = (): string[] => { try { return JSON.parse(window.localStorage.getItem(COLLAPSED_KEY) ?? "[]") as string[]; } catch { return []; } };
 
 export function ServerPickerDialog({ open, onOpenChange, title, description, ids, onChange, onSave }: {
   open: boolean;
@@ -27,7 +27,7 @@ export function ServerPickerDialog({ open, onOpenChange, title, description, ids
   const loaded = useServerStore(state => state.loaded);
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState(loadCollapsed);
-  useEffect(() => { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed)); }, [collapsed]);
+  useEffect(() => { try { window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed)); } catch { /* Storage unavailable. */ } }, [collapsed]);
   const set = (list: ServerInfo[], on: boolean) => {
     const next = new Set(ids);
     for (const server of list) if (on) next.add(server.id); else next.delete(server.id);

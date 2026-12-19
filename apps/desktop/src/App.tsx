@@ -20,12 +20,14 @@ import { createSubagentImagesSelector } from "./lib/subagent-images";
 import { createSidebarSessionsSelector } from "./lib/sidebar-sessions";
 import { sessionById } from "./lib/store-indexes";
 import { serializeMessageAttachments } from "./lib/message-attachments";
-import { extractComposerPrompt } from "./lib/composer-prompt";
+import { extractComposerPrompt, withGoalDirective } from "./lib/composer-prompt";
+import { clearComposerGoalMode, consumeComposerGoalMode, getComposerGoalMode, setComposerGoalMode } from "./lib/composer-goal-mode";
+import { clearComposerQuotes, consumeComposerQuotes, getComposerQuotes, mergeComposerQuotes, setComposerQuotes } from "./lib/composer-quotes";
 import { addComposerHistory } from "./lib/composer-history";
 import { sessionActivityAt } from "./lib/session-recency";
 import { useComposerDrafts } from "./lib/use-composer-drafts";
 import { composerDrafts } from "./lib/composer-drafts";
-import { queueMessageDraft } from "./lib/queue-composer-edit";
+import { queueMessageComposerDraft } from "./lib/queue-composer-edit";
 import { createQoneMessageQueue, getQoneMessageQueue, messageServerIds } from "./lib/qone-message-queue";
 import { useSteeringMessages } from "./lib/use-steering-messages";
 import { useMessageQueueAdapter } from "./lib/use-message-queue-adapter";
@@ -65,7 +67,9 @@ type PendingRun = { text: string; attachments: MessageAttachmentInfo[]; goal?: b
 // 启动时立即预加载主聊天区 chunk，消除首屏挂载时的 Suspense 骨架屏闪烁。
 const threadModulePromise = import("./components/assistant-ui/Thread");
 const Thread = lazy(async () => ({ default: (await threadModulePromise).Thread }));
+import type { SettingsSectionId } from "./components/settings/SettingsDialog";
 const SettingsDialog = lazy(async () => ({ default: (await import("./components/settings/SettingsDialog")).SettingsDialog }));
+const SETTINGS_SECTION_IDS = new Set<SettingsSectionId>(["general", "personalization", "memory", "execution", "servers", "configuration", "models", "mcp", "skills", "subagents", "compaction"]);
 const BrowserPage = lazy(async () => ({ default: (await loadBrowserPage()).BrowserPage }));
 const TeamPage = lazy(async () => ({ default: (await loadTeamPage()).TeamPage }));
 const SchedulesPage = lazy(async () => ({ default: (await loadSchedulesPage()).SchedulesPage }));
@@ -123,6 +127,8 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
   const queue = useMemo(() => currentSessionId && queueReady ? getQoneMessageQueue(currentSessionId) ?? createQoneMessageQueue({
     sessionId: currentSessionId,
     getServerIds: () => useStore.getState().runOptionsBySession[currentSessionId]?.serverIds ?? [],
+    consumeGoal: () => consumeComposerGoalMode(currentSessionId) ? t("composer.toolGoal") : undefined,
+    consumeQuote: () => mergeComposerQuotes(consumeComposerQuotes(currentSessionId)),
     isRunning: () => sessionStore(useStore, currentSessionId).getState().running || Boolean(useStore.getState().compactionStatuses[currentSessionId]),
     getActiveRunId: () => sessionStore(useStore, currentSessionId).getState().activeRunId,
     isDuplicate: (message, attachments) => {
@@ -142,7 +148,12 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
         if (owner.getState().editingQueueItem?.id === editing.id) owner.setState({ editingQueueItem: undefined });
       }).catch((error) => {
         // Restore by conversation, including after its composer unmounts.
-        if (!composerDrafts.get(currentSessionId)) composerDrafts.set(currentSessionId, queueMessageDraft(message));
+        if (!composerDrafts.get(currentSessionId)) {
+          const restored = queueMessageComposerDraft(message);
+          composerDrafts.set(currentSessionId, restored.draft);
+          if (restored.goal) setComposerGoalMode(currentSessionId, true);
+          if (restored.quote) setComposerQuotes(currentSessionId, [restored.quote]);
+        }
         useStore.setState({ lastError: localizeError(error) });
       });
       return true;
@@ -157,7 +168,7 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
     },
     sync: (items) => { void useStore.getState().send({ type: "queue.sync", requestId: crypto.randomUUID(), sessionId: currentSessionId, items }); },
     onError: (message) => useStore.setState({ lastError: message }),
-  }) : null, [currentSessionId, queueReady, runAgent, steerAgent]);
+  }) : null, [currentSessionId, queueReady, runAgent, steerAgent, t]);
 
   const queueAdapter = useMessageQueueAdapter(queue);
   const submittedSteers = useSteeringMessages(queue, queueAdapter, queueItems, activeRunId);
@@ -211,23 +222,35 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
     isSendDisabled: Boolean(currentSessionId && !queueReady),
     convertMessage: convertedMessage,
     onNew: async (message) => {
-      const prompt = extractComposerPrompt(message);
+      const goalMode = getComposerGoalMode(currentSessionId);
+      const composerQuote = mergeComposerQuotes(getComposerQuotes(currentSessionId));
+      const prompt = extractComposerPrompt(message, { goalMode, quote: composerQuote });
       const text = prompt.text;
       if (currentSessionId && text.trim()) addComposerHistory(currentSessionId, text);
       let attachments: MessageAttachmentInfo[];
       try { attachments = await serializeMessageAttachments(message); }
       catch (error) { useStore.setState({ lastError: String(error) }); throw error; }
-       if (!text && attachments.length === 0) return;
-       if (prompt.goal && !text.trim()) return;
+      if (!text && attachments.length === 0) return;
+      if (prompt.goal && !text.trim()) return;
       const state = useStore.getState();
       if (state.editingQueueItem && state.currentSessionId === currentSessionId && queue) {
         const localId = queue.getLocalId(state.editingQueueItem.id);
         if (localId) {
-          if (await queue.edit(localId, message)) sessionStore(useStore, currentSessionId).setState({ editingQueueItem: undefined });
+          let editedMessage = goalMode ? withGoalDirective(message, t("composer.toolGoal")) : message;
+          if (composerQuote) {
+            editedMessage = { ...editedMessage, metadata: { ...editedMessage.metadata, custom: { ...editedMessage.metadata?.custom, quote: composerQuote } } };
+          }
+          if (await queue.edit(localId, editedMessage)) {
+            clearComposerGoalMode(currentSessionId);
+            clearComposerQuotes(currentSessionId);
+            sessionStore(useStore, currentSessionId).setState({ editingQueueItem: undefined });
+          }
           return;
         }
       }
       if (!state.currentSessionId && state.draftWorkspaceId) {
+        clearComposerGoalMode(currentSessionId);
+        clearComposerQuotes(currentSessionId);
         runAgent(text, undefined, attachments, undefined, prompt.goal, undefined, prompt.quote);
         return;
       }
@@ -236,10 +259,14 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
           useStore.setState({ lastError: t("error.projectBeforeMessage") });
           return;
         }
+        clearComposerGoalMode(currentSessionId);
+        clearComposerQuotes(currentSessionId);
         pendingRun.current = { text, attachments, goal: prompt.goal, quote: prompt.quote };
         newSession();
         return;
       }
+      clearComposerGoalMode(currentSessionId);
+      clearComposerQuotes(currentSessionId);
       runAgent(text, undefined, attachments, undefined, prompt.goal, undefined, prompt.quote);
     },
     onReload: async (parentId) => {
@@ -252,12 +279,14 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
       const state = useStore.getState();
       if (!sourceId || !state.currentSessionId || state.running) return;
       const source = state.messages.find((item) => item.id === sourceId && item.role === "user" && !item.communication);
-      const prompt = extractComposerPrompt(message);
+      const prompt = extractComposerPrompt(message, { goalMode: getComposerGoalMode(state.currentSessionId), quote: mergeComposerQuotes(getComposerQuotes(state.currentSessionId)) });
       let attachments: MessageAttachmentInfo[];
       try { attachments = await serializeMessageAttachments(message); }
       catch (error) { useStore.setState({ lastError: String(error) }); throw error; }
       if (!prompt.text.trim() && attachments.length === 0) return;
       if (prompt.goal && !prompt.text.trim()) return;
+      clearComposerGoalMode(state.currentSessionId);
+      clearComposerQuotes(state.currentSessionId);
       if (prompt.text.trim()) addComposerHistory(state.currentSessionId, prompt.text);
       runAgent(prompt.text, sourceId, attachments, undefined, prompt.goal || Boolean(source?.goalId), state.currentSessionId, prompt.quote ?? source?.quote);
     },
@@ -372,8 +401,17 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
   const setSidebarCollapsed = useSidebarPreferences((state) => state.setCollapsed);
   const [dockView, setDockView] = useState<string>();
   const [settingsOpen, setSettingsOpen] = useState(initialSettingsOpen);
+  const [settingsMounted, setSettingsMounted] = useState(initialSettingsOpen);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
   const [searchOpen, setSearchOpen] = useState(false);
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const openSettings = useCallback((event?: Event) => {
+    const detail = event instanceof CustomEvent ? event.detail : undefined;
+    if (typeof detail === "string" && SETTINGS_SECTION_IDS.has(detail as SettingsSectionId)) {
+      setSettingsSection(detail as SettingsSectionId);
+    }
+    setSettingsMounted(true);
+    setSettingsOpen(true);
+  }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeSearch = useCallback(() => setSearchOpen(false), []);
   const openSidebar = useCallback(() => setSidebarCollapsed(false), [setSidebarCollapsed]);
@@ -509,8 +547,8 @@ function ChatPageContent({ initialSettingsOpen = false, pendingRun }: { initialS
 
         <ChatRuntimeHost dockView={dockView} lastError={lastError} dismissError={dismissLastError} />
         <ScopedWorkspaceDocks onViewChange={setDockView} />
-        {settingsOpen && <Suspense fallback={null}>
-          <SettingsDialog open={settingsOpen} onClose={closeSettings} />
+        {settingsMounted && <Suspense fallback={null}>
+          <SettingsDialog open={settingsOpen} onClose={closeSettings} initialSection={settingsSection} />
         </Suspense>}
         {searchOpen && <ChatSearchDialog open onClose={closeSearch} />}
       </div>

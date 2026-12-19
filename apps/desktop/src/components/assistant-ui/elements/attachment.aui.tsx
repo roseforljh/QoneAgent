@@ -147,7 +147,7 @@ const AttachmentUI: FC = () => {
           className={cn(
             "aui-attachment-root relative",
             isComposer &&
-              "min-w-0 max-w-[min(100%,12rem)] flex-[0_1_12rem] animate-in fade-in-0 zoom-in-95 duration-200 motion-reduce:animate-none",
+              "w-[12rem] max-w-[min(100%,12rem)] shrink-0 animate-in fade-in-0 zoom-in-95 duration-200 motion-reduce:animate-none",
             isImage &&
               !isComposer &&
               "aui-attachment-root-message only:*:first:size-24",
@@ -244,7 +244,16 @@ export const ComposerAttachments: FC<PropsWithChildren> = ({ children }) => {
   // Codex keeps this slot's top/bottom padding even when it has no attachments.
   // The editor has no block padding, so hiding the empty slot removes its top inset.
   return (
-    <div className="aui-composer-attachments flex w-full min-w-0 flex-wrap items-center gap-2 px-2 pb-1.5 pt-2">
+    <div
+      className="aui-composer-attachments flex w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain px-2 pb-1.5 pt-2"
+      onWheel={(event) => {
+        const el = event.currentTarget;
+        if (el.scrollWidth <= el.clientWidth) return;
+        if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+        event.preventDefault();
+        el.scrollLeft += event.deltaY;
+      }}
+    >
       <ComposerPrimitive.Attachments>
         {() => <AttachmentUI />}
       </ComposerPrimitive.Attachments>

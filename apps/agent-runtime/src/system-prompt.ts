@@ -46,6 +46,7 @@ const LEGACY_DEFAULT_HASHES: Record<string, readonly string[]> = {
     "f671bc61b975bf5022f2a51f31f4edf39cf3f791564a7c789f2ab86cdc38bd7d",
     "b1f99854139415189dc46d2791483b0be3ec3f5fcefd2d80d2880ed13e3287d9",
     "6ad425722cbc28ad4ccadf2fa30420053f411829bc05132f279fe7691b6fb938",
+    "37b876e2338c8abe93eaf4153e41b083fec2d7d359baff3304b1ce7c8fe7e39f",
   ],
   "05-coding.md": ["d8ce33353360625a652833aa1ccd2b8a8a9a81182d1c71e2f949f977edd58aff"],
   "06-verification.md": ["3fb488926e2e46611e9e6e6ad142e3dfaeffeecbfbdd265b304422389d662628"],

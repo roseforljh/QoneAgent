@@ -17,4 +17,7 @@ export const runtimeCopy = {
   "skills.builtin.invalid": { en: "Invalid built-in skill installation", "zh-CN": "内置技能文件格式无效" },
   "skills.builtin.nameChanged": { en: "The upstream skill name changed; the current version was preserved.", "zh-CN": "上游技能名称已改变，已保留当前版本。" },
   "skills.builtin.missingLicense": { en: "The upstream skill is missing its license; the current version was preserved.", "zh-CN": "上游技能缺少许可证，已保留当前版本。" },
+  "skills.dependencies.noInstaller": { en: "The skill does not declare how to install {bins}.", "zh-CN": "技能没有声明如何安装 {bins}。" },
+  "skills.dependencies.noManager": { en: "Installing {bins} needs {manager}, which is not installed.", "zh-CN": "安装 {bins} 需要 {manager}，但本机没有安装。" },
+  "skills.dependencies.stillMissing": { en: "`{command}` finished, but {bins} is still not found.", "zh-CN": "`{command}` 已执行完，但仍找不到 {bins}。" },
 } as const;

@@ -74,11 +74,14 @@ export function appearanceTokens(theme: Theme, contrast: number, accent: Accent,
   const control = hex(mix(surface, dark ? ink : white, dark ? 0.06 + factor * 0.05 : 0.09 + factor * 0.04));
   const elevated = hex(mix(surface, dark ? ink : white, dark ? 0.08 + factor * 0.08 : 0.16 + factor * 0.12));
   const under = hex(mix(surface, dark ? black : ink, (dark ? 0.16 : 0.04) + (contrastValue - seed.contrast) * (dark ? 0.0015 : 0.0012)));
+  const card = dark ? hex(mix(surface, ink, 0.04 + factor * 0.02)) : seed.surface;
+  const mainBg = dark ? seed.surface : under;
+  const sidebarBg = dark ? under : seed.surface;
   const hover = alpha(ink, dark ? 0.05 + factor * 0.03 : 0.08 + factor * 0.04);
   return {
-    "--background": under,
+    "--background": mainBg,
     "--foreground": seed.ink,
-    "--card": seed.surface,
+    "--card": card,
     "--card-foreground": seed.ink,
     "--popover": elevated,
     "--popover-foreground": seed.ink,
@@ -94,8 +97,8 @@ export function appearanceTokens(theme: Theme, contrast: number, accent: Accent,
     "--ring": palette.accent,
     "--border": alpha(ink, 0.06 + factor * 0.04),
     "--input": alpha(ink, 0.06 + factor * 0.04),
-    "--q-bg": under,
-    "--q-sidebar": seed.surface,
+    "--q-bg": mainBg,
+    "--q-sidebar": sidebarBg,
     "--q-surface": elevated,
     "--q-surface-muted": control,
     "--q-hover": hover,

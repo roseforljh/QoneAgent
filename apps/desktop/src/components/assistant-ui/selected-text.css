@@ -6,6 +6,7 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
+  outline: none;
   background: var(--popover);
   color: var(--foreground);
   box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
@@ -23,16 +24,102 @@
 .q-selected-text-actions > button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); }
 .q-selected-text-actions > button:disabled { opacity: .45; cursor: default; }
 .q-selected-text-actions > button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-/* Match Codex's compact attachment tile: secondary surface plus ghost hover. */
+/* 对齐 Codex 26.1215 与 Linear 主题：使用语义表面变量而非硬编码灰阶。 */
+.q-composer-quote-attachment,
 .q-inline-quote,
-.q-composer-quote-preview {
-  --q-quote-surface-elevated-secondary: #f9f9f9;
-  --q-quote-surface-elevated: #ffffff;
+.q-composer-quote-preview,
+.q-message-annotation,
+.q-message-annotation-preview {
+  --q-quote-surface-elevated-secondary: color-mix(in srgb, var(--foreground) 5%, var(--q-surface));
+  --q-quote-surface-elevated: color-mix(in srgb, var(--foreground) 9%, var(--q-surface));
+  --q-quote-popover-bg: var(--popover);
 }
+:root[data-theme="dark"] .q-composer-quote-attachment,
 :root[data-theme="dark"] .q-inline-quote,
-:root[data-theme="dark"] .q-composer-quote-preview {
-  --q-quote-surface-elevated-secondary: #414141;
-  --q-quote-surface-elevated: #303030;
+:root[data-theme="dark"] .q-composer-quote-preview,
+:root[data-theme="dark"] .q-message-annotation,
+:root[data-theme="dark"] .q-message-annotation-preview {
+  --q-quote-surface-elevated-secondary: color-mix(in srgb, var(--foreground) 6%, var(--q-surface));
+  --q-quote-surface-elevated: color-mix(in srgb, var(--foreground) 11%, var(--q-surface));
+  --q-quote-popover-bg: var(--popover);
+}
+
+/* 输入框顶部附件行内的所选文本胶囊（对齐 Codex QAOE pill）。 */
+.q-composer-quote-attachment {
+  position: relative;
+  display: inline-flex;
+  height: 30px;
+  min-width: 0;
+  max-width: min(100%, 20rem);
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px 0 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 999px;
+  background: var(--q-quote-surface-elevated-secondary);
+  color: var(--foreground);
+  user-select: none;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.q-composer-quote-attachment:is(:hover, :focus-within) {
+  background: var(--q-quote-surface-elevated);
+}
+.q-composer-quote-attachment-trigger {
+  display: inline-flex;
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: var(--q-weight-medium);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.q-composer-quote-attachment-trigger:focus-visible {
+  outline: none;
+}
+.q-composer-quote-attachment:has(.q-composer-quote-attachment-trigger:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.q-composer-quote-attachment-icon {
+  color: var(--muted-foreground);
+}
+.q-composer-quote-attachment-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-composer-quote-attachment-remove {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease;
+}
+.q-composer-quote-attachment-remove:hover,
+.q-composer-quote-attachment-remove:focus-visible {
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  color: var(--foreground);
+  outline: none;
+}
+.q-composer-quote-attachment-remove:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
 }
 /* 禁止在不可编辑标签宿主上产生原生文本选区，同时保持 display: inline 避免拉高行首光标。 */
 .aui-composer-input [data-lexical-decorator="true"]:has(.q-composer-quote-pill, .q-composer-tool-chip) {
@@ -56,7 +143,7 @@
   align-items: center;
   gap: 5px;
   padding: 1px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
   border-radius: 999px;
   background: var(--q-quote-surface-elevated-secondary);
   color: var(--foreground);
@@ -69,6 +156,18 @@
 }
 .q-composer-quote-pill:hover .q-composer-quote-trigger { background: var(--q-quote-surface-elevated); }
 .q-composer-quote-trigger > [data-slot="codex-icon"] { color: var(--muted-foreground); }
+/* 气泡内残留的行内引用：改为跟随气泡前景色的通透胶囊，避免在彩色气泡上出现灰底补丁。 */
+.q-user-message-bubble .q-composer-quote-trigger {
+  border-color: color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  color: currentColor;
+}
+.q-user-message-bubble .q-composer-quote-pill:hover .q-composer-quote-trigger {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+.q-user-message-bubble .q-composer-quote-trigger > [data-slot="codex-icon"] {
+  color: color-mix(in srgb, currentColor 82%, transparent);
+}
 .q-composer-quote-label { min-width: 0; overflow: hidden; padding-inline-end: 4px; text-overflow: ellipsis; white-space: nowrap; }
 .q-composer-quote-remove {
   position: absolute;
@@ -102,47 +201,54 @@
 .q-composer-quote-remove:focus-visible::before {
   background: linear-gradient(to right, transparent, var(--q-quote-surface-elevated) 50%, var(--q-quote-surface-elevated));
 }
-.q-composer-quote-remove-icon { position: relative; display: grid; width: 20px; height: 20px; place-items: center; border: 1px solid var(--border); border-radius: 999px; background: var(--q-quote-surface-elevated); }
-.q-composer-quote-remove:hover .q-composer-quote-remove-icon { background: color-mix(in srgb, var(--q-quote-surface-elevated) 88%, var(--foreground)); }
+.q-composer-quote-remove-icon { position: relative; display: grid; width: 20px; height: 20px; place-items: center; border: 1px solid var(--border); border-radius: 999px; background: var(--q-quote-popover-bg); }
+.q-composer-quote-remove:hover .q-composer-quote-remove-icon { background: color-mix(in srgb, var(--q-quote-popover-bg) 88%, var(--foreground)); }
 .q-composer-quote-trigger:focus-visible, .q-composer-quote-remove:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .q-composer-quote-pill:hover .q-composer-quote-remove, .q-composer-quote-remove:focus-visible { opacity: 1; pointer-events: auto; }
 .q-composer-quote-preview {
   z-index: 60;
   width: max-content;
-  max-width: min(20rem, var(--radix-popover-content-available-width), calc(100vw - 16px));
-  max-height: min(14rem, var(--radix-popover-content-available-height));
+  max-width: min(22rem, var(--radix-popover-content-available-width), calc(100vw - 16px));
+  max-height: min(16rem, var(--radix-popover-content-available-height));
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px 8px;
-  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  border-radius: 8px;
-  background: var(--q-quote-surface-elevated-secondary);
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 12px;
+  outline: none;
+  background: var(--q-quote-popover-bg);
   color: var(--popover-foreground);
-  box-shadow: 0 4px 8px -2px rgb(0 0 0 / 10%);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);
   font-size: var(--q-text-sm);
   line-height: 1.5;
   animation: q-selection-in .12s ease-out;
 }
+.q-composer-quote-list { display: flex; flex-direction: column; }
+.q-composer-quote-list > .q-composer-quote-item + .q-composer-quote-item { border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent); }
 .q-composer-quote-item { position: relative; display: flex; min-width: 0; align-items: flex-start; gap: 8px; padding: 6px 2px; }
-.q-composer-quote-details { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 8px; text-align: start; user-select: text; }
+.q-composer-quote-details { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 4px; text-align: start; user-select: text; }
 .q-composer-quote-heading { color: var(--muted-foreground); font-size: var(--q-text-xs); font-weight: var(--q-weight-medium); line-height: 16px; }
-.q-composer-quote-text { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
+.q-composer-quote-text { display: block; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--foreground); }
 .q-composer-quote-actions { display: flex; flex: none; align-items: center; gap: 2px; }
 .q-composer-quote-action { display: grid; width: 24px; height: 24px; flex: none; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); cursor: pointer; }
-.q-composer-quote-action:hover { color: var(--foreground); }
+.q-composer-quote-action:hover { background: var(--q-hover); color: var(--foreground); }
 .q-composer-quote-action:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 .q-composer-quote-editor { width: 100%; min-height: 40px; max-height: 120px; margin: -2px 0 0; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; outline: 0; background: var(--q-surface-muted); color: var(--foreground); font: inherit; line-height: 1.5; resize: vertical; }
 .q-composer-quote-editor:focus { border-color: var(--ring); }
-.q-message-annotation { display: inline-flex; max-width: 100%; align-items: center; border: 1px solid var(--border); border-radius: 999px; background: var(--secondary); color: var(--foreground); transition: background-color .15s ease; }
-.q-message-annotation:is(:hover, :focus-within) { background: var(--popover); }
-.q-message-annotation-trigger { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: inherit; color: var(--muted-foreground); font-size: var(--q-text-sm); line-height: 18px; font-weight: var(--q-weight-medium); cursor: pointer; }
+.q-message-annotation { display: inline-flex; max-width: min(100%, 20rem); align-items: center; border: 1px solid color-mix(in srgb, var(--border) 88%, transparent); border-radius: 999px; background: var(--q-quote-surface-elevated-secondary); color: var(--foreground); transition: background-color .15s ease; }
+.q-message-annotation:is(:hover, :focus-within) { background: var(--q-quote-surface-elevated); }
+.q-message-annotation-trigger { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; padding: 4px 10px; border-radius: inherit; color: var(--foreground); font-size: 12.5px; line-height: 18px; font-weight: var(--q-weight-medium); cursor: pointer; }
+.q-message-annotation-trigger > span:not([data-slot="codex-icon"]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-message-annotation-trigger > [data-slot="codex-icon"] { color: var(--muted-foreground); }
 .q-message-annotation-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.q-message-annotation-preview { z-index: 60; width: max-content; max-width: min(20rem, var(--radix-popover-content-available-width), calc(100vw - 16px)); max-height: min(14rem, var(--radix-popover-content-available-height)); overflow-y: auto; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--popover); color: var(--popover-foreground); box-shadow: 0 4px 12px rgb(0 0 0 / 12%); font-size: var(--q-text-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; animation: q-selection-in .12s ease-out; }
-.q-message-annotation-preview > span::before { content: "“"; }
-.q-message-annotation-preview > span::after { content: "”"; }
+.q-message-annotation-preview { z-index: 60; width: max-content; max-width: min(22rem, var(--radix-popover-content-available-width), calc(100vw - 16px)); max-height: min(16rem, var(--radix-popover-content-available-height)); overflow-y: auto; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--border) 88%, transparent); border-radius: 12px; outline: none; background: var(--q-quote-popover-bg); color: var(--popover-foreground); box-shadow: 0 10px 28px rgb(0 0 0 / 26%); font-size: var(--q-text-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; animation: q-selection-in .12s ease-out; }
+.q-message-annotation-preview-list { display: flex; flex-direction: column; gap: 6px; }
+.q-message-annotation-preview-item { display: block; }
+.q-message-annotation-preview-item + .q-message-annotation-preview-item { padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent); }
+.q-message-annotation-preview-item::before { content: "“"; }
+.q-message-annotation-preview-item::after { content: "”"; }
 @keyframes q-selection-in { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .q-selected-text-actions, .q-composer-quote-preview { animation: none; }
-  .q-selected-text-actions > button, .q-composer-quote-trigger, .q-composer-quote-remove, .q-message-annotation { transition: none; }
+  .q-selected-text-actions, .q-composer-quote-preview, .q-message-annotation-preview { animation: none; }
+  .q-selected-text-actions > button, .q-composer-quote-attachment, .q-composer-quote-attachment-remove, .q-composer-quote-trigger, .q-composer-quote-remove, .q-message-annotation { transition: none; }
 }

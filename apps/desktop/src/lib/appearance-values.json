@@ -1,8 +1,8 @@
 {
   "seeds": {
     "dark": {
-      "surface": "#181818",
-      "ink": "#ffffff",
+      "surface": "#0f0f11",
+      "ink": "#e3e4e6",
       "contrast": 60
     },
     "light": {

@@ -46,14 +46,14 @@ test.skipIf(!windows)("the RunAs launcher receives only the encoded headless wor
   const script = Buffer.from(request.args.at(-1)!, "base64").toString("utf16le");
   expect(script).not.toContain(token);
   const stub = `function Start-Process {
-    param($FilePath, $WorkingDirectory, $ArgumentList, $Verb)
+    param($FilePath, $WorkingDirectory, $WindowStyle, $ArgumentList, $Verb)
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
     $cwd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($WorkingDirectory))
-    @{path=$FilePath; cwd=$cwd; args=$ArgumentList; verb=$Verb} | ConvertTo-Json -Compress
+    @{path=$FilePath; cwd=$cwd; window=$WindowStyle; args=$ArgumentList; verb=$Verb} | ConvertTo-Json -Compress
   }; `;
   const args = [...request.args.slice(0, -1), Buffer.from(stub + script, "utf16le").toString("base64")];
   const launched = JSON.parse(execFileSync(windowsPowerShellPath(), args, { input: request.input, encoding: "utf8", timeout: 10_000 }));
-  expect(launched).toEqual({ path: windowsPowerShellPath(), cwd: Buffer.from(directory).toString("base64"), args: `-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${request.input}`, verb: "RunAs" });
+  expect(launched).toEqual({ path: windowsPowerShellPath(), cwd: Buffer.from(directory).toString("base64"), window: "Hidden", args: `-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${request.input}`, verb: "RunAs" });
   const elevatedScript = Buffer.from(request.input, "base64").toString("utf16le");
   expect(elevatedScript).toContain(Buffer.from(executable).toString("base64"));
   expect(elevatedScript).toContain(Buffer.from(`"${worker}" ${pipe} ${token}`).toString("base64"));

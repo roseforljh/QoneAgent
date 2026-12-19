@@ -171,6 +171,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "skills.update"; requestId: string; skillId: string; name: string; description: string; instructions: string }
   | { type: "skills.builtin.set-enabled"; requestId: string; skillId: string; enabled: boolean }
   | { type: "skills.builtin.update"; requestId: string; skillId: string }
+  | { type: "skills.dependencies.install"; requestId: string; skillId: string }
   | { type: "plugins.list"; requestId: string }
   | { type: "browser.status"; requestId: string }
   | { type: "browser.connect"; requestId: string }
@@ -321,6 +322,7 @@ export type RuntimeEvent =
   | { type: "skills.cloud.list"; requestId: string; skills: CloudSkillInfo[]; page: number; total: number; pageSize: number; hasMore: boolean }
   | { type: "skills.cloud.installed"; requestId: string; skill: SkillInfo }
   | { type: "skills.deleted"; requestId: string; skillId: string }
+  | { type: "skills.dependencies.changed"; requestId: string; skill: SkillInfo }
   | { type: "skills.imported"; requestId: string; skill: SkillInfo }
   | { type: "skills.created"; requestId: string; skill: SkillInfo }
   | { type: "skills.content"; requestId: string; skill: SkillInfo; instructions: string; editable: boolean }
@@ -660,6 +662,8 @@ export interface SkillInfo {
   enabled?: boolean;
   source?: string;
   revision?: string;
+  /** Present only when a CLI the skill declares is missing on this machine. */
+  dependencies?: { missing: string[]; command?: string; installing?: boolean; error?: string; unsupported?: boolean };
 }
 
 export interface PluginInfo {
@@ -966,7 +970,8 @@ const subagentConfig = z.object({
   }).optional().default({}),
   updatedAt: z.number().int().nonnegative(),
 });
-const commandSchemas: Record<string, z.ZodTypeAny> = {
+// Keyed by every RuntimeCommand type, so a command without a schema fails to compile instead of being rejected at runtime.
+const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
   ...serverCommandSchemas, ...automationCommandSchemas, ...teamCommandSchemas, ...antigravityCommandSchemas,
   ping: z.object({ type: z.literal("ping"), ...request, historyPageSize: pageSize }),
   "session.create": z.object({ type: z.literal("session.create"), ...request, title: z.string().optional(), workspaceId: id, resumeFrom: id.optional() }),
@@ -1009,8 +1014,11 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
   "skills.delete": z.object({ type: z.literal("skills.delete"), ...request, skillId: z.string().min(1) }),
   "skills.import": z.object({ type: z.literal("skills.import"), ...request, content: z.string().min(1).max(2_097_152) }),
   "skills.create": z.object({ type: z.literal("skills.create"), ...request, name: z.string().max(64), description: z.string().max(500), instructions: z.string().min(1).max(2_000_000) }),
+  "skills.read": z.object({ type: z.literal("skills.read"), ...request, skillId: z.string().min(1).max(64) }),
+  "skills.update": z.object({ type: z.literal("skills.update"), ...request, skillId: z.string().min(1).max(64), name: z.string().max(64), description: z.string().max(500), instructions: z.string().min(1).max(2_000_000) }),
   "skills.builtin.set-enabled": z.object({ type: z.literal("skills.builtin.set-enabled"), ...request, skillId: z.string().min(1).max(64), enabled: z.boolean() }),
   "skills.builtin.update": z.object({ type: z.literal("skills.builtin.update"), ...request, skillId: z.string().min(1).max(64) }),
+  "skills.dependencies.install": z.object({ type: z.literal("skills.dependencies.install"), ...request, skillId: z.string().min(1).max(64) }),
   "plugins.list": z.object({ type: z.literal("plugins.list"), ...request }),
   "browser.status": z.object({ type: z.literal("browser.status"), ...request }),
   "browser.connect": z.object({ type: z.literal("browser.connect"), ...request }),
@@ -1073,7 +1081,7 @@ const commandSchemas: Record<string, z.ZodTypeAny> = {
 export function decodeCommand(line: string): RuntimeCommand | null {
   const value = decode<unknown>(line);
   if (!value || typeof value !== "object" || !("type" in value)) return null;
-  const schema = commandSchemas[String((value as { type: unknown }).type)];
+  const schema = (commandSchemas as Record<string, z.ZodTypeAny | undefined>)[String((value as { type: unknown }).type)];
   if (!schema) return null;
   const parsed = schema.safeParse(value);
   return parsed.success ? parsed.data as RuntimeCommand : null;

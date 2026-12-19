@@ -1,115 +1,118 @@
-import { localizeError } from "../../lib/error-localization";
-import { subagentProfileCopy, subagentProfileNameForSave } from "../../lib/subagent-profile-copy";
-import { detectImageModel, ECC_BUILTIN_SUBAGENTS, isBuiltinSubagentId, isEccBuiltinSubagentId, modelListUrl, modelNamesEqual, REMOVED_BUILTIN_SUBAGENT_IDS, supportsExtendedImageQuality, type BuiltinSubagentCatalogEntry, type ImageApiFormat, type ProviderApiType } from "@qone/protocol";
-import { NumberField } from "@base-ui/react/number-field";
-import { Switch } from "@base-ui/react/switch";
-import { PROVIDERS_STORAGE_KEY, ACTIVE_PROVIDER_STORAGE_KEY, MODEL_CONFIG_CHANGE_EVENT, providerProfilesFromModelConfigs } from "../../lib/model-picker-data";
-import { fetchProviderModelCatalog } from "../../lib/provider-model-catalog";
-import { capabilities, defaultModelSettings, mergeFetchedModel, normalizeThinkingLevel, parseModelsResponse, thinkingLevelOptionsForApi, withProviderInputDefaults, withResolvedModelSettings, type Capability, type ImageGenerationSettings, type ModelSettingField, type ModelSettings, type ProviderModel, type ProviderProfile, type ThinkingLevel } from "../../lib/model-settings";
-import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "motion/react";
-import { check } from "../../lib/desktop-bridge";
-import { invoke } from "../../lib/desktop-bridge";
-import { openPath, openUrl, revealItemInDir } from "../../lib/desktop-bridge";
-import { hasDesktopBridge, requestModelMetadata } from "../../store";
-import { MemoryChips, type MemoryChip } from "../assistant-ui/elements/memory-chips";
-import { QoneSelect } from "../ui/Select";
-import { Slider } from "../ui/Slider";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Bot,
-  BrainCircuit,
   BotMessageSquare,
-  ArrowLeft,
-  Check,
-  ChevronRight,
+  BrainCircuit,
+  ChartNoAxesColumn,
   CircleUserRound,
   Command,
-  CircleHelp,
-  Globe2,
-  Library,
-  LoaderCircle,
-  ChartNoAxesColumn,
   MonitorCog,
-  Plus,
-  Save,
-  Search,
   Settings2,
   SlidersHorizontal,
-  Trash2,
   X,
 } from "lucide-react";
-import { useStore } from "../../store";
+import backIcon from "../../assets/codex-icons/arrow-left-lg-light-16.svg";
+import brainIcon from "../../assets/codex-icons/brain-light-16.svg";
+import desktopIcon from "../../assets/codex-icons/desktop-light-16.svg";
+import searchIcon from "../../assets/codex-icons/magnifying-glass-lg-light-16.svg";
+import { getConfirmationRequest } from "../../lib/confirm-action";
 import { cn } from "../../lib/utils";
-import { confirmDestructiveAction, getConfirmationRequest } from "../../lib/confirm-action";
-import { saveLanguageSetting, useLocale, type LanguageSetting, type LocalizedMessage, type MessageKey } from "../../localization";
-import { ModelCard } from "./ModelCard";
-import { ProviderLogo } from "./ProviderLogo";
-import { SectionHeader, SettingsPageHeader, SettingsSelect } from "./settings-chrome";
-import { SkillsSection } from "./SkillsSection";
+import { useLocale, type MessageKey } from "../../localization";
+import { CodexIcon } from "../ui/CodexIcon";
+import { CompactionSection } from "./compaction-section";
+import { ConfigurationSection } from "./configuration-section";
+import { ExecutionSection } from "./execution/execution-section";
 import { GeneralSection } from "./general-section";
 import { McpSection } from "./mcp-section";
-import { PersonalizationSection } from "./personalization-section";
-import { ConfigurationSection } from "./configuration-section";
-import { ModelsSection } from "./models-section";
-import { SubagentsSection } from "./subagents-section";
-import { CompactionSection } from "./compaction-section";
 import { MemorySection } from "./memory/memory-section";
-import { ExecutionSection } from "./execution/execution-section";
+import { ModelsSection } from "./models-section";
+import { PersonalizationSection } from "./personalization-section";
 import { ServersSection } from "./servers/servers-section";
-import desktopIcon from "../../assets/codex-icons/desktop-light-16.svg";
-import { CodexIcon } from "../ui/CodexIcon";
-import brainIcon from "../../assets/codex-icons/brain-light-16.svg";
-import { SubagentRuntimeSettings } from "./SubagentRuntimeSettings";
-import { SubagentTemporarySettings } from "./SubagentTemporarySettings";
-import { BuiltinSubagentSettings } from "./BuiltinSubagentDialog";
-import { AppearanceOptions } from "./AppearanceOptions";
-import { normalizeSubagentLogos, SubagentLogo } from "./subagent-logo";
-import { useCopyToClipboard } from "../../hooks/use-copy-to-clipboard";
+import { SkillsSection } from "./SkillsSection";
+import { SubagentsSection } from "./subagents-section";
 import "./model-layout.css";
+import "./settings-fullscreen.css";
 
-type SettingsSectionId = "general" | "personalization" | "memory" | "execution" | "servers" | "configuration" | "models" | "mcp" | "skills" | "subagents" | "compaction";
+export type SettingsSectionId =
+  | "general"
+  | "personalization"
+  | "memory"
+  | "execution"
+  | "servers"
+  | "configuration"
+  | "models"
+  | "mcp"
+  | "skills"
+  | "subagents"
+  | "compaction";
+
+type SettingsGroupKey = "primary" | "data" | "integrations" | "models";
 
 type SettingsSection = {
   id: SettingsSectionId;
+  group: SettingsGroupKey;
   labelKey: `nav.${SettingsSectionId}`;
+  keywords: string;
   icon: (props: { size?: number }) => ReactNode;
 };
 
 const MemoryIcon = ({ size }: { size?: number }) => <CodexIcon src={brainIcon} style={{ width: size, height: size }} />;
-const ChartIcon = ({ size }: { size?: number }) => <ChartNoAxesColumn size={size ?? 17} />;
+const ChartIcon = ({ size }: { size?: number }) => <ChartNoAxesColumn size={size ?? 16} />;
 const ServersIcon = ({ size }: { size?: number }) => <CodexIcon src={desktopIcon} style={{ width: size, height: size }} />;
 
 const ORDER_STORAGE_KEY = "qone-settings-section-order";
 const LONG_PRESS_MS = 280;
+const WIDE_SECTIONS = new Set<SettingsSectionId>([
+  "memory",
+  "execution",
+  "servers",
+  "mcp",
+  "skills",
+  "configuration",
+  "models",
+  "subagents",
+]);
+const SUBDIALOG_SELECTOR =
+  '.settings-subdialog-layer, .nested-dialog, .skill-cloud-overlay, .skill-create-overlay, .settings-skill-package-dialog, [role="alertdialog"]';
 
-const SETTINGS_SECTIONS: SettingsSection[] = [
-  { id: "general", labelKey: "nav.general", icon: Settings2 },
-  { id: "personalization", labelKey: "nav.personalization", icon: CircleUserRound },
-  { id: "memory", labelKey: "nav.memory", icon: MemoryIcon },
-  { id: "execution", labelKey: "nav.execution", icon: ChartIcon },
-  { id: "servers", labelKey: "nav.servers", icon: ServersIcon },
-  { id: "configuration", labelKey: "nav.configuration", icon: MonitorCog },
-  { id: "models", labelKey: "nav.models", icon: Bot },
-  { id: "mcp", labelKey: "nav.mcp", icon: Command },
-  { id: "skills", labelKey: "nav.skills", icon: BrainCircuit },
-  { id: "subagents", labelKey: "nav.subagents", icon: BotMessageSquare },
-  { id: "compaction", labelKey: "nav.compaction", icon: SlidersHorizontal },
+const SETTINGS_GROUPS: readonly { key: SettingsGroupKey; titleKey?: MessageKey }[] = [
+  { key: "primary" },
+  { key: "data", titleKey: "settings.group.data" },
+  { key: "integrations", titleKey: "settings.group.integrations" },
+  { key: "models", titleKey: "settings.group.models" },
 ];
 
+const SETTINGS_SECTIONS: SettingsSection[] = [
+  { id: "general", group: "primary", labelKey: "nav.general", keywords: "theme appearance language contrast accent update 主题 外观 语言 对比度 强调色 更新 常规 通用 管理员", icon: Settings2 },
+  { id: "personalization", group: "primary", labelKey: "nav.personalization", keywords: "prompt profile avatar global system 提示词 全局 个人资料 头像 偏好", icon: CircleUserRound },
+  { id: "memory", group: "data", labelKey: "nav.memory", keywords: "memory notes recall experience 记忆 笔记 回忆 经验 反思", icon: MemoryIcon },
+  { id: "execution", group: "data", labelKey: "nav.execution", keywords: "stats usage token cost analytics 执行 统计 用量 费用", icon: ChartIcon },
+  { id: "compaction", group: "data", labelKey: "nav.compaction", keywords: "context compact threshold auto 上下文 压缩 阈值 自动压缩", icon: SlidersHorizontal },
+  { id: "servers", group: "integrations", labelKey: "nav.servers", keywords: "ssh remote host terminal linux 服务器 远程 主机 终端 密钥", icon: ServersIcon },
+  { id: "mcp", group: "integrations", labelKey: "nav.mcp", keywords: "mcp server oauth tool google github 插件 集成 工具", icon: Command },
+  { id: "skills", group: "integrations", labelKey: "nav.skills", keywords: "skill workflow claude 技能 工作流 扩展", icon: BrainCircuit },
+  { id: "configuration", group: "models", labelKey: "nav.configuration", keywords: "provider api key endpoint antigravity vertex openai gemini claude 供应商 接口 密钥 商家", icon: MonitorCog },
+  { id: "models", group: "models", labelKey: "nav.models", keywords: "model thinking reasoning image video audio 模型 思考 推理 多模态", icon: Bot },
+  { id: "subagents", group: "models", labelKey: "nav.subagents", keywords: "subagent agent delegate team 子代理 代理 分派", icon: BotMessageSquare },
+];
+
+const SECTION_MAP = new Map(SETTINGS_SECTIONS.map((section) => [section.id, section]));
 const DEFAULT_ORDER = SETTINGS_SECTIONS.map((section) => section.id);
+
+export function isSettingsSectionId(value: unknown): value is SettingsSectionId {
+  return typeof value === "string" && SECTION_MAP.has(value as SettingsSectionId);
+}
 
 function loadSectionOrder(): SettingsSectionId[] {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(ORDER_STORAGE_KEY) ?? "[]") as unknown;
     if (!Array.isArray(parsed)) return DEFAULT_ORDER;
-    const validIds = new Set(DEFAULT_ORDER);
-    const validOrder = parsed.filter(
-      (id): id is SettingsSectionId => typeof id === "string" && validIds.has(id as SettingsSectionId),
-    );
+    const validOrder = parsed.filter((id): id is SettingsSectionId => isSettingsSectionId(id));
     const order = [...new Set(validOrder)];
     if (!order.length) return DEFAULT_ORDER;
-    // Sections added after the order was saved go to their default position.
+    // 新增设置项按默认位置插入，避免已有顺序丢项。
     for (const id of DEFAULT_ORDER) {
       if (order.includes(id)) continue;
       const previous = DEFAULT_ORDER.slice(0, DEFAULT_ORDER.indexOf(id)).reverse().find((candidate) => order.includes(candidate));
@@ -121,12 +124,6 @@ function loadSectionOrder(): SettingsSectionId[] {
   }
 }
 
-
-
-
-
-
-
 function SectionContent({ activeSection, onClose, onOpenExecution }: { activeSection: SettingsSectionId; onClose: () => void; onOpenExecution: () => void }) {
   switch (activeSection) {
     case "general": return <GeneralSection />;
@@ -137,19 +134,23 @@ function SectionContent({ activeSection, onClose, onOpenExecution }: { activeSec
     case "configuration": return <ConfigurationSection />;
     case "models": return <ModelsSection />;
     case "mcp": return <McpSection />;
-    case "skills": return <SkillsSection />;
+    case "skills": return <SkillsSection onClose={onClose} />;
     case "subagents": return <SubagentsSection />;
     case "compaction": return <CompactionSection />;
   }
 }
 
-export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function SettingsDialog({ open, onClose, initialSection }: { open: boolean; onClose: () => void; initialSection?: SettingsSectionId }) {
   const { t } = useLocale();
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>("general");
+  const reduceMotion = useReducedMotion();
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection ?? "general");
   const [sectionOrder, setSectionOrder] = useState<SettingsSectionId[]>(loadSectionOrder);
+  const [searchQuery, setSearchQuery] = useState("");
   const [draggingId, setDraggingId] = useState<SettingsSectionId | null>(null);
   const [dragPoint, setDragPoint] = useState({ x: 0, y: 0 });
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLElement>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const dragIdRef = useRef<SettingsSectionId | null>(null);
   const dragPointerIdRef = useRef<number | null>(null);
@@ -160,15 +161,42 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
   const suppressClickRef = useRef(false);
 
   useEffect(() => {
-    window.localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(sectionOrder));
+    try {
+      window.localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(sectionOrder));
+    } catch {
+      // 无持久化存储环境（如受限单测）直接跳过。
+    }
   }, [sectionOrder]);
 
   useEffect(() => {
     if (!open) return;
+    if (initialSection) setActiveSection(initialSection);
+    setSearchQuery("");
+  }, [open, initialSection]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeSection, open]);
+
+  useEffect(() => {
+    if (!open) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 0);
+    const focusTimer = window.setTimeout(() => {
+      if (!document.activeElement || !document.activeElement.closest("[data-settings-fullscreen]")) {
+        backButtonRef.current?.focus();
+      }
+    }, 0);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !getConfirmationRequest() && !(event.target instanceof Element && event.target.closest('[role="alertdialog"]'))) onClose();
+      if (event.key !== "Escape") return;
+      if (getConfirmationRequest() || document.querySelector(SUBDIALOG_SELECTOR)) return;
+      if (searchInputRef.current?.value) {
+        event.preventDefault();
+        setSearchQuery("");
+        return;
+      }
+      event.preventDefault();
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -213,7 +241,7 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
   };
 
   const beginLongPress = (id: SettingsSectionId, event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || searchQuery.trim()) return;
     clearLongPress();
     pointerDownRef.current = true;
     pointerStartRef.current = { x: event.clientX, y: event.clientY };
@@ -288,6 +316,7 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
   }, [draggingId]);
 
   const handlePointerMoveBeforeDrag = (id: SettingsSectionId, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (searchQuery.trim()) return;
     const distance = Math.hypot(event.clientX - pointerStartRef.current.x, event.clientY - pointerStartRef.current.y);
     if (pointerDownRef.current && !dragIdRef.current && distance > 7) {
       event.preventDefault();
@@ -306,63 +335,189 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
     });
   };
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const orderedSections = useMemo(
+    () => sectionOrder.map((id) => SECTION_MAP.get(id)!).filter(Boolean),
+    [sectionOrder],
+  );
+  const filteredSections = useMemo(() => {
+    if (!normalizedQuery) return orderedSections;
+    return orderedSections.filter((section) => {
+      const groupTitle = SETTINGS_GROUPS.find((group) => group.key === section.group)?.titleKey;
+      const searchable = `${t(section.labelKey)} ${groupTitle ? t(groupTitle) : ""} ${section.keywords}`.toLowerCase();
+      return searchable.includes(normalizedQuery);
+    });
+  }, [orderedSections, normalizedQuery, t]);
+
+  const groupedSections = useMemo(() => {
+    if (normalizedQuery) return [{ key: "search" as const, titleKey: undefined, sections: filteredSections }];
+    return SETTINGS_GROUPS
+      .map((group) => ({
+        ...group,
+        sections: orderedSections.filter((section) => section.group === group.key),
+      }))
+      .filter((group) => group.sections.length > 0);
+  }, [normalizedQuery, filteredSections, orderedSections]);
+
+  const handleNavKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+    const current = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-settings-nav-id]") : null;
+    if (!current) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-settings-nav-id]")];
+    const next = buttons[buttons.indexOf(current) + (event.key === "ArrowDown" ? 1 : -1)];
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+    const nextId = next.getAttribute("data-settings-nav-id");
+    if (isSettingsSectionId(nextId)) setActiveSection(nextId);
+  };
+
+  const portalTarget = typeof document !== "undefined" ? (document.querySelector(".q-app-content") ?? document.body) : null;
+  if (!portalTarget) return null;
+
   return createPortal(
     <AnimatePresence>
       {open && (
-        <motion.div className="settings-dialog-layer" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
-          <button className="settings-dialog-backdrop" type="button" aria-label={t("common.closeSettings")} onClick={onClose} />
-          <motion.div className={cn("settings-dialog", (activeSection === "models" || activeSection === "configuration") && "is-model-page", draggingId && "is-dragging")} role="dialog" aria-modal="true" aria-label={t("common.settings")} initial={{ opacity: 0, scale: 0.975, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.98, y: 8 }} transition={{ type: "spring", stiffness: 430, damping: 35 }}>
-            <button ref={closeButtonRef} className="settings-dialog-close" type="button" onClick={onClose} aria-label={t("common.closeSettings")}><X size={18} /></button>
+        <motion.div
+          className="settings-dialog-layer settings-fullscreen-layer"
+          data-settings-fullscreen
+          initial={reduceMotion ? false : { opacity: 0, scale: 0.992 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.992 }}
+          transition={reduceMotion ? { duration: 0 } : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <div
+            className={cn(
+              "settings-dialog settings-fullscreen-shell",
+              (activeSection === "models" || activeSection === "configuration") && "is-model-page",
+              WIDE_SECTIONS.has(activeSection) && "is-wide-page",
+              draggingId && "is-dragging",
+            )}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("common.settings")}
+          >
             <aside className="settings-dialog-sidebar">
-              <nav className={cn("settings-dialog-nav", draggingId && "is-dragging-nav")} aria-label={t("accessibility.settings")}>
-                {sectionOrder.map((id) => {
-                  const section = SETTINGS_SECTIONS.find((candidate) => candidate.id === id)!;
-                  const Icon = section.icon;
-                  return (
-                    <motion.div key={id} layout transition={{ type: "spring", stiffness: 520, damping: 38 }}>
-                      <button
-                        type="button"
-                        data-settings-nav-id={id}
-                        className={cn("settings-dialog-nav-item", activeSection === id && "is-active", draggingId === id && "is-dragging")}
-                        aria-current={activeSection === id ? "page" : undefined}
-                        aria-label={`${t(section.labelKey)}. ${t("nav.dragHint")}`}
-                        onClick={() => {
-                          if (!suppressClickRef.current) setActiveSection(id);
-                        }}
-                        onPointerDown={(event) => beginLongPress(id, event)}
-                        onPointerMove={(event) => handlePointerMoveBeforeDrag(id, event)}
-                        onPointerUp={handleButtonPointerUp}
-                        onPointerCancel={cancelDrag}
-                        onKeyDown={(event) => {
-                          if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-                          event.preventDefault();
-                          moveSectionByKeyboard(id, event.key === "ArrowUp" ? -1 : 1);
-                        }}
-                      >
-                        <Icon size={17} />
-                        <span><strong>{t(section.labelKey)}</strong></span>
-                      </button>
-                    </motion.div>
-                  );
-                })}
+              <button
+                ref={backButtonRef}
+                className="settings-back-button"
+                type="button"
+                onClick={onClose}
+                aria-label={t("common.closeSettings")}
+              >
+                <CodexIcon src={backIcon} className="size-4 shrink-0" />
+                <span>{t("settings.backToApp")}</span>
+              </button>
+
+              <label className="settings-sidebar-search">
+                <CodexIcon src={searchIcon} className="size-4 shrink-0" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && filteredSections[0]) {
+                      event.preventDefault();
+                      setActiveSection(filteredSections[0].id);
+                    }
+                  }}
+                  placeholder={t("common.search")}
+                  aria-label={t("common.search")}
+                  autoComplete="off"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="settings-sidebar-search-clear"
+                    onClick={() => {
+                      setSearchQuery("");
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label={t("settings.clearSearch")}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </label>
+
+              <nav
+                className={cn("settings-dialog-nav", draggingId && "is-dragging-nav")}
+                aria-label={t("accessibility.settings")}
+                onKeyDown={handleNavKeyDown}
+              >
+                {filteredSections.length > 0 ? (
+                  groupedSections.map((group) => (
+                    <section key={group.key} className="settings-nav-group">
+                      {group.titleKey && <h2 className="settings-nav-group-title">{t(group.titleKey)}</h2>}
+                      <div className="settings-nav-group-items">
+                        {group.sections.map((section) => {
+                          const Icon = section.icon;
+                          const id = section.id;
+                          return (
+                            <motion.div key={id} layout={!normalizedQuery} transition={{ type: "spring", stiffness: 520, damping: 38 }}>
+                              <button
+                                type="button"
+                                data-settings-nav-id={id}
+                                className={cn("settings-dialog-nav-item", activeSection === id && "is-active", draggingId === id && "is-dragging")}
+                                aria-current={activeSection === id ? "page" : undefined}
+                                aria-label={`${t(section.labelKey)}. ${t("nav.dragHint")}`}
+                                onClick={() => {
+                                  if (!suppressClickRef.current) setActiveSection(id);
+                                }}
+                                onPointerDown={(event) => beginLongPress(id, event)}
+                                onPointerMove={(event) => handlePointerMoveBeforeDrag(id, event)}
+                                onPointerUp={handleButtonPointerUp}
+                                onPointerCancel={cancelDrag}
+                                onKeyDown={(event) => {
+                                  if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+                                  event.preventDefault();
+                                  moveSectionByKeyboard(id, event.key === "ArrowUp" ? -1 : 1);
+                                }}
+                              >
+                                <Icon size={16} />
+                                <span><strong>{t(section.labelKey)}</strong></span>
+                              </button>
+                            </motion.div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))
+                ) : (
+                  <p className="settings-nav-empty">{t("settings.searchEmpty")}</p>
+                )}
               </nav>
             </aside>
-            <main className="settings-dialog-content" aria-live="polite">
+
+            <main ref={contentRef} className="settings-dialog-content" aria-live="polite">
               <AnimatePresence mode="wait" initial={false}>
-                <motion.div key={activeSection} className="settings-dialog-section" initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -5 }} transition={{ duration: 0.14 }}>
+                <motion.div
+                  key={activeSection}
+                  className="settings-dialog-section"
+                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                  transition={reduceMotion ? { duration: 0 } : { duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                >
                   <SectionContent activeSection={activeSection} onClose={onClose} onOpenExecution={() => setActiveSection("execution")} />
                 </motion.div>
               </AnimatePresence>
             </main>
-          </motion.div>
+          </div>
           {draggingId && (() => {
-            const section = SETTINGS_SECTIONS.find((candidate) => candidate.id === draggingId)!;
+            const section = SECTION_MAP.get(draggingId)!;
             const Icon = section.icon;
-            return <motion.div className="settings-drag-preview" style={{ left: dragPoint.x + 12, top: dragPoint.y }} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }}><Icon size={17} /><strong>{t(section.labelKey)}</strong></motion.div>;
+            return (
+              <div className="settings-drag-preview" style={{ top: dragPoint.y, left: Math.max(12, dragPoint.x - 104) }}>
+                <Icon size={16} />
+                <strong>{t(section.labelKey)}</strong>
+              </div>
+            );
           })()}
         </motion.div>
       )}
     </AnimatePresence>,
-    document.body,
+    portalTarget,
   );
 }

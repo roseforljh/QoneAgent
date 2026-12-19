@@ -306,8 +306,8 @@
     pointer-events: none;
     background: linear-gradient(
       to bottom,
-      var(--q-surface),
-      color-mix(in srgb, var(--q-surface) 60%, transparent) 45%,
+      var(--settings-panel-bg, var(--q-surface)),
+      color-mix(in srgb, var(--settings-panel-bg, var(--q-surface)) 60%, transparent) 45%,
       transparent
     );
     opacity: 0;

@@ -12,9 +12,10 @@ import { localizeError } from "../../lib/error-localization";
 import { useLocale } from "../../localization";
 import { cn } from "../../lib/utils";
 import { SkillIcon } from "../skills/SkillIcon";
+import { SkillDependencies } from "./SkillDependencies";
 import "./skills.css";
 
-export function SkillCard({ skill, disabled = false, onEdit }: { skill: SkillInfo; disabled?: boolean; onEdit?: (skill: SkillInfo) => void }) {
+export function SkillCard({ skill, disabled = false, onEdit, onAskAi }: { skill: SkillInfo; disabled?: boolean; onEdit?: (skill: SkillInfo) => void; onAskAi?: (prompt: string) => boolean }) {
   const { t } = useLocale();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -57,6 +58,7 @@ export function SkillCard({ skill, disabled = false, onEdit }: { skill: SkillInf
         <Switch.Root checked={skill.enabled !== false} disabled={busy || disabled} aria-busy={busy} aria-label={t("skills.builtin.enabled", { name: skill.name })} className={cn("settings-switch", skill.enabled !== false && "is-on")} onCheckedChange={(enabled) => void change(enabled)}>{busy ? <LoaderCircle className="settings-spin" size={13} /> : <Switch.Thumb />}</Switch.Root>
       </span>
     </article> : <article className="settings-skill-card settings-skill-package"><button type="button" className="settings-skill-package-main" onClick={() => onEdit ? onEdit(skill) : void open()}><span className="settings-provider-icon"><SkillIcon skill={skill} className="size-4" /></span><div><strong>{skill.name}</strong><small>{skill.path}</small></div><ChevronRight size={15} /></button>{onEdit && <button type="button" className="icon-button" disabled={busy || disabled} title={t("skills.edit.button", { name: skill.name })} aria-label={t("skills.edit.button", { name: skill.name })} onClick={() => onEdit(skill)}><CodexIcon src={pencilIcon} className="size-4" /></button>}<button type="button" className="icon-button" disabled={busy || disabled} aria-label={t("skills.delete", { name: skill.name })} onClick={() => void remove()}>{busy ? <LoaderCircle className="settings-spin" size={15} /> : <CodexIcon src={trashIcon} className="size-4" />}</button></article>}
+    {!skill.builtin && <SkillDependencies skill={skill} onAskAi={onAskAi} />}
     {error && <p className="settings-skill-error" role="alert">{error}</p>}
   </div>;
 }

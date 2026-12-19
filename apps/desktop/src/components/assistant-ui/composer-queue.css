@@ -73,16 +73,24 @@
   flex: none;
 }
 
-/* Goal 状态托盘：沿用队列贴合抽屉结构，按状态赋予克制的强调色与阶梯叠层层次。
-   队列在目标上方时内缩更多并压在目标之下，形成阶梯。 */
+/* 多个贴合抽屉（队列 / 目标 / 环境与项目）叠加时自动逐层内缩并递增层级，形成顺滑阶梯。 */
+.q-composer-rail {
+  z-index: 6;
+}
+
+.q-composer-rail:has(+ .q-composer-rail) {
+  --q-composer-rail-inline-inset: calc(var(--spacing) * 5.25);
+  z-index: 4;
+}
+
+.q-composer-rail:has(+ .q-composer-rail + .q-composer-rail) {
+  --q-composer-rail-inline-inset: calc(var(--spacing) * 7.25);
+  z-index: 2;
+}
+
 .q-composer-goal-rail {
   --q-goal-accent: #facc15;
   border-color: color-mix(in oklab, var(--q-goal-accent) 26%, var(--color-border));
-}
-
-.q-composer-rail:has(+ .q-composer-goal-rail) {
-  --q-composer-rail-inline-inset: calc(var(--spacing) * 5.25);
-  z-index: 2;
 }
 
 .q-composer-goal-rail[data-goal-status="waiting"] {
@@ -177,7 +185,7 @@
 }
 
 :root[data-theme="dark"] .q-composer-shell {
-  box-shadow: inset 0 0 1px 0 #fff3;
+  box-shadow: inset 0 0 1px 0 rgba(227, 228, 230, 0.14);
 }
 
 @media (forced-colors: active) {

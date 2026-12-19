@@ -4,8 +4,11 @@ import type { AppendMessage, ExternalStoreAdapter } from "@assistant-ui/react";
 import type { MessageAttachmentInfo, RuntimeCommand } from "@qone/protocol";
 import { getDraftComposer } from "../src/lib/composer-draft-runtime";
 import { composerDrafts } from "../src/lib/composer-drafts";
+import { clearComposerGoalMode, consumeComposerGoalMode, getComposerGoalMode, setComposerGoalMode } from "../src/lib/composer-goal-mode";
+import { addComposerQuote, clearComposerQuotes, consumeComposerQuotes, getComposerQuotes, mergeComposerQuotes } from "../src/lib/composer-quotes";
 import { extractComposerPrompt } from "../src/lib/composer-prompt";
-import { serializeInlineQuote } from "../src/lib/inline-quote";
+import { createQoneMessageQueue } from "../src/lib/qone-message-queue";
+import { beginQueueComposerEdit } from "../src/lib/queue-composer-edit";
 import { serializeMessageAttachments } from "../src/lib/message-attachments";
 import { handleTruncateEvent, resetTruncateRequests, returnUserMessageToComposer, userMessageDraft } from "../src/lib/user-message-edit";
 import { useStore } from "../src/store";
@@ -19,6 +22,12 @@ afterEach(() => {
   resetTruncateRequests();
   useStore.setState(initialState, true);
   composerDrafts.prune([]);
+  clearComposerGoalMode(undefined);
+  clearComposerGoalMode("session-1");
+  clearComposerGoalMode("queue-goal");
+  clearComposerQuotes(undefined);
+  clearComposerQuotes("session-1");
+  clearComposerQuotes("queue-goal");
 });
 
 function createRuntime() {
@@ -36,7 +45,7 @@ test("editing a sent message preserves inline goal and command positions", () =>
   expect(userMessageDraft({ content, goalId: "goal" }, { goalKickoff: true, goalLabel: "目标" }).text).toBe(content);
 });
 
-test("userMessageDraft restores command chips, goal chips, legacy quotes, and all attachment types", async () => {
+test("userMessageDraft restores command chips, goal mode, legacy quotes, and all attachment types", async () => {
   const pngData = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const attachments: MessageAttachmentInfo[] = [
     { type: "image", name: "clipboard.png", mimeType: "image/png", data: pngData },
@@ -51,8 +60,9 @@ test("userMessageDraft restores command chips, goal chips, legacy quotes, and al
     goalId: "goal-1",
   }, { goalKickoff: true, goalLabel: "目标" });
 
-  expect(draft.quote).toBeUndefined();
-  expect(draft.text).toBe(`:qone-tool[目标]{name=qone-goal} :qone-command[skill:review] inspect this ${serializeInlineQuote(quote.text)} `);
+  expect(draft.quote).toEqual(quote);
+  expect(draft.goal).toBe(true);
+  expect(draft.text).toBe(":qone-command[skill:review] inspect this");
   expect(draft.attachments).toHaveLength(3);
   expect(draft.attachments[0]?.file).toBeInstanceOf(File);
 
@@ -64,9 +74,10 @@ test("userMessageDraft restores command chips, goal chips, legacy quotes, and al
     createdAt: new Date(),
     content: [{ type: "text", text: draft.text }],
     attachments: draft.attachments,
-  } as AppendMessage);
+  } as AppendMessage, { goalMode: draft.goal, quote: draft.quote });
   expect(reparsed.goal).toBe(true);
-  expect(reparsed.text).toBe(`/skill:review inspect this ${serializeInlineQuote(quote.text)}`);
+  expect(reparsed.quote).toEqual(quote);
+  expect(reparsed.text).toBe("/skill:review inspect this\n\n> quoted answer");
 
   const reserialized = await serializeMessageAttachments({
     role: "user",
@@ -78,6 +89,76 @@ test("userMessageDraft restores command chips, goal chips, legacy quotes, and al
     attachments: draft.attachments,
   } as AppendMessage);
   expect(reserialized).toEqual(attachments);
+});
+
+test("returnUserMessageToComposer restores goal kickoff and quote into top/bottom composer slots and rolls back on truncate failure", async () => {
+  const runtime = createRuntime();
+  useStore.setState({
+    connected: true,
+    currentSessionId: "session-1",
+    running: false,
+    messages: [
+      { id: "user-goal", role: "user", content: "完成迁移\n\n> 原文片段", quote: { text: "原文片段", messageId: "assistant-1" }, goalId: "goal-1", persisted: true, createdAt: 1 },
+    ],
+    send: async (cmd) => {
+      if (cmd.type === "session.truncate") {
+        queueMicrotask(() => handleTruncateEvent({ type: "error", requestId: cmd.requestId, message: "truncate failed" }));
+      }
+      return true;
+    },
+  });
+
+  const pending = returnUserMessageToComposer({
+    sessionId: "session-1",
+    messageId: "user-goal",
+    composer: getDraftComposer(runtime),
+    isActive: () => true,
+    goalLabel: "目标",
+  });
+  expect(runtime.thread.composer.getState().text).toBe("完成迁移");
+  expect(getComposerGoalMode("session-1")).toBe(true);
+  expect(getComposerQuotes("session-1").map((item) => item.text)).toEqual(["原文片段"]);
+  expect(await pending).toBe(false);
+  expect(runtime.thread.composer.getState().text).toBe("");
+  expect(getComposerGoalMode("session-1")).toBe(false);
+  expect(getComposerQuotes("session-1")).toEqual([]);
+});
+
+test("queue enqueue freezes bottom goal mode and top quotes, and queue edit restores them cleanly", async () => {
+  const runtime = createRuntime();
+  setComposerGoalMode("queue-goal", true);
+  addComposerQuote("queue-goal", { text: "第一段引用", messageId: "m-1" });
+  addComposerQuote("queue-goal", { text: "第二段引用", messageId: "m-2" });
+  const queue = createQoneMessageQueue({
+    sessionId: "queue-goal",
+    isRunning: () => true,
+    consumeGoal: () => consumeComposerGoalMode("queue-goal") ? "目标" : undefined,
+    consumeQuote: () => mergeComposerQuotes(consumeComposerQuotes("queue-goal")),
+    send: () => {},
+    steer: async () => true,
+    sync: () => {},
+  });
+  queue.adapter.enqueue({
+    role: "user",
+    parentId: null,
+    sourceId: null,
+    runConfig: undefined,
+    content: [{ type: "text", text: "部署到线上" }],
+    attachments: [],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(getComposerGoalMode("queue-goal")).toBe(false);
+  expect(getComposerQuotes("queue-goal")).toEqual([]);
+  const snapshot = queue.getSnapshot();
+  expect(snapshot[0]?.text).toBe(":qone-tool[目标]{name=qone-goal} 部署到线上");
+  expect(snapshot[0]?.quote).toEqual({ text: "第一段引用\n\n第二段引用", messageId: "m-1" });
+
+  const localId = queue.getLocalId(snapshot[0]!.id)!;
+  const editing = beginQueueComposerEdit(queue, localId, getDraftComposer(runtime), "queue-goal");
+  expect(editing?.id).toBe(snapshot[0]!.id);
+  expect(runtime.thread.composer.getState().text).toBe("部署到线上");
+  expect(getComposerGoalMode("queue-goal")).toBe(true);
+  expect(getComposerQuotes("queue-goal").map((item) => item.text)).toEqual(["第一段引用\n\n第二段引用"]);
 });
 
 test("returnUserMessageToComposer sends session.truncate, restores message into composer, and focuses it", async () => {

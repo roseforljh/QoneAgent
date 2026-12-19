@@ -277,9 +277,9 @@ test("saved imported headers do not trigger an automatic connection and edits re
 
 test("saved key and account presets reconnect unchanged; switching off keeps configurations and credentials", async () => {
   const firecrawl = { id: "imported-fc", name: "firecrawl", command: "C:/custom/start-firecrawl-mcp.cmd", disabled: true };
-  const email = { id: "mcp-gmail", name: "Gmail", command: "npx", args: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"], disabled: true };
+  const email = { id: "mcp-outlook-mail", name: "Outlook Mail", command: "npx", args: ["-y", "mcp-email-server"], disabled: true };
   for (const saved of [firecrawl, email]) {
-    const name = saved === firecrawl ? "Firecrawl" : "Gmail";
+    const name = saved === firecrawl ? "Firecrawl" : t("mcp.outlookName");
     useStore.setState({ mcpServers: [saved], mcpConnectingIds: [], oauthAuthorization: undefined, githubDeviceAuthorization: undefined });
     await mounted(<McpSection />, async host => {
       const toggle = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name}"]`)!;
@@ -305,6 +305,33 @@ test("saved key and account presets reconnect unchanged; switching off keeps con
   await mounted(<McpSection />, async host => {
     await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Firecrawl"]')!.click());
     expect(dom.window.document.querySelector('input[type="password"]')).not.toBeNull();
+  });
+});
+
+test("Google Workspace sub-services collapse into one card and duplicate IMAP Gmail preset is removed", async () => {
+  const googleServers = [
+    { id: "mcp-google-gmail", name: "Google Gmail", url: "https://gmailmcp.googleapis.com/mcp/v1", connected: true, toolCount: 30 },
+    { id: "mcp-google-drive", name: "Google Drive", url: "https://drivemcp.googleapis.com/mcp/v1", connected: true, toolCount: 18 },
+    { id: "mcp-google-docs", name: "Google Docs", url: "https://docsmcp.googleapis.com/mcp/v1", connected: true, toolCount: 2 },
+    { id: "mcp-google-sheets", name: "Google Sheets", url: "https://sheetsmcp.googleapis.com/mcp/v1", connected: true, toolCount: 9 },
+    { id: "mcp-google-calendar", name: "Google Calendar", url: "https://calendarmcp.googleapis.com/mcp/v1", connected: true, toolCount: 9 },
+  ];
+  const custom = { id: "deepwiki", name: "deepwiki", url: "https://mcp.deepwiki.com/mcp", connected: true, toolCount: 1 };
+  useStore.setState({ mcpServers: [...googleServers, custom], mcpConnectingIds: [] });
+  await mounted(<McpSection />, async host => {
+    const titles = [...host.querySelectorAll(".settings-mcp-card strong")].map((el) => el.textContent);
+    expect(titles).toContain("Google Workspace");
+    expect(titles).toContain("deepwiki");
+    expect(titles).not.toContain("Gmail");
+    expect(titles).not.toContain("Google Gmail");
+    expect(titles).not.toContain("Google Drive");
+    expect(titles).not.toContain("Google Docs");
+    expect(titles).not.toContain("Google Sheets");
+    expect(titles).not.toContain("Google Calendar");
+
+    const googleCard = [...host.querySelectorAll<HTMLElement>(".settings-mcp-card")].find((el) => el.textContent?.includes("Google Workspace"))!;
+    expect(googleCard.textContent).toContain(t("mcp.googleSummary", { services: 5, tools: 68 }));
+    expect(host.querySelectorAll(".settings-mcp-group")).toHaveLength(4);
   });
 });
 

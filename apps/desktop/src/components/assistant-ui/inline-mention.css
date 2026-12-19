@@ -24,3 +24,15 @@
     text-underline-offset: 2px;
   }
 }
+/* 对齐 Codex 26.1215 [data-user-message]：用户气泡内的文件/网页提及继承气泡前景色，避免撞色。 */
+.q-user-message-bubble :is(.q-markdown-file-link, .q-markdown-web-link) {
+  color: currentColor;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);
+  text-underline-offset: 2px;
+}
+@media (hover: hover) {
+  .q-user-message-bubble :is(.q-markdown-file-link, .q-markdown-web-link):hover {
+    text-decoration-color: currentColor;
+  }
+}

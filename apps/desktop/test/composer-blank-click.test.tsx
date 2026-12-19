@@ -31,6 +31,8 @@ const { ComposerEditorBridge } = await import("../src/components/assistant-ui/co
 const { ComposerDirectiveChip } = await import("../src/components/assistant-ui/composer-link-chip");
 const { composerLinkFormatter } = await import("../src/components/assistant-ui/composer-link-formatter");
 const { serializeInlineQuote } = await import("../src/lib/inline-quote");
+const { clearComposerGoalMode, getComposerGoalMode } = await import("../src/lib/composer-goal-mode");
+const { addComposerQuote, clearComposerQuotes, getComposerQuotes } = await import("../src/lib/composer-quotes");
 const { ModelPicker } = await import("../src/components/assistant-ui/model-picker");
 const { useStore } = await import("../src/store");
 const originalState = useStore.getState();
@@ -39,6 +41,8 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = undefined;
   useStore.setState(originalState);
+  clearComposerGoalMode(undefined);
+  clearComposerQuotes(undefined);
   dom.window.localStorage.clear();
   document.body.replaceChildren();
 });
@@ -361,25 +365,25 @@ test("plus menu, @ and / triggers, and selected-text quotes insert chips at the 
     await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
   };
 
-  // 1. `+` 菜单在开头插入，且关闭菜单后焦点留在输入框内。
-  await act(async () => threadRuntime.thread.composer.setText("你好世界"));
-  await placeCaret(0);
-  await pickPlusGoal();
-  expect(threadRuntime.thread.composer.getState().text).toMatch(/^:qone-tool\[[^\]]+\]\{name=qone-goal\} 你好世界$/);
-  expect(document.activeElement).toBe(input);
-
-  // 2. `+` 菜单在文本中间插入（即便此前是非指针聚焦，光标也不应被拽回末尾）。
+  // 1. `+` 菜单切换底部目标模式胶囊而不改写正文，关闭菜单后焦点留在输入框内，且可通过底部胶囊直接退出。
   await act(async () => threadRuntime.thread.composer.setText("你好世界"));
   await placeCaret(2);
   await pickPlusGoal();
-  expect(threadRuntime.thread.composer.getState().text).toMatch(/^你好:qone-tool\[[^\]]+\]\{name=qone-goal\} 世界$/);
+  expect(threadRuntime.thread.composer.getState().text).toBe("你好世界");
+  expect(getComposerGoalMode(undefined)).toBe(true);
+  expect(host.querySelector(".q-composer-goal-mode")).not.toBeNull();
   expect(document.activeElement).toBe(input);
 
-  // 3. `@` 在开头与中间触发工具时，删除 `@query` 后芯片应原地插入而非跳到文本末尾。
-  for (const [draft, caret, pattern] of [
-    ["@ 你好世界", 1, /^:qone-tool\[[^\]]+\]\{name=qone-goal\} 你好世界$/],
-    ["你好 @ 世界", 4, /^你好 :qone-tool\[[^\]]+\]\{name=qone-goal\} 世界$/],
+  await act(async () => host.querySelector<HTMLButtonElement>(".q-composer-goal-mode")!.click());
+  expect(getComposerGoalMode(undefined)).toBe(false);
+  expect(host.querySelector(".q-composer-goal-mode")).toBeNull();
+
+  // 2. `@` 在开头与中间触发目标时，删除 `@` 后开启底部目标模式且不往正文插入指令文本。
+  for (const [draft, caret, expected] of [
+    ["@ 你好世界", 1, "你好世界"],
+    ["你好 @ 世界", 4, "你好 世界"],
   ] as const) {
+    clearComposerGoalMode(undefined);
     await act(async () => threadRuntime.thread.composer.setText(draft));
     await placeCaret(caret);
     const mentionGoal = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
@@ -387,8 +391,11 @@ test("plus menu, @ and / triggers, and selected-text quotes insert chips at the 
     expect(mentionGoal).toBeDefined();
     await act(async () => { mentionGoal.click(); });
     await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 10)); });
-    expect(threadRuntime.thread.composer.getState().text).toMatch(pattern);
+    expect(threadRuntime.thread.composer.getState().text).toBe(expected);
+    expect(getComposerGoalMode(undefined)).toBe(true);
+    expect(host.querySelector(".q-composer-goal-mode")).not.toBeNull();
   }
+  clearComposerGoalMode(undefined);
 
   for (const [trigger, suffix, label, id] of [
     ["/", "", "/skill:example", "skill:example"],
@@ -420,4 +427,16 @@ test("plus menu, @ and / triggers, and selected-text quotes insert chips at the 
     await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
     expect(threadRuntime.thread.composer.getState().text).toBe(expected);
   }
+
+  // 5. 划选会话文本添加到顶部引用附件区：不改写正文，多条合并为计数胶囊，支持一键移除。
+  await act(async () => threadRuntime.thread.composer.setText("缺依赖的话"));
+  await act(async () => addComposerQuote(undefined, { text: "设置界面里的技能列表还不显示依赖安装中", messageId: "a-1" }));
+  expect(threadRuntime.thread.composer.getState().text).toBe("缺依赖的话");
+  const topAttachments = host.querySelector(".aui-composer-attachments")!;
+  expect(topAttachments.querySelector(".q-composer-quote-attachment")?.textContent).toContain("设置界面里的技能列表还不显示依赖安装中");
+  await act(async () => addComposerQuote(undefined, { text: "第二段引用内容", messageId: "a-2" }));
+  expect(topAttachments.querySelector(".q-composer-quote-attachment")?.textContent).toMatch(/2 处所选文本|2 selections/);
+  await act(async () => topAttachments.querySelector<HTMLButtonElement>(".q-composer-quote-attachment-remove")!.click());
+  expect(getComposerQuotes(undefined)).toEqual([]);
+  expect(topAttachments.querySelector(".q-composer-quote-attachment")).toBeNull();
 });

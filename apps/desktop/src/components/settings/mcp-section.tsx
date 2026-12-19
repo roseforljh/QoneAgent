@@ -14,7 +14,7 @@ import { confirmDestructiveAction } from "../../lib/confirm-action";
 import { useCopyToClipboard } from "../../hooks/use-copy-to-clipboard";
 import { SectionHeader, SettingsPageHeader } from "./settings-chrome";
 import { EMAIL_PRESETS, KEY_PRESETS, MCP_PRESETS, configuredGithubClientId, mcpLogo, presetServer } from "./mcp-presets";
-import { GOOGLE_WORKSPACE_PRESET_ID, GOOGLE_WORKSPACE_SECRET_KEY, GoogleWorkspaceDialog, googleWorkspaceService, isGoogleWorkspaceServer } from "./google-workspace-dialog";
+import { GOOGLE_WORKSPACE_PRESET_ID, GOOGLE_WORKSPACE_SECRET_KEY, GOOGLE_WORKSPACE_SERVICES, GoogleWorkspaceDialog, googleWorkspaceService, isGoogleWorkspaceServer } from "./google-workspace-dialog";
 import { useMcpIcons } from "../../lib/mcp-icons";
 import { McpQuickAdd } from "./mcp-quick-add";
 import { defaultMcpName, type ParsedMcp } from "../../lib/mcp-command";
@@ -106,6 +106,29 @@ export function McpSection() {
         await Promise.all(keys.map((key) => invoke("secret_delete", { key }).catch(() => undefined)));
       }
       await send({ type: "mcp.delete", requestId: crypto.randomUUID(), serverId: server.id });
+    } catch (error) {
+      useStore.setState({ lastError: localizeError(error) });
+    }
+  };
+
+  const deleteGoogleWorkspace = async (googleServers: McpServerInfo[]) => {
+    if (!googleServers.length) return;
+    if (!await confirmDestructiveAction(t("mcp.deleteConfirm", { name: "Google Workspace" }))) return;
+    try {
+      const removedIds = new Set(googleServers.map((item) => item.id));
+      if (hasDesktopBridge()) {
+        const stillUsed = new Set(servers.filter((item) => !removedIds.has(item.id)).flatMap((item) => mcpCredentialKeys(item)));
+        const keys = [...new Set(googleServers.flatMap((server) => [
+          ...mcpCredentialKeys(server),
+          server.oauth?.tokenSecretKey ?? `mcp.oauth:${server.id}`,
+          `mcp.oauth:${server.id}.client`,
+          `mcp.oauth:${server.id}.tokens`,
+        ]))].filter((key) => !stillUsed.has(key));
+        await Promise.all(keys.map((key) => invoke("secret_delete", { key }).catch(() => undefined)));
+      }
+      for (const server of googleServers) {
+        await send({ type: "mcp.delete", requestId: crypto.randomUUID(), serverId: server.id });
+      }
     } catch (error) {
       useStore.setState({ lastError: localizeError(error) });
     }
@@ -204,7 +227,12 @@ export function McpSection() {
     }
   };
 
-  const customServers = servers.filter((server) => !MCP_PRESETS.some((preset) => presetServer(servers, preset)?.id === server.id) && !EMAIL_PRESETS.some((preset) => preset.id === server.id) && !KEY_PRESETS.some((preset) => presetServer(servers, preset)?.id === server.id));
+  const customServers = servers.filter((server) =>
+    !isGoogleWorkspaceServer(server)
+    && !MCP_PRESETS.some((preset) => presetServer(servers, preset)?.id === server.id)
+    && !EMAIL_PRESETS.some((preset) => preset.id === server.id)
+    && !KEY_PRESETS.some((preset) => presetServer(servers, preset)?.id === server.id),
+  );
 
   // Encrypted on disk and handed to the runtime; configurations keep only the `$mcp.env:` reference.
   const storeSecret = async (key: string, value: string) => {
@@ -322,6 +350,7 @@ export function McpSection() {
       ];
       if (googleServers.length) {
         actions.push({ label: t("mcp.relogin"), onClick: () => { setActionCard(null); void send({ type: "mcp.oauth.begin", requestId: crypto.randomUUID(), serverId: googleServers[0]!.id }); } });
+        actions.push({ label: t("mcp.remove"), danger: true, onClick: () => { setActionCard(null); void deleteGoogleWorkspace(googleServers); } });
       }
       setActionCard({ name: presetName(preset), icon, status, statusError, actions });
       return;
@@ -442,6 +471,54 @@ export function McpSection() {
     }
   };
 
+  const normalizedQuery = query.trim().toLowerCase();
+  const matchesGoogleQuery = !normalizedQuery
+    || GOOGLE_WORKSPACE_SERVICES.some((service) => `${service.label} ${service.id}`.toLowerCase().includes(normalizedQuery));
+  const filteredFeatured = MCP_PRESETS.filter((preset) =>
+    !normalizedQuery
+    || presetName(preset).toLowerCase().includes(normalizedQuery)
+    || t(preset.descKey).toLowerCase().includes(normalizedQuery)
+    || (preset.id === GOOGLE_WORKSPACE_PRESET_ID && matchesGoogleQuery),
+  );
+  const filteredSearch = KEY_PRESETS.filter((preset) =>
+    !normalizedQuery
+    || presetName(preset).toLowerCase().includes(normalizedQuery)
+    || t(preset.descKey).toLowerCase().includes(normalizedQuery),
+  );
+  const filteredEmail = EMAIL_PRESETS.filter((preset) =>
+    !normalizedQuery
+    || presetName(preset).toLowerCase().includes(normalizedQuery)
+    || t(preset.descKey).toLowerCase().includes(normalizedQuery),
+  );
+  const filteredCustom = customServers.filter((server) =>
+    !normalizedQuery
+    || server.name.toLowerCase().includes(normalizedQuery)
+    || (server.command ?? server.url ?? "").toLowerCase().includes(normalizedQuery),
+  );
+  const totalMatches = filteredCustom.length + filteredFeatured.length + filteredSearch.length + filteredEmail.length;
+
+  const renderPresetOptionCard = (preset: (typeof KEY_PRESETS)[number], isKeyPreset: boolean) => {
+    // Email presets share one package, so only key presets may adopt a same-service server.
+    const server = isKeyPreset ? presetServer(servers, preset) : servers.find((item) => item.id === preset.id);
+    const connecting = connectingIds.includes(server?.id ?? preset.id) || pendingOn.has(server?.id ?? preset.id);
+    const failed = Boolean(server && !server.disabled && !mcpAvailable(server) && !connecting);
+    const enabled = connecting || mcpAvailable(server);
+    const badge = statusBadge(server, connecting, failed);
+    const subtitle = mcpAvailable(server) ? `${server?.toolCount ?? 0} ${t("mcp.tools")}` : t(preset.descKey);
+    const LucideIcon = preset.lucide;
+    const icon = <span className="settings-provider-icon" style={preset.badgeStyle}>
+      {LucideIcon ? <LucideIcon size={16} /> : preset.mono ? <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${preset.logo}")`, WebkitMaskImage: `url("${preset.logo}")` }} /> : <img className="settings-mcp-logo" src={preset.logo} alt="" aria-hidden="true" draggable={false} />}
+    </span>;
+    return <div className={cn("settings-mcp-card", "is-actionable", failed && "is-error")} key={preset.id} role="button" tabIndex={0} onClick={() => isKeyPreset ? openKeyActions(preset, icon, badge?.label ?? subtitle, failed) : openEmailActions(preset, icon, badge?.label ?? subtitle, failed)} onKeyDown={(event) => { if (event.key === "Enter") isKeyPreset ? openKeyActions(preset, icon, badge?.label ?? subtitle, failed) : openEmailActions(preset, icon, badge?.label ?? subtitle, failed); }}>
+      {icon}
+      <div><strong>{presetName(preset)}</strong><small className="settings-mcp-status"><span>{subtitle}</span></small></div>
+      {renderBadge(badge)}
+      <button type="button" role="switch" aria-checked={enabled} aria-busy={connecting} aria-label={presetName(preset)} disabled={connecting && !server} className={cn("settings-switch", enabled && "is-on")} onClick={(event) => { event.stopPropagation(); isKeyPreset ? toggleKeyPreset(preset, enabled) : toggleEmailPreset(preset, enabled); }}>
+        <span />
+      </button>
+    </div>;
+  };
+
   return (
     <>
       <SettingsPageHeader>
@@ -458,84 +535,104 @@ export function McpSection() {
           <McpQuickAdd onAdd={addParsed} onManual={() => openAdd()} />
         </div>
       </SettingsPageHeader>
-      <div className="settings-mcp-list">{MCP_PRESETS.filter((preset) => { const q = query.trim().toLowerCase(); return !q || presetName(preset).toLowerCase().includes(q) || t(preset.descKey).toLowerCase().includes(q); }).map((preset) => {
-        const isGoogle = preset.id === GOOGLE_WORKSPACE_PRESET_ID;
-        const googleServers = isGoogle ? servers.filter(isGoogleWorkspaceServer) : [];
-        const googleAvailable = googleServers.filter(mcpAvailable);
-        const server = isGoogle ? googleServers[0] : presetServer(servers, preset);
-        const serverId = server?.id ?? preset.id;
-        const connecting = isGoogle
-          ? googleServers.some((item) => pendingOn.has(item.id) || connectingIds.includes(item.id))
-          : pendingOn.has(serverId) || connectingIds.includes(serverId);
-        // 已配置但掉线（登录态丢失/连接失败）：开关回落为关 + 卡片爆红提示，点开=重连。
-        const failed = isGoogle
-          ? googleServers.some((item) => !item.disabled && !mcpAvailable(item) && !pendingOn.has(item.id) && !connectingIds.includes(item.id))
-          : Boolean(server && !server.disabled && !mcpAvailable(server) && !connecting);
-        const enabled = isGoogle ? connecting || googleAvailable.length > 0 : connecting || mcpAvailable(server);
-        const authorization = isGoogle
-          ? oauthAuthorization && googleServers.some((item) => item.id === oauthAuthorization.serverId) ? oauthAuthorization : undefined
-          : oauthAuthorization?.serverId === serverId ? oauthAuthorization : undefined;
-        const device = githubDeviceAuthorization?.serverId === serverId ? githubDeviceAuthorization : undefined;
-        const badge = isGoogle
-          ? googleServers.length ? statusBadge(googleAvailable[0] ?? server, connecting, failed && !googleAvailable.length) : null
-          : statusBadge(server, connecting, failed);
-        const subtitle = connecting
-          ? authorization ? t("mcp.waitingForLogin") : device ? t("mcp.githubCode", { code: device.userCode }) : t(preset.descKey)
-          : isGoogle && googleAvailable.length
-            ? `${googleAvailable.reduce((sum, item) => sum + (item.toolCount ?? 0), 0)} ${t("mcp.tools")}`
-            : mcpAvailable(server)
-              ? `${server?.toolCount ?? 0} ${t("mcp.tools")}`
-              : t(preset.descKey);
-        const icon = <span className="settings-provider-icon" style={preset.lightBadge ? { background: "#fff", color: "#0f0f0f" } : undefined}>
-          {preset.mono ? <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${preset.logo}")`, WebkitMaskImage: `url("${preset.logo}")` }} /> : <img className="settings-mcp-logo" src={preset.logo} alt="" aria-hidden="true" draggable={false} />}
-        </span>;
-        return <div className={cn("settings-mcp-card", "is-actionable", failed && "is-error")} key={preset.id} role="button" tabIndex={0} onClick={() => openPresetActions(preset, icon, badge?.label ?? subtitle, failed)} onKeyDown={(event) => { if (event.key === "Enter") openPresetActions(preset, icon, badge?.label ?? subtitle, failed); }}>
-          {icon}
-          <div><strong>{presetName(preset)}</strong><small className="settings-mcp-status"><span>{subtitle}</span></small>{device && <button type="button" className="settings-mcp-device-code" title={t("mcp.copyDeviceCode")} aria-label={t("mcp.copyDeviceCode")} onClick={(event) => { event.stopPropagation(); copyToClipboard(device.userCode); }}>{isDeviceCodeCopied ? t("mcp.deviceCodeCopied") : device.userCode}</button>}{authorization && <button type="button" className="settings-mcp-auth-link" onClick={(event) => { event.stopPropagation(); void openUrl(authorization.url); }}>{t("mcp.openLogin")}</button>}{device && <button type="button" className="settings-mcp-auth-link" onClick={(event) => { event.stopPropagation(); void openUrl(device.verificationUri); }}>{t("mcp.openLogin")}</button>}</div>
-          {renderBadge(badge)}
-          <button type="button" role="switch" aria-checked={enabled} aria-busy={connecting} aria-label={presetName(preset)} disabled={connecting && !server} className={cn("settings-switch", enabled && "is-on")} onClick={(event) => { event.stopPropagation(); togglePreset(preset, enabled); }}>
-            <span />
-          </button>
-        </div>;
-      })}</div>
-      <div className="settings-mcp-list">{[...KEY_PRESETS, ...EMAIL_PRESETS].filter((preset) => { const q = query.trim().toLowerCase(); return !q || presetName(preset).toLowerCase().includes(q) || t(preset.descKey).toLowerCase().includes(q); }).map((preset) => {
-        const isKeyPreset = KEY_PRESETS.some((item) => item.id === preset.id);
-        // Email presets share one package, so only key presets may adopt a same-service server.
-        const server = isKeyPreset ? presetServer(servers, preset) : servers.find((item) => item.id === preset.id);
-        const connecting = connectingIds.includes(server?.id ?? preset.id) || pendingOn.has(server?.id ?? preset.id);
-        const failed = Boolean(server && !server.disabled && !mcpAvailable(server) && !connecting);
-        const enabled = connecting || mcpAvailable(server);
-        const badge = statusBadge(server, connecting, failed);
-        const subtitle = mcpAvailable(server) ? `${server?.toolCount ?? 0} ${t("mcp.tools")}` : t(preset.descKey);
-        const LucideIcon = preset.lucide;
-        const icon = <span className="settings-provider-icon" style={preset.badgeStyle}>
-          {LucideIcon ? <LucideIcon size={16} /> : preset.mono ? <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${preset.logo}")`, WebkitMaskImage: `url("${preset.logo}")` }} /> : <img className="settings-mcp-logo" src={preset.logo} alt="" aria-hidden="true" draggable={false} />}
-        </span>;
-        return <div className={cn("settings-mcp-card", "is-actionable", failed && "is-error")} key={preset.id} role="button" tabIndex={0} onClick={() => isKeyPreset ? openKeyActions(preset, icon, badge?.label ?? subtitle, failed) : openEmailActions(preset, icon, badge?.label ?? subtitle, failed)} onKeyDown={(event) => { if (event.key === "Enter") isKeyPreset ? openKeyActions(preset, icon, badge?.label ?? subtitle, failed) : openEmailActions(preset, icon, badge?.label ?? subtitle, failed); }}>
-          {icon}
-          <div><strong>{presetName(preset)}</strong><small className="settings-mcp-status"><span>{subtitle}</span></small></div>
-          {renderBadge(badge)}
-          <button type="button" role="switch" aria-checked={enabled} aria-busy={connecting} aria-label={presetName(preset)} disabled={connecting && !server} className={cn("settings-switch", enabled && "is-on")} onClick={(event) => { event.stopPropagation(); isKeyPreset ? toggleKeyPreset(preset, enabled) : toggleEmailPreset(preset, enabled); }}>
-            <span />
-          </button>
-        </div>;
-      })}</div>
-      {customServers.length > 0 && <div className="settings-mcp-list">{customServers.filter((server) => { const q = query.trim().toLowerCase(); return !q || server.name.toLowerCase().includes(q) || (server.command ?? server.url ?? "").toLowerCase().includes(q); }).map((server) => {
-        const connecting = connectingIds.includes(server.id) || pendingOn.has(server.id);
-        const failed = Boolean(!server.disabled && !mcpAvailable(server) && !connecting);
-        const enabled = connecting || mcpAvailable(server);
-        const badge = statusBadge(server, connecting, failed);
-        const target = [server.command, ...(server.args ?? [])].filter(Boolean).join(" ") || server.url || "";
-        const subtitle = mcpAvailable(server) ? `${server.toolCount ?? 0} ${t("mcp.tools")}` : target;
-        return <div className={cn("settings-mcp-card", "is-actionable", failed && "is-error")} key={server.id} role="button" tabIndex={0} onClick={() => openCustomActions(server)} onKeyDown={(event) => { if (event.key === "Enter") openCustomActions(server); }}>
-          {serverIcon(server)}
-          <div><strong>{server.name}</strong><small className="settings-mcp-status"><span>{subtitle}</span></small></div>
-          {renderBadge(badge)}
-          <button type="button" role="switch" aria-checked={enabled} aria-busy={connecting} aria-label={server.name} disabled={connecting && !server} className={cn("settings-switch", enabled && "is-on")} onClick={(event) => { event.stopPropagation(); toggleCustom(server, enabled); }}>
-            <span />
-          </button>
-        </div>;
-      })}</div>}
+      <div className="settings-mcp-groups">
+        {filteredCustom.length > 0 && (
+          <section className="settings-mcp-group" data-mcp-group="custom">
+            <header className="settings-mcp-group-header">
+              <h3>{t("mcp.groupCustom")}</h3>
+              <span>{filteredCustom.length}</span>
+            </header>
+            <div className="settings-mcp-list">{filteredCustom.map((server) => {
+              const connecting = connectingIds.includes(server.id) || pendingOn.has(server.id);
+              const failed = Boolean(!server.disabled && !mcpAvailable(server) && !connecting);
+              const enabled = connecting || mcpAvailable(server);
+              const badge = statusBadge(server, connecting, failed);
+              const target = [server.command, ...(server.args ?? [])].filter(Boolean).join(" ") || server.url || "";
+              const subtitle = mcpAvailable(server) ? `${server.toolCount ?? 0} ${t("mcp.tools")}` : target;
+              return <div className={cn("settings-mcp-card", "is-actionable", failed && "is-error")} key={server.id} role="button" tabIndex={0} onClick={() => openCustomActions(server)} onKeyDown={(event) => { if (event.key === "Enter") openCustomActions(server); }}>
+                {serverIcon(server)}
+                <div><strong>{server.name}</strong><small className="settings-mcp-status"><span>{subtitle}</span></small></div>
+                {renderBadge(badge)}
+                <button type="button" role="switch" aria-checked={enabled} aria-busy={connecting} aria-label={server.name} disabled={connecting && !server} className={cn("settings-switch", enabled && "is-on")} onClick={(event) => { event.stopPropagation(); toggleCustom(server, enabled); }}>
+                  <span />
+                </button>
+              </div>;
+            })}</div>
+          </section>
+        )}
+
+        {filteredFeatured.length > 0 && (
+          <section className="settings-mcp-group" data-mcp-group="featured">
+            <header className="settings-mcp-group-header">
+              <h3>{t("mcp.groupFeatured")}</h3>
+              <span>{filteredFeatured.length}</span>
+            </header>
+            <div className="settings-mcp-list">{filteredFeatured.map((preset) => {
+              const isGoogle = preset.id === GOOGLE_WORKSPACE_PRESET_ID;
+              const googleServers = isGoogle ? servers.filter(isGoogleWorkspaceServer) : [];
+              const googleAvailable = googleServers.filter(mcpAvailable);
+              const server = isGoogle ? googleServers[0] : presetServer(servers, preset);
+              const serverId = server?.id ?? preset.id;
+              const connecting = isGoogle
+                ? googleServers.some((item) => pendingOn.has(item.id) || connectingIds.includes(item.id))
+                : pendingOn.has(serverId) || connectingIds.includes(serverId);
+              // 已配置但掉线（登录态丢失/连接失败）：开关回落为关 + 卡片爆红提示，点开=重连。
+              const failed = isGoogle
+                ? googleServers.some((item) => !item.disabled && !mcpAvailable(item) && !pendingOn.has(item.id) && !connectingIds.includes(item.id))
+                : Boolean(server && !server.disabled && !mcpAvailable(server) && !connecting);
+              const enabled = isGoogle ? connecting || googleAvailable.length > 0 : connecting || mcpAvailable(server);
+              const authorization = isGoogle
+                ? oauthAuthorization && googleServers.some((item) => item.id === oauthAuthorization.serverId) ? oauthAuthorization : undefined
+                : oauthAuthorization?.serverId === serverId ? oauthAuthorization : undefined;
+              const device = githubDeviceAuthorization?.serverId === serverId ? githubDeviceAuthorization : undefined;
+              const badge = isGoogle
+                ? googleServers.length ? statusBadge(googleAvailable[0] ?? server, connecting, failed && !googleAvailable.length) : null
+                : statusBadge(server, connecting, failed);
+              const googleTools = googleAvailable.reduce((sum, item) => sum + (item.toolCount ?? 0), 0);
+              const subtitle = connecting
+                ? authorization ? t("mcp.waitingForLogin") : device ? t("mcp.githubCode", { code: device.userCode }) : t(preset.descKey)
+                : isGoogle && googleAvailable.length
+                  ? t("mcp.googleSummary", { services: googleAvailable.length, tools: googleTools })
+                  : mcpAvailable(server)
+                    ? `${server?.toolCount ?? 0} ${t("mcp.tools")}`
+                    : t(preset.descKey);
+              const icon = <span className="settings-provider-icon" style={preset.lightBadge ? { background: "#fff", color: "#0f0f0f" } : undefined}>
+                {preset.mono ? <span className="settings-mcp-logo settings-mcp-logo-mono" aria-hidden="true" style={{ maskImage: `url("${preset.logo}")`, WebkitMaskImage: `url("${preset.logo}")` }} /> : <img className="settings-mcp-logo" src={preset.logo} alt="" aria-hidden="true" draggable={false} />}
+              </span>;
+              return <div className={cn("settings-mcp-card", "is-actionable", failed && "is-error")} key={preset.id} role="button" tabIndex={0} onClick={() => openPresetActions(preset, icon, badge?.label ?? subtitle, failed)} onKeyDown={(event) => { if (event.key === "Enter") openPresetActions(preset, icon, badge?.label ?? subtitle, failed); }}>
+                {icon}
+                <div><strong>{presetName(preset)}</strong><small className="settings-mcp-status"><span>{subtitle}</span></small>{device && <button type="button" className="settings-mcp-device-code" title={t("mcp.copyDeviceCode")} aria-label={t("mcp.copyDeviceCode")} onClick={(event) => { event.stopPropagation(); copyToClipboard(device.userCode); }}>{isDeviceCodeCopied ? t("mcp.deviceCodeCopied") : device.userCode}</button>}{authorization && <button type="button" className="settings-mcp-auth-link" onClick={(event) => { event.stopPropagation(); void openUrl(authorization.url); }}>{t("mcp.openLogin")}</button>}{device && <button type="button" className="settings-mcp-auth-link" onClick={(event) => { event.stopPropagation(); void openUrl(device.verificationUri); }}>{t("mcp.openLogin")}</button>}</div>
+                {renderBadge(badge)}
+                <button type="button" role="switch" aria-checked={enabled} aria-busy={connecting} aria-label={presetName(preset)} disabled={connecting && !server} className={cn("settings-switch", enabled && "is-on")} onClick={(event) => { event.stopPropagation(); togglePreset(preset, enabled); }}>
+                  <span />
+                </button>
+              </div>;
+            })}</div>
+          </section>
+        )}
+
+        {filteredSearch.length > 0 && (
+          <section className="settings-mcp-group" data-mcp-group="search">
+            <header className="settings-mcp-group-header">
+              <h3>{t("mcp.groupSearch")}</h3>
+              <span>{filteredSearch.length}</span>
+            </header>
+            <div className="settings-mcp-list">{filteredSearch.map((preset) => renderPresetOptionCard(preset, true))}</div>
+          </section>
+        )}
+
+        {filteredEmail.length > 0 && (
+          <section className="settings-mcp-group" data-mcp-group="email">
+            <header className="settings-mcp-group-header">
+              <h3>{t("mcp.groupEmail")}</h3>
+              <span>{filteredEmail.length}</span>
+            </header>
+            <div className="settings-mcp-list">{filteredEmail.map((preset) => renderPresetOptionCard(preset, false))}</div>
+          </section>
+        )}
+
+        {totalMatches === 0 && <p className="settings-empty">{t("mcp.searchEmpty")}</p>}
+      </div>
       {addOpen && createPortal(
         <div className="settings-subdialog-layer" onClick={(event) => { if (!addSaving && event.target === event.currentTarget) setAddOpen(false); }}>
           <div className="settings-subdialog" role="dialog" aria-modal="true" aria-label={editing ? t("mcp.editService") : t("mcp.addService")}>

@@ -1,0 +1,269 @@
+/* 输入框顶部环境与项目选择托盘：复用 Codex 26.1215 的 .q-composer-rail 贴合抽屉结构。 */
+.q-composer-context-rail-item {
+  background: color-mix(in oklab, var(--muted) 86%, var(--background));
+}
+
+.q-composer-context-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.q-composer-context-controls {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.q-composer-context-controls::-webkit-scrollbar {
+  display: none;
+}
+
+.q-composer-context-trigger {
+  display: inline-flex;
+  height: 28px;
+  min-width: 0;
+  max-width: min(220px, 55%);
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--q-font-sans);
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-ui-weight);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.q-composer-context-trigger:hover:not(:disabled),
+.q-composer-context-trigger[aria-expanded="true"] {
+  background: var(--q-hover);
+}
+
+.q-composer-context-trigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.q-composer-context-trigger.is-placeholder {
+  color: var(--muted-foreground);
+}
+
+.q-composer-context-trigger.is-placeholder:hover:not(:disabled),
+.q-composer-context-trigger.is-placeholder[aria-expanded="true"] {
+  color: var(--foreground);
+}
+
+.q-composer-context-trigger:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
+.q-composer-context-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-composer-context-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--muted-foreground);
+}
+
+.q-composer-context-dot.is-ready {
+  background: #22c55e;
+}
+
+.q-composer-context-dot.is-error {
+  background: var(--destructive);
+}
+
+.q-composer-context-dot.is-connecting {
+  background: #eab308;
+}
+
+.q-composer-context-popover {
+  z-index: 140;
+  display: flex;
+  width: min(296px, var(--radix-popover-content-available-width, calc(100vw - 24px)));
+  max-height: min(380px, var(--radix-popover-content-available-height, calc(100dvh - 24px)));
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 16px;
+  outline: none;
+  background: var(--q-surface);
+  color: var(--foreground);
+  box-shadow: 0 14px 28px rgb(0 0 0 / 24%);
+  transform-origin: var(--radix-popover-content-transform-origin);
+  animation: q-context-popover-in 0.15s ease-out;
+}
+
+.q-composer-context-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  color: var(--muted-foreground);
+}
+
+.q-composer-context-search input,
+.q-composer-context-search input:focus-visible {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--q-font-sans);
+  font-size: var(--q-text-sm);
+}
+
+.q-composer-context-search input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.q-composer-context-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  scrollbar-width: thin;
+}
+
+.q-composer-context-section-label {
+  padding: 6px 9px 3px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: var(--q-weight-medium, 500);
+  line-height: 16px;
+  user-select: none;
+}
+
+.q-composer-context-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.q-composer-context-option {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  font-family: var(--q-font-sans);
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-ui-weight);
+  line-height: 18px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.q-composer-context-option:hover,
+.q-composer-context-option:focus-visible {
+  background: var(--q-hover);
+  outline: none;
+}
+
+.q-composer-context-option-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.q-composer-context-option-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.q-composer-context-option-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-composer-context-option-meta {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-composer-context-option-check {
+  flex: none;
+  color: var(--foreground);
+}
+
+.q-composer-context-empty {
+  margin: 6px 9px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.q-composer-context-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+@keyframes q-context-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .q-composer-context-popover {
+    animation: none;
+  }
+  .q-composer-context-trigger,
+  .q-composer-context-option {
+    transition: none;
+  }
+}

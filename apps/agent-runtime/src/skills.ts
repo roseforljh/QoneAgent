@@ -22,6 +22,7 @@ import { harnessSurfaceExtension } from "./harness-surface.js";
 import { assertUserSkillName, isBuiltinSkillName } from "./builtin-skills/identity.js";
 import { SKILL_PUBLISHER_FILE } from "./skill-catalog.js";
 import { listBuiltinSkills } from "./builtin-skills/manager.js";
+import { withDependencyStatus } from "./skill-dependencies.js";
 import eccResources from "./builtin-subagents/ecc-resources.json";
 import { syncedSkills, saveSyncedSkills } from "./claude-code/skills";
 import type { SkillInfo } from "@qone/protocol";
@@ -401,13 +402,13 @@ export async function sessionResourceLoader(shared: ResourceLoader, cwd: string,
 }
 
 function toInfo(skill: Skill): SkillInfo {
-  return {
+  return withDependencyStatus({
     id: skill.name,
     name: skill.name,
     description: skill.description,
     path: skill.filePath,
     ...installedSource(skill.filePath),
-  };
+  });
 }
 
 const publisherMetaCache = new Map<string, { mtimeMs: number; value: Pick<SkillInfo, "source" | "revision"> }>();

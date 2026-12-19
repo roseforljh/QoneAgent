@@ -3,8 +3,13 @@ import { conversationSession } from "../../lib/session-execution-state";
 import { localizeError } from "../../lib/error-localization";
 import { ComposerAttachments, ComposerAddAttachment } from "./elements/attachment.aui";
 import { UserMessage, UserMessageContent } from "./user-message";
-import { ComposerToolsPopover, useComposerTools, type ComposerTool } from "./composer-tools";
+import { ComposerGoalModePill, ComposerToolsPopover, useComposerTools, type ComposerTool } from "./composer-tools";
+import { ComposerQuoteAttachments } from "./composer-quote";
+import { clearComposerGoalMode, setComposerGoalMode, toggleComposerGoalMode } from "../../lib/composer-goal-mode";
+import { clearComposerQuotes } from "../../lib/composer-quotes";
+import { ComposerContextBar } from "./composer-context-bar";
 import { ComposerServers } from "./composer-servers";
+import { ServerPickerDialog } from "./server-picker-dialog";
 import { ComposerTriggers } from "./composer-triggers";
 import { ComposerEditorBridge, type ComposerSelectionActions, type InsertComposerCommand, type InsertComposerTool, type InsertComposerToolOptions } from "./composer-editor-bridge";
 import { ComposerActionGlyph } from "./composer-action-glyph";
@@ -60,7 +65,6 @@ import { hasDesktopBridge } from "../../store";
 import { getQoneMessageQueue } from "../../lib/qone-message-queue";
 import { ComposerQueueEnterPlugin } from "./composer-queue-enter";
 import { ComposerHistoryPlugin } from "./composer-history";
-import { WelcomeProjectHeading } from "./project-picker-dialog";
 import {
   AuiIf,
   ComposerPrimitive,
@@ -102,6 +106,7 @@ const THREAD_ROOT_STYLE = {
 } as const;
 
 const EMPTY_TOOL_STARTS: readonly { toolCallId: string; startedAt?: number }[] = [];
+const EMPTY_SERVER_IDS: readonly string[] = [];
 
 function createToolStartTimesSelector() {
   let previous: readonly { toolCallId: string; startedAt?: number }[] = EMPTY_TOOL_STARTS;
@@ -370,12 +375,6 @@ const SessionCreatingState: FC = () => {
 const EmptyState: FC<{ canChat: boolean; creatingSession: boolean }> = ({ canChat, creatingSession }) => {
   const { t } = useLocale();
   const reduceMotion = useReducedMotion();
-  const session = useConversationStore(conversationSession);
-  const workspaces = useConversationStore((state) => state.workspaces);
-  const draftWorkspaceId = useConversationStore((state) => state.draftWorkspaceId);
-  const currentWorkspaceId = useConversationStore((state) => state.currentWorkspaceId);
-  const activeWorkspaceId = session?.workspaceId ?? draftWorkspaceId ?? currentWorkspaceId;
-  const activeWorkspace = workspaceById(workspaces, activeWorkspaceId);
   if (creatingSession) return <SessionCreatingState />;
   return (
     <motion.div
@@ -386,11 +385,7 @@ const EmptyState: FC<{ canChat: boolean; creatingSession: boolean }> = ({ canCha
     >
       <div className="mx-auto flex w-full q-composer-content flex-col items-stretch gap-5">
         {canChat ? <>
-          {activeWorkspace && activeWorkspace.kind !== "chats" ? (
-            <WelcomeProjectHeading workspace={activeWorkspace} interactive={!session?.sideChat} />
-          ) : (
-            <p className="text-center text-xl leading-7 font-normal text-foreground">{t("chat.welcome")}</p>
-          )}
+          <p className="text-center text-xl leading-7 font-normal text-foreground">{t("chat.welcome")}</p>
           <Composer placeholder={t("chat.placeholder")} />
         </> : <ProjectImportPrompt />}
       </div>
@@ -448,14 +443,23 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
     });
     else if (tool.id === "servers") setServersOpen(true);
     else if (tool.id === "compact") compactSession();
+    else if (tool.id === "goal") {
+      if (options?.atOffset !== undefined) setComposerGoalMode(sessionId, true);
+      else toggleComposerGoalMode(sessionId);
+    }
     else insertToolRef.current?.({ id: tool.id, label: tool.label }, options);
-  }, [compactSession, onNativeFiles]);
+  }, [compactSession, onNativeFiles, sessionId]);
+  const showContextBar = !sessionId && !isSideChat;
+  const serverIds = useConversationStore((state) => (state.currentSessionId ? state.runOptionsBySession[state.currentSessionId] : state.draftRunOptions)?.serverIds ?? EMPTY_SERVER_IDS);
+  const setServerIds = useConversationStore((state) => state.setServerIds);
+  const openServerPicker = useCallback(() => setServersOpen(true), []);
   const menuOpen = toolsMenuOpen || mentionOpen || slashOpen;
 
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
       <ComposerQueue allowSideChat={!isSideChat} />
       <ComposerGoalBar />
+      {showContextBar && <ComposerContextBar onOpenServerPicker={openServerPicker} />}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <div
           ref={shellRef}
@@ -465,10 +469,12 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
           {editingQueueItem && (
             <div className="flex items-center justify-between px-2.5 py-1 text-xs text-muted-foreground" role="status">
               <span>{t("chat.queueEditing")}</span>
-              <button type="button" className="rounded px-1.5 py-0.5 hover:bg-foreground/10" onClick={() => { void aui.composer().reset(); owner.setState({ editingQueueItem: undefined }); if (sessionId) getQoneMessageQueue(sessionId)?.cancelEdit(); }}>{t("common.cancel")}</button>
+              <button type="button" className="rounded px-1.5 py-0.5 hover:bg-foreground/10" onClick={() => { void aui.composer().reset(); clearComposerGoalMode(sessionId); clearComposerQuotes(sessionId); owner.setState({ editingQueueItem: undefined }); if (sessionId) getQoneMessageQueue(sessionId)?.cancelEdit(); }}>{t("common.cancel")}</button>
             </div>
           )}
-          <ComposerAttachments />
+          <ComposerAttachments>
+            <ComposerQuoteAttachments />
+          </ComposerAttachments>
           <ComposerAddAttachment hidden />
           <LexicalComposerInput nodes={composerNodes} formatter={composerLinkFormatter} autoFocus submitMode="none" placeholder={placeholder} className={composerInputClass} directiveChip={ComposerDirectiveChip}>
             <ComposerEditorBridge onReady={onEditorReady} onCommandReady={onCommandReady} onSelectionReady={onSelectionReady} />
@@ -479,16 +485,17 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
             <ComposerHistoryPlugin menuOpen={menuOpen} />
           </LexicalComposerInput>
           <ComposerTriggers tools={tools} suspended={toolsMenuOpen} onToolSelect={onToolSelect} readTriggerOffset={readTriggerOffset} restoreCursorOffset={restoreCursorOffset} onCommandSelect={onCommandSelect} onMentionStateChange={setMentionOpen} onSlashStateChange={setSlashOpen} />
-          <ComposerAction serversOpen={serversOpen} onServersOpenChange={setServersOpen} toolsMenu={
+          <ComposerAction showServersPill={!showContextBar} serversOpen={serversOpen} onServersOpenChange={setServersOpen} toolsMenu={
             <ComposerToolsPopover anchor={shellRef} tools={tools} open={toolsMenuOpen} onOpenChange={setToolsMenuOpen} onToolSelect={onToolSelect} />
           } />
         </div>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      {showContextBar && <ServerPickerDialog open={serversOpen} onOpenChange={setServersOpen} title={t("servers.title")} description={t("composer.toolServersDescription")} ids={serverIds} onChange={setServerIds} />}
     </ComposerPrimitive.Root>
   );
 });
 
-const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServersOpenChange: (open: boolean) => void }> = memo(({ toolsMenu, serversOpen, onServersOpenChange }) => {
+const ComposerAction: FC<{ toolsMenu: ReactNode; showServersPill: boolean; serversOpen: boolean; onServersOpenChange: (open: boolean) => void }> = memo(({ toolsMenu, showServersPill, serversOpen, onServersOpenChange }) => {
   const { t } = useLocale();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const stopping = useConversationStore((state) => state.stoppingRunId !== undefined);
@@ -503,7 +510,8 @@ const ComposerAction: FC<{ toolsMenu: ReactNode; serversOpen: boolean; onServers
       <div className="q-composer-actions-leading flex min-w-0 items-center gap-1">
         {toolsMenu}
         <RunOptionsPopover />
-        <ComposerServers open={serversOpen} onOpenChange={onServersOpenChange} />
+        <ComposerGoalModePill />
+        {showServersPill && <ComposerServers open={serversOpen} onOpenChange={onServersOpenChange} />}
         <AntigravityQuotaRing />
       </div>
       <div className="q-composer-actions-trailing flex min-w-0 flex-1 items-center justify-end gap-1">

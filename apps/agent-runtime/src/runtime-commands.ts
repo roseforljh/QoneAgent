@@ -1,5 +1,5 @@
 import { acknowledgeMcpCredentials, applyMcpCredential, connectMcp, mcpServerList } from "./mcp-connections";
-import { runtimeText, runtimeErrorInfo } from "./runtime-localization";
+import { runtimeText, runtimeError, runtimeErrorInfo } from "./runtime-localization";
 import { syncClaudeCode } from "./claude-code/sync";
 import { resendMcpIcons } from "./mcp-icons";
 import { acknowledgeClaudeCredentials } from "./claude-code/credentials";
@@ -9,6 +9,7 @@ import { thinkingLevelsForApi, composerRuntimePrompt, parseMcpCommand } from "@q
 import path from "node:path";
 import { createLocalSkill, createResourceLoader, deleteLocalSkill, installLocalSkill, readLocalSkill, updateLocalSkill } from "./skills.js";
 import { installCloudSkill, listCloudSkills } from "./skill-catalog.js";
+import { installSkillDependencies, withDependencyStatus } from "./skill-dependencies.js";
 import { setBuiltinSkillEnabled, updateBuiltinSkill } from "./builtin-skills/manager.js";
 import { containsSecretConfig } from "./secrets.js";
 import { configurePodcast } from "./reach-podcast.js";
@@ -63,6 +64,12 @@ export async function truncateSessionFromMessage(
     services.eventJournal.prune((event) => event.runId !== undefined && removedRunIds.has(event.runId));
   }
   return { index, kept: history.slice(0, index), removed };
+}
+
+/** Installs a skill's declared CLIs, then republishes the list so settings shows the outcome. Never rejects. */
+async function installDependencies(file: string, services: ReturnType<typeof runtimeCommandServices>) {
+  await installSkillDependencies(file);
+  try { services.send({ type: "skills.list", skills: (await createResourceLoader(process.cwd())).skills }); } catch { /* The next list request shows it. */ }
 }
 
 export async function handleRuntimeCommand(cmd: RuntimeCommand, services: ReturnType<typeof runtimeCommandServices>): Promise<boolean> {
@@ -236,7 +243,16 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       const skill = await installCloudSkill(cmd.source, cmd.skillId);
       await services.adapter.refreshSkills();
       services.skillRepo.upsert(skill);
-      services.send({ type: "skills.cloud.installed", requestId: cmd.requestId, skill: skill });
+      const installing = installDependencies(skill.path, services);
+      services.send({ type: "skills.cloud.installed", requestId: cmd.requestId, skill: withDependencyStatus(skill) });
+      void installing;
+      return true;
+    }
+    case "skills.dependencies.install": {
+      const skill = (await createResourceLoader(process.cwd())).skills.find((item) => item.id === cmd.skillId && !item.builtin);
+      if (!skill) throw runtimeError("skills.skill_not_found", { p0: cmd.skillId });
+      await installDependencies(skill.path, services);
+      services.send({ type: "skills.dependencies.changed", requestId: cmd.requestId, skill: withDependencyStatus(skill) });
       return true;
     }
     case "skills.delete": {
@@ -250,7 +266,9 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       const skill = await installLocalSkill(cmd.content);
       await services.adapter.refreshSkills();
       services.skillRepo.upsert(skill);
-      services.send({ type: "skills.imported", requestId: cmd.requestId, skill: skill });
+      const installing = installDependencies(skill.path, services);
+      services.send({ type: "skills.imported", requestId: cmd.requestId, skill: withDependencyStatus(skill) });
+      void installing;
       return true;
     }
     case "skills.create": {

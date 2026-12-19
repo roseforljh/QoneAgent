@@ -103,7 +103,7 @@ test("paired user attachments stay inside the same top-anchor root as the bubble
 test("quoted user messages render a separate annotation pill above the bubble", () => {
   const html = renderThread({ paired: true, withQuote: true });
   expect(html).toContain("q-message-annotation");
-  expect(html).toMatch(/(?:1 条注释|1 annotation)/);
+  expect(html).toContain("selected line");
   expect(html).toContain("q-user-message-bubble-paired");
 });
 

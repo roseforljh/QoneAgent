@@ -24,7 +24,6 @@ import context7Logo from "../../assets/context7-logo.svg";
 import playwrightLogo from "../../assets/playwright-logo.svg";
 import reaLogo from "../../assets/rea-logo.svg";
 import outlookLogo from "../../assets/outlook-logo.svg";
-import gmailLogo from "../../assets/gmail-logo.svg";
 import qqmailLogo from "../../assets/qqmail-logo.svg";
 import neteaseMailLogo from "../../assets/netease-mail-logo.svg";
 import firecrawlLogo from "@lobehub/icons-static-svg/icons/firecrawl-color.svg";
@@ -51,7 +50,6 @@ export const configuredGithubClientId = import.meta.env.VITE_GITHUB_OAUTH_CLIENT
 // 邮箱预设：收发件必须填凭证，开关点开的是预填好 IMAP/SMTP 的添加对话框，而不是直接连。
 export const EMAIL_PRESETS: { id: string; name: string; nameKey?: MessageKey; descKey: MessageKey; logo?: string; mono?: boolean; badgeStyle?: CSSProperties; lucide?: typeof Mail; prefill: { command: string; args: string; env: string } }[] = [
   { id: "mcp-outlook-mail", name: "Outlook Mail", nameKey: "mcp.outlookName", descKey: "mcp.presetOutlook", logo: outlookLogo, prefill: { command: "npx", args: "-y mcp-email-server", env: "EMAIL_ADDRESS=\nEMAIL_PASSWORD=\nIMAP_HOST=outlook.office365.com\nIMAP_PORT=993\nSMTP_HOST=smtp.office365.com\nSMTP_PORT=587" } },
-  { id: "mcp-gmail", name: "Gmail", descKey: "mcp.presetGmail", logo: gmailLogo, prefill: { command: "npx", args: "-y mcp-email-server", env: "EMAIL_ADDRESS=\nEMAIL_PASSWORD=\nIMAP_HOST=imap.gmail.com\nIMAP_PORT=993\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=465" } },
   { id: "mcp-qqmail", name: "QQ Mail", nameKey: "mcp.qqName", descKey: "mcp.presetQqMail", logo: qqmailLogo, prefill: { command: "npx", args: "-y mcp-email-server", env: "EMAIL_ADDRESS=\nEMAIL_PASSWORD=\nIMAP_HOST=imap.qq.com\nIMAP_PORT=993\nSMTP_HOST=smtp.qq.com\nSMTP_PORT=465" } },
   { id: "mcp-netease-mail", name: "NetEase Mail", nameKey: "mcp.neteaseName", descKey: "mcp.presetNetEase", logo: neteaseMailLogo, mono: true, badgeStyle: { background: "#d43c33", color: "#fff" }, prefill: { command: "npx", args: "-y mcp-email-server", env: "EMAIL_ADDRESS=\nEMAIL_PASSWORD=\nIMAP_HOST=imap.163.com\nIMAP_PORT=993\nSMTP_HOST=smtp.163.com\nSMTP_PORT=465" } },
   { id: "mcp-custom-mail", name: "Custom Mail", nameKey: "mcp.customMailName", descKey: "mcp.presetCustomMail", lucide: Mail, prefill: { command: "npx", args: "-y mcp-email-server", env: "EMAIL_ADDRESS=\nEMAIL_PASSWORD=\nIMAP_HOST=\nIMAP_PORT=993\nSMTP_HOST=\nSMTP_PORT=465" } },

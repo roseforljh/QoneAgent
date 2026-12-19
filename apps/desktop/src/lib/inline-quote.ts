@@ -9,6 +9,7 @@ export const INLINE_QUOTE_HREF = "qone-quote:";
 const OPEN = "<selected-text>";
 const CLOSE = "</selected-text>";
 const PATTERN = /<selected-text>((?:[^\\<\r\n]|\\.)*)<\/selected-text>/gu;
+const LEADING_PATTERN = /^\s*<selected-text>((?:[^\\<\r\n]|\\.)*)<\/selected-text>[ \t]*/u;
 
 export type InlineQuoteSegment = { kind: "text"; text: string } | { kind: "quote"; text: string };
 
@@ -34,6 +35,21 @@ export function splitInlineQuotes(text: string): InlineQuoteSegment[] {
   }
   if (offset < text.length) segments.push({ kind: "text", text: text.slice(offset) });
   return segments;
+}
+
+/** 提取历史消息开头连续的前导引用标签，供用户气泡上方独立胶囊展示。 */
+export function extractLeadingInlineQuotes(text: string): { quotes: string[]; rest: string } {
+  if (!hasInlineQuote(text)) return { quotes: [], rest: text };
+  const quotes: string[] = [];
+  let rest = text;
+  while (true) {
+    const match = LEADING_PATTERN.exec(rest);
+    if (!match) break;
+    const item = unescapeQuote(match[1]!).trim();
+    if (item) quotes.push(item);
+    rest = rest.slice(match[0].length);
+  }
+  return { quotes, rest };
 }
 
 /** Chip label: the quote's first words; CSS truncates the rest. */

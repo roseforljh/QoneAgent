@@ -114,35 +114,35 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --background: #0a0a0a;
-  --foreground: #dfdfdf;
-  --card: #0a0a0a;
+  --background: #0f0f11;
+  --foreground: #e3e4e6;
+  --card: #1a1a1c;
   --card-foreground: var(--foreground);
-  --popover: #171717;
+  --popover: #2a2a2c;
   --popover-foreground: var(--foreground);
-  --secondary: #262626;
+  --secondary: #222224;
   --secondary-foreground: var(--foreground);
-  --muted: #262626;
-  --muted-foreground: #afafaf;
-  --accent: #262626;
+  --muted: #222224;
+  --muted-foreground: rgba(227, 228, 230, 0.71);
+  --accent: rgba(227, 228, 230, 0.068);
   --accent-foreground: var(--foreground);
   --destructive: #f87171;
   --destructive-foreground: #171717;
-  --border: #262626;
-  --input: #262626;
-  --q-app-menu-foreground: color-mix(in oklab, white 50%, transparent);
+  --border: rgba(227, 228, 230, 0.084);
+  --input: rgba(227, 228, 230, 0.084);
+  --q-app-menu-foreground: color-mix(in oklab, var(--foreground) 56%, transparent);
   --q-scrollbar-surface-color: color-mix(in oklab, var(--foreground) 12%, transparent);
   --q-scrollbar-surface-hover-color: color-mix(in oklab, var(--foreground) 20%, transparent);
   --q-bg: var(--background);
-  --q-sidebar: var(--background);
-  --q-sidebar-selected-bg: color-mix(in srgb, var(--foreground) 12%, var(--q-sidebar));
-  --q-surface: #141414;
-  --q-surface-muted: #1d1d1d;
-  --q-hover: #252525;
+  --q-sidebar: #0d0d0e;
+  --q-sidebar-selected-bg: color-mix(in srgb, var(--foreground) 8%, var(--q-sidebar));
+  --q-surface: #2a2a2c;
+  --q-surface-muted: #222224;
+  --q-hover: rgba(227, 228, 230, 0.068);
   --q-border: var(--border);
   --q-text: var(--foreground);
   --q-muted: var(--muted-foreground);
-  --q-subtle: #777772;
+  --q-subtle: rgba(227, 228, 230, 0.498);
   --q-inverse: var(--primary);
   --q-inverse-text: var(--primary-foreground);
   --q-danger-bg: #281414;
@@ -606,9 +606,9 @@ a { text-decoration: none; }
 .settings-dialog.is-dragging .settings-dialog-nav-item { cursor: pointer !important; }
 .settings-drag-preview { position: fixed; z-index: 3; display: flex; width: 228px; height: 43px; align-items: center; gap: 11px; padding: 0 13px; border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--q-surface-muted) 94%, transparent); box-shadow: 0 13px 28px rgb(0 0 0 / 32%); color: var(--foreground); pointer-events: none; transform: translateY(-50%); }
 .settings-drag-preview strong { font-size: 13px; font-weight: var(--q-weight-medium); }
-.settings-dialog-content { --settings-content-top-padding: 24px; min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: var(--settings-content-top-padding) 31px 32px; background: var(--q-surface); }
+.settings-dialog-content { --settings-content-top-padding: 24px; --settings-panel-bg: var(--q-surface); min-width: 0; overflow: auto; scrollbar-gutter: stable; padding: var(--settings-content-top-padding) 31px 32px; background: var(--settings-panel-bg); }
 .settings-dialog-section { min-height: 100%; }
-.settings-page-header { position: sticky; z-index: 4; top: calc(-1 * var(--settings-content-top-padding)); margin-top: calc(-1 * var(--settings-content-top-padding)); padding-top: var(--settings-content-top-padding); background: var(--q-surface); isolation: isolate; }
+.settings-page-header { position: sticky; z-index: 4; top: calc(-1 * var(--settings-content-top-padding)); margin-top: calc(-1 * var(--settings-content-top-padding)); padding-top: var(--settings-content-top-padding); background: var(--settings-panel-bg, var(--q-surface)); isolation: isolate; }
 .settings-dialog-heading { margin-bottom: 15px; padding: 0 0 13px; border-bottom: 1px solid var(--border); }
 .settings-dialog-heading > span { display: none; }
 .settings-dialog-heading h2 { margin: 0 0 5px; color: var(--foreground); font-size: 16px; letter-spacing: -.02em; }

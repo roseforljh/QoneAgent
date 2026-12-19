@@ -4,8 +4,10 @@ import { composerRuntimePrompt, type RuntimeEvent } from "@qone/protocol";
 import { translateCurrent as t } from "../localization";
 import { useStore, type ChatMessage } from "../store";
 import { composerDrafts, type ComposerDraft } from "./composer-drafts";
+import { getComposerGoalMode, setComposerGoalMode } from "./composer-goal-mode";
+import { clearComposerQuotes, getComposerQuotes, setComposerQuotes } from "./composer-quotes";
 import { localizeError } from "./error-localization";
-import { appendInlineQuote } from "./inline-quote";
+import { extractLeadingInlineQuotes } from "./inline-quote";
 import { attachmentsFromMessageInfo } from "./message-attachments";
 import { withoutMessageQuote } from "./message-quote";
 import { sessionStore } from "./session-execution-state";
@@ -74,11 +76,11 @@ export function resetTruncateRequests() {
   for (const requestId of [...pendingTruncates.keys()]) finishTruncate(requestId, false);
 }
 
-/** 将已发送的用户消息还原为发送前的输入框草稿（文本、指令标签、目标标签、引用与附件）。 */
+/** 将已发送的用户消息还原为发送前的输入框草稿（文本、指令标签、底部目标模式、顶部引用与附件）。 */
 export function userMessageDraft(
   message: Pick<ChatMessage, "content" | "attachments" | "quote" | "goalId">,
   options?: { goalKickoff?: boolean; goalLabel?: string },
-): ComposerDraft {
+): ComposerDraft & { goal: boolean } {
   let text = withoutMessageQuote(message.content, message.quote);
   const command = /^\/((?:skill|mcp):[^\]\s]+)(?=\s|$)/u.exec(text);
   if (command) {
@@ -86,12 +88,17 @@ export function userMessageDraft(
     const chip = unstable_defaultDirectiveFormatter.serialize({ id, type: "qone-command", label: id });
     text = `${chip}${text.slice(command[0].length)}`;
   }
-  if (options?.goalKickoff && message.goalId && options.goalLabel && !composerRuntimePrompt(text).goal) {
-    const goalChip = unstable_defaultDirectiveFormatter.serialize({ id: "qone-goal", type: "qone-tool", label: options.goalLabel });
-    text = text ? `${goalChip} ${text}` : `${goalChip} `;
+  const hasInlineGoal = composerRuntimePrompt(text).goal;
+  const goal = Boolean(options?.goalKickoff && message.goalId) && !hasInlineGoal;
+  let quote = message.quote?.text.trim() ? message.quote : undefined;
+  if (!quote) {
+    const leading = extractLeadingInlineQuotes(text);
+    if (leading.quotes.length > 0) {
+      text = leading.rest;
+      quote = { text: leading.quotes.join("\n\n"), messageId: "" };
+    }
   }
-  if (message.quote?.text.trim()) text = appendInlineQuote(text, message.quote.text);
-  return { text, attachments: attachmentsFromMessageInfo(message.attachments), quote: undefined };
+  return { text, attachments: attachmentsFromMessageInfo(message.attachments), quote, goal };
 }
 
 export function requestSessionTruncate(sessionId: string, messageId: string): Promise<boolean> {
@@ -131,7 +138,7 @@ export async function returnUserMessageToComposer(input: {
   const owner = sessionStore(useStore, input.sessionId);
   const state = owner.getState();
   if (state.running || useStore.getState().compactionStatuses[input.sessionId] || pendingTruncatePromises.has(input.sessionId)) return false;
-  const hasDraft = Boolean(input.composer.text.trim() || input.composer.attachments.length > 0 || input.composer.quote !== undefined);
+  const hasDraft = Boolean(input.composer.text.trim() || input.composer.attachments.length > 0 || input.composer.quote !== undefined || getComposerGoalMode(input.sessionId) || getComposerQuotes(input.sessionId).length > 0);
   if (hasDraft || state.editingQueueItem) {
     useStore.setState({ lastError: t("chat.editMessageDraftBlocked") });
     return false;
@@ -145,9 +152,12 @@ export async function returnUserMessageToComposer(input: {
   }
   const goalKickoff = Boolean(source.goalId && !state.messages.slice(0, index).some((item) => item.goalId === source.goalId));
   const draft = userMessageDraft(source, { goalKickoff, goalLabel: input.goalLabel });
+  const composerDraft: ComposerDraft = { text: draft.text, attachments: draft.attachments, quote: undefined };
 
   // 立即恢复草稿、乐观裁剪本地回合状态并聚焦输入框，避免等待后端截断往返造成点击卡顿。
-  if (!input.composer.restoreDraft(draft)) return false;
+  if (!input.composer.restoreDraft(composerDraft)) return false;
+  if (draft.goal) setComposerGoalMode(input.sessionId, true);
+  if (draft.quote) setComposerQuotes(input.sessionId, [draft.quote]);
 
   const kept = state.messages.slice(0, index);
   const removed = state.messages.slice(index);
@@ -198,9 +208,11 @@ export async function returnUserMessageToComposer(input: {
     const currentDraft: ComposerDraft | undefined = active
       ? { text: input.composer.text, attachments: input.composer.attachments, quote: input.composer.quote }
       : composerDrafts.get(input.sessionId);
-    if (sameDraft(currentDraft, draft)) {
-      if (active) input.composer.retractDraft(draft);
+    if (sameDraft(currentDraft, composerDraft)) {
+      if (active) input.composer.retractDraft(composerDraft);
       else composerDrafts.set(input.sessionId, { text: "", attachments: [], quote: undefined });
+      if (draft.goal) setComposerGoalMode(input.sessionId, false);
+      if (draft.quote) clearComposerQuotes(input.sessionId);
     }
     return false;
   }

@@ -4,11 +4,15 @@ import {
   type AppendMessage,
   type MessageQueueController,
   type QueueItemState,
+  type QuoteInfo,
 } from "@assistant-ui/react";
 import type { MessageAttachmentInfo, QueueItemInfo } from "@qone/protocol";
 import { sameUserInput } from "@qone/protocol";
 import { attachmentsFromMessageInfo, fileFromDataUrl, serializeMessageAttachments } from "./message-attachments";
 import { messageQuote, withMessageQuote } from "./message-quote";
+import { withGoalDirective } from "./composer-prompt";
+import { pruneComposerGoalModes } from "./composer-goal-mode";
+import { pruneComposerQuotes } from "./composer-quotes";
 
 export { fileFromDataUrl };
 
@@ -16,6 +20,8 @@ type QueueCallbacks = {
   sessionId: string;
   isRunning: () => boolean;
   getServerIds?: () => string[];
+  consumeGoal?: () => string | undefined;
+  consumeQuote?: () => QuoteInfo | undefined;
   getActiveRunId?: () => string | undefined;
   editPending?: (message: AppendMessage) => boolean;
   isDuplicate?: (message: AppendMessage, attachments: MessageAttachmentInfo[]) => boolean;
@@ -56,6 +62,8 @@ export type QueueBundle = {
 
 const QUEUE_PAUSE_PREFIX = "qone:queue-paused:";
 export function prunePausedQueues(isLive: (id: string) => boolean) {
+  pruneComposerGoalModes(isLive);
+  pruneComposerQuotes(isLive);
   try {
     const storage = window.localStorage;
     for (let index = storage.length - 1; index >= 0; index--) {
@@ -345,7 +353,10 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
     get items() { return controller.adapter.items; },
     get steerItems() { return controller.adapter.steerItems; },
     enqueue(message: AppendMessage) {
-      message = { ...message, metadata: { ...message.metadata, custom: { ...message.metadata?.custom, serverIds: [...(callbacks.getServerIds?.() ?? messageServerIds(message) ?? [])] } } };
+      const goalLabel = callbacks.consumeGoal?.();
+      if (goalLabel) message = withGoalDirective(message, goalLabel);
+      const quote = messageQuote(message) ?? callbacks.consumeQuote?.();
+      message = { ...message, metadata: { ...message.metadata, custom: { ...message.metadata?.custom, ...(quote ? { quote } : {}), serverIds: [...(callbacks.getServerIds?.() ?? messageServerIds(message) ?? [])] } } };
       if (callbacks.editPending?.(message)) return;
       const tail = controller.adapter.items.at(-1) ?? controller.adapter.steerItems.at(-1);
       const previous = tail ? messages.get(tail.id) : dispatchingMessage;

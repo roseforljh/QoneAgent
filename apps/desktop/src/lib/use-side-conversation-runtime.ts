@@ -14,11 +14,14 @@ import { createQoneMessageQueue, getQoneMessageQueue, messageServerIds } from ".
 import { bindSessionQueue, hydrateSessionQueue } from "./session-queue-lifecycle";
 import { convertedMessage } from "./runtime-message-converter";
 import { QoneAttachmentAdapter } from "./file-attachment-adapter";
-import { extractComposerPrompt } from "./composer-prompt";
+import { extractComposerPrompt, withGoalDirective } from "./composer-prompt";
+import { clearComposerGoalMode, consumeComposerGoalMode, getComposerGoalMode, setComposerGoalMode } from "./composer-goal-mode";
+import { clearComposerQuotes, consumeComposerQuotes, getComposerQuotes, mergeComposerQuotes, setComposerQuotes } from "./composer-quotes";
+import { translateCurrent as t } from "../localization";
 import { serializeMessageAttachments } from "./message-attachments";
 import { localizeError } from "./error-localization";
 import { bindComposerDrafts, composerDrafts } from "./composer-drafts";
-import { queueMessageDraft } from "./queue-composer-edit";
+import { queueMessageComposerDraft } from "./queue-composer-edit";
 import { useSteeringMessages } from "./use-steering-messages";
 import { useMessageQueueAdapter } from "./use-message-queue-adapter";
 
@@ -46,15 +49,24 @@ export function useSideConversationRuntime(sessionId: string) {
   });
   const ready = connected && workspaceReady && state.queueLoadedSessionId === sessionId;
   const owner = useMemo(() => sessionStore(useStore, sessionId), [sessionId]);
-  const submit = (message: AppendMessage, queueItemId: string | undefined, attachments: Awaited<ReturnType<typeof serializeMessageAttachments>>) => {
-    const prompt = extractComposerPrompt(message);
+  const submit = (message: AppendMessage, queueItemId: string | undefined, attachments: Awaited<ReturnType<typeof serializeMessageAttachments>>, fromComposer = false) => {
+    const goalMode = fromComposer ? getComposerGoalMode(sessionId) : false;
+    const composerQuote = fromComposer ? mergeComposerQuotes(getComposerQuotes(sessionId)) : undefined;
+    const prompt = extractComposerPrompt(message, { goalMode, quote: composerQuote });
+    if (prompt.goal && !prompt.text.trim()) return false;
     const sent = useStore.getState().runAgent(prompt.text, undefined, attachments, queueItemId, prompt.goal, sessionId, prompt.quote, undefined, messageServerIds(message));
+    if (sent && fromComposer) {
+      clearComposerGoalMode(sessionId);
+      clearComposerQuotes(sessionId);
+    }
     if (sent && prompt.text.trim()) addComposerHistory(sessionId, prompt.text);
     return sent;
   };
   const queue = useMemo(() => ready ? getQoneMessageQueue(sessionId) ?? createQoneMessageQueue({
     sessionId,
     getServerIds: () => useStore.getState().runOptionsBySession[sessionId]?.serverIds ?? [],
+    consumeGoal: () => consumeComposerGoalMode(sessionId) ? t("composer.toolGoal") : undefined,
+    consumeQuote: () => mergeComposerQuotes(consumeComposerQuotes(sessionId)),
     isRunning: () => owner.getState().running || Boolean(useStore.getState().compactionStatuses[sessionId]),
     getActiveRunId: () => owner.getState().activeRunId,
     isDuplicate: (message, attachments) => {
@@ -70,7 +82,12 @@ export function useSideConversationRuntime(sessionId: string) {
       void activeQueue.edit(localId, message).then((saved) => {
         if (saved) owner.setState({ editingQueueItem: undefined });
       }).catch((error) => {
-        if (!composerDrafts.get(sessionId)) composerDrafts.set(sessionId, queueMessageDraft(message));
+        if (!composerDrafts.get(sessionId)) {
+          const restored = queueMessageComposerDraft(message);
+          composerDrafts.set(sessionId, restored.draft);
+          if (restored.goal) setComposerGoalMode(sessionId, true);
+          if (restored.quote) setComposerQuotes(sessionId, [restored.quote]);
+        }
         useStore.setState({ lastError: localizeError(error) });
       });
       return true;
@@ -110,10 +127,20 @@ export function useSideConversationRuntime(sessionId: string) {
     onNew: async (message) => {
       const localId = state.editingQueueItem && queue?.getLocalId(state.editingQueueItem.id);
       if (localId && queue) {
-        if (await queue.edit(localId, message)) owner.setState({ editingQueueItem: undefined });
+        const goalMode = getComposerGoalMode(sessionId);
+        const composerQuote = mergeComposerQuotes(getComposerQuotes(sessionId));
+        let editedMessage = goalMode ? withGoalDirective(message, t("composer.toolGoal")) : message;
+        if (composerQuote) {
+          editedMessage = { ...editedMessage, metadata: { ...editedMessage.metadata, custom: { ...editedMessage.metadata?.custom, quote: composerQuote } } };
+        }
+        if (await queue.edit(localId, editedMessage)) {
+          clearComposerGoalMode(sessionId);
+          clearComposerQuotes(sessionId);
+          owner.setState({ editingQueueItem: undefined });
+        }
         return;
       }
-      submit(message, undefined, await serializeMessageAttachments(message));
+      submit(message, undefined, await serializeMessageAttachments(message), true);
     },
     onReload: async (parentId) => {
       if (!parentId) return;
@@ -126,12 +153,14 @@ export function useSideConversationRuntime(sessionId: string) {
       const current = owner.getState();
       if (!sourceId || current.running) return;
       const source = current.messages.find((item) => item.id === sourceId && item.role === "user" && !item.communication);
-      const prompt = extractComposerPrompt(message);
+      const prompt = extractComposerPrompt(message, { goalMode: getComposerGoalMode(sessionId), quote: mergeComposerQuotes(getComposerQuotes(sessionId)) });
       let attachments: Awaited<ReturnType<typeof serializeMessageAttachments>>;
       try { attachments = await serializeMessageAttachments(message); }
       catch (error) { useStore.setState({ lastError: String(error) }); throw error; }
       if (!prompt.text.trim() && attachments.length === 0) return;
       if (prompt.goal && !prompt.text.trim()) return;
+      clearComposerGoalMode(sessionId);
+      clearComposerQuotes(sessionId);
       if (prompt.text.trim()) addComposerHistory(sessionId, prompt.text);
       current.runAgent(prompt.text, sourceId, attachments, undefined, prompt.goal || Boolean(source?.goalId), sessionId, prompt.quote ?? source?.quote);
     },

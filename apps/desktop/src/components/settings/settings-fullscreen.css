@@ -1,0 +1,462 @@
+/* 全屏设置页布局：对齐 ChatGPT / Codex 桌面端，位于顶部标题栏下方，左侧导航栏与顶栏无缝一体，右侧呈现圆角内容面板。 */
+.settings-dialog-layer.settings-fullscreen-layer {
+  position: fixed;
+  z-index: 90;
+  inset: 0;
+  display: flex;
+  padding: 0;
+  background: var(--q-sidebar);
+}
+
+.q-app-content > .settings-dialog-layer.settings-fullscreen-layer {
+  position: absolute;
+}
+
+.settings-dialog.settings-fullscreen-shell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--q-sidebar);
+  box-shadow: none;
+}
+
+.settings-fullscreen-shell .settings-dialog-sidebar {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 14px;
+  border-right: 0;
+  background: transparent;
+}
+
+.settings-back-button {
+  display: flex;
+  width: 100%;
+  height: 34px;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--q-font-sans);
+  font-size: var(--q-text-base);
+  font-weight: var(--q-weight-medium);
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.settings-back-button:hover {
+  background: var(--q-hover);
+}
+
+.settings-back-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .settings-back-button > [data-slot="codex-icon"] {
+    transition: transform 160ms ease-out;
+  }
+
+  .settings-back-button:is(:hover, :focus-visible) > [data-slot="codex-icon"] {
+    transform: translateX(-2px);
+  }
+}
+
+.settings-sidebar-search {
+  display: flex;
+  height: 34px;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  margin: 2px 0 6px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--border) 95%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+  color: var(--muted-foreground);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.settings-sidebar-search:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.settings-sidebar-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--q-font-sans);
+  font-size: var(--q-text-sm);
+  line-height: 18px;
+}
+
+.settings-sidebar-search input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.settings-sidebar-search-clear {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.settings-sidebar-search-clear:hover {
+  background: var(--q-hover);
+  color: var(--foreground);
+}
+
+.settings-fullscreen-shell .settings-dialog-nav {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 8px;
+  scrollbar-gutter: auto;
+}
+
+.settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-group-title {
+  margin: 0;
+  padding: 4px 10px 5px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: var(--q-weight-medium);
+  line-height: 16px;
+  user-select: none;
+}
+
+.settings-fullscreen-shell .settings-dialog-nav-item {
+  min-height: 34px;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: color-mix(in oklab, var(--foreground) 84%, transparent);
+}
+
+.settings-fullscreen-shell .settings-dialog-nav-item > svg:first-child,
+.settings-fullscreen-shell .settings-dialog-nav-item > [data-slot="codex-icon"]:first-child {
+  color: var(--muted-foreground);
+  transition: color 0.15s ease;
+}
+
+.settings-fullscreen-shell .settings-dialog-nav-item:hover {
+  background: color-mix(in oklab, var(--q-hover) 72%, transparent);
+  color: var(--foreground);
+}
+
+.settings-fullscreen-shell .settings-dialog-nav-item.is-active {
+  background: var(--q-hover);
+  color: var(--foreground);
+}
+
+.settings-fullscreen-shell .settings-dialog-nav-item strong {
+  font-size: 13.5px;
+  font-weight: var(--q-weight-regular);
+  line-height: 18px;
+}
+
+.settings-fullscreen-shell .settings-dialog-nav-item.is-active strong {
+  font-weight: var(--q-weight-medium);
+}
+
+.settings-nav-empty {
+  margin: 12px 10px;
+  color: var(--muted-foreground);
+  font-size: var(--q-text-xs);
+  line-height: 1.5;
+}
+
+.settings-fullscreen-shell .settings-dialog-content {
+  --settings-content-top-padding: 36px;
+  --settings-panel-bg: var(--background);
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--settings-content-top-padding) clamp(28px, 4vw, 56px) 56px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 95%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--border) 95%, transparent);
+  border-top-left-radius: 14px;
+  background: var(--settings-panel-bg);
+}
+
+.settings-fullscreen-shell .settings-page-header {
+  background: var(--settings-panel-bg);
+}
+
+.settings-fullscreen-shell .settings-dialog-section {
+  width: 100%;
+  max-width: 860px;
+  min-height: 100%;
+  margin: 0 auto;
+}
+
+.settings-fullscreen-shell.is-wide-page .settings-dialog-section {
+  max-width: 1120px;
+}
+
+/* 全屏卡片与列表页充分展开多列，减少大面积空白与小卡片内截断滚动。 */
+.settings-fullscreen-shell .memory-automatic-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 10px;
+}
+
+.settings-fullscreen-shell .memory-automatic-list > h3,
+.settings-fullscreen-shell .memory-automatic-list > .memory-hint,
+.settings-fullscreen-shell .memory-automatic-list > .memory-empty {
+  grid-column: 1 / -1;
+}
+
+.settings-fullscreen-shell .memory-automatic-preference {
+  align-content: space-between;
+}
+
+.settings-fullscreen-shell .memory-note-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 12px;
+}
+
+.settings-fullscreen-shell .memory-note-card:not(.is-editing) {
+  block-size: auto;
+  min-block-size: 10.5rem;
+  max-block-size: 14.5rem;
+}
+
+.settings-fullscreen-shell .memory-summary-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 10px;
+}
+
+.settings-fullscreen-shell .settings-provider-grid,
+.settings-fullscreen-shell .settings-skill-list,
+.settings-fullscreen-shell .settings-builtin-subagent-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 10px;
+}
+
+/* MCP 分组布局：按自定义、精选集成、搜索与联网、邮箱清晰分区，告别混排与中间空洞。 */
+.settings-fullscreen-shell .settings-mcp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+}
+
+.settings-fullscreen-shell .settings-mcp-toolbar .settings-search {
+  flex: 0 1 360px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.settings-mcp-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 6px;
+}
+
+.settings-mcp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-mcp-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-mcp-group-header h3 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: var(--q-weight-semibold);
+  line-height: 18px;
+}
+
+.settings-mcp-group-header span {
+  display: inline-flex;
+  min-width: 20px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-fullscreen-shell .settings-mcp-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  gap: 10px;
+}
+
+.settings-fullscreen-shell .settings-mcp-card {
+  min-height: 62px;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+}
+
+.settings-fullscreen-shell .settings-mcp-card .settings-provider-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 9px;
+}
+
+.settings-fullscreen-shell .settings-mcp-card strong {
+  font-size: 13px;
+  font-weight: var(--q-weight-medium);
+}
+
+.settings-fullscreen-shell .settings-provider-grid > .settings-empty,
+.settings-fullscreen-shell .settings-provider-grid > .settings-empty-card,
+.settings-fullscreen-shell .settings-mcp-list > .settings-empty,
+.settings-fullscreen-shell .settings-skill-list > .settings-empty,
+.settings-fullscreen-shell .settings-skill-list > .settings-empty-card {
+  grid-column: 1 / -1;
+}
+
+.settings-fullscreen-shell .settings-model-grid,
+.settings-fullscreen-shell .settings-subagent-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+  gap: 12px;
+}
+
+.settings-fullscreen-shell .server-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 12px;
+}
+
+/* 全屏深色下统一底面 -> 卡片 -> 按钮的层次，避免卡片与按钮撞成同一亮度。 */
+.settings-fullscreen-shell :is(
+  .memory-automatic-preference,
+  .memory-note-card,
+  .memory-summary-card,
+  .memory-overview,
+  .memory-toggle,
+  .server-card,
+  .execution-totals,
+  .execution-source,
+  .execution-switch
+) {
+  background: var(--card);
+}
+
+.settings-fullscreen-shell :is(
+  .memory-button:not(.is-primary),
+  .servers-button:not(.is-primary),
+  .servers-icon-button.is-bordered,
+  .execution-filters .settings-value-button
+) {
+  background: var(--muted);
+}
+
+.settings-fullscreen-shell :is(
+  .memory-button:not(.is-primary),
+  .servers-button:not(.is-primary),
+  .servers-icon-button.is-bordered
+):hover:not(:disabled) {
+  background: var(--q-surface);
+}
+
+.settings-fullscreen-shell .settings-dialog-heading h2 {
+  margin-bottom: 6px;
+  font-size: 22px;
+  font-weight: var(--q-weight-semibold);
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.settings-fullscreen-shell .settings-dialog-heading p {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+@media (max-width: 760px) {
+  .settings-dialog.settings-fullscreen-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-fullscreen-shell .settings-dialog-sidebar {
+    max-height: min(42vh, 280px);
+    padding: 8px 12px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .settings-fullscreen-shell .settings-dialog-nav {
+    display: flex;
+    gap: 8px;
+  }
+
+  .settings-fullscreen-shell .settings-nav-group-items {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 4px;
+  }
+
+  .settings-fullscreen-shell .settings-dialog-nav-item {
+    min-height: 36px;
+    justify-content: flex-start;
+    padding: 0 10px;
+  }
+
+  .settings-fullscreen-shell .settings-dialog-nav-item.is-active {
+    box-shadow: none;
+  }
+
+  .settings-fullscreen-shell .settings-dialog-content {
+    --settings-content-top-padding: 24px;
+    padding: var(--settings-content-top-padding) 20px 36px;
+    border: 0;
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-back-button,
+  .settings-sidebar-search,
+  .settings-fullscreen-shell .settings-dialog-nav-item {
+    transition: none;
+  }
+}

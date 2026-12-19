@@ -30,7 +30,7 @@ function ChangedFileDiff({ node, workspacePath }: { node: ChangedFile; workspace
     <div className="flex flex-col gap-3 px-3 pb-3">
       {node.presentations.map((presentation, index) => (
         <CodeContextMenu key={index} path={resolveFileReferencePath(node.path, workspacePath)} relativePath={relativePath}>
-          <div tabIndex={0}>
+          <div tabIndex={0} className="outline-none">
             <DiffViewer
               patch={presentation.patch ?? createTwoFilesPatch(node.path, node.path, presentation.oldFile?.content ?? "", presentation.newFile?.content ?? "")}
               size="sm" showHeader={node.presentations.length > 1} showStats showIcon />

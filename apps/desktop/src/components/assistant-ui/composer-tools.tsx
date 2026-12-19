@@ -1,22 +1,32 @@
 import { useMemo, useRef, type ComponentType, type FC, type ReactNode, type RefObject } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { PlugZapIcon } from "lucide-react";
 import type { SkillInfo } from "@qone/protocol";
 import { SkillIcon } from "../skills/SkillIcon";
 import { useLocale } from "../../localization";
 import { hasDesktopBridge, useStore } from "../../store";
 import { useConversationStore } from "../../lib/conversation-context";
+import { clearComposerGoalMode, useComposerGoalMode } from "../../lib/composer-goal-mode";
 import { decodeMcpServerId } from "../../lib/composer-command";
 import type { ComposerToolId } from "../../lib/composer-tool-editor";
-import { CodexDocumentTextIcon, CodexFolderIcon, CodexPlusIcon, CodexServerIcon, CodexTargetIcon, CodexTextSelectIcon } from "../ui/CodexIcon";
+import {
+  CodexCheckIcon,
+  CodexDocumentTextIcon,
+  CodexFolderIcon,
+  CodexMcpIcon,
+  CodexPlusIcon,
+  CodexServerIcon,
+  CodexTargetIcon,
+  CodexTextSelectIcon,
+  CodexXmarkIcon,
+} from "../ui/CodexIcon";
 import { ComposerMenuItem } from "./elements/composer";
 import "./composer-tools.css";
 
 type ToolIcon = ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
 export type ComposerTool = { id: ComposerToolId | "compact" | "servers"; label: string; description: string; icon: ToolIcon };
 
-export const composerSuggestionsClass = "q-composer-suggestions flex flex-col overflow-hidden rounded-2xl border border-border/60 bg-background text-sm dark:bg-popover";
+export const composerSuggestionsClass = "q-composer-suggestions flex flex-col overflow-hidden rounded-2xl border border-border/60 bg-background text-sm outline-none focus:outline-none focus-visible:outline-none dark:bg-popover";
 export const composerSuggestionsListClass = "q-composer-suggestions-list flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-1";
 
 export function useComposerTools(): ComposerTool[] {
@@ -71,9 +81,35 @@ export const ComposerToolChip: FC<{ directiveId: string; directiveType: string; 
   const kind = serverId ? "mcp" : isSkill ? "skill" : directiveId.startsWith("qone-") ? directiveId.slice(5) : directiveId;
   const displayLabel = serverId ? serverName ?? serverId : isSkill ? directiveId.slice(6) : label;
   return <span className="q-composer-tool-chip" data-tool-id={kind} data-directive-type={directiveType} aria-label={displayLabel} title={displayLabel}>
-    {isSkill ? <SkillIcon skill={skill} className="q-composer-tool-chip-icon" /> : serverId && <PlugZapIcon className="q-composer-tool-chip-icon" aria-hidden="true" />}
+    {isSkill ? <SkillIcon skill={skill} className="q-composer-tool-chip-icon" />
+      : serverId ? <CodexMcpIcon className="q-composer-tool-chip-icon" />
+        : kind === "goal" ? <CodexTargetIcon className="q-composer-tool-chip-icon" /> : null}
     <span className="q-composer-tool-chip-label">{displayLabel}</span>
   </span>;
+};
+
+/** 底部左侧的目标模式指示胶囊，对齐 Codex 26.1215 的 ghostActive 模式按钮交互。 */
+export const ComposerGoalModePill: FC = () => {
+  const { t } = useLocale();
+  const sessionId = useConversationStore((state) => state.currentSessionId);
+  const goalMode = useComposerGoalMode(sessionId);
+  if (!goalMode) return null;
+  const clearLabel = t("composer.clearGoalMode");
+  return (
+    <button
+      type="button"
+      className="q-composer-mode-pill q-composer-goal-mode"
+      onClick={() => clearComposerGoalMode(sessionId)}
+      title={clearLabel}
+      aria-label={clearLabel}
+    >
+      <span className="q-composer-mode-pill-icon" aria-hidden="true">
+        <CodexTargetIcon className="q-composer-mode-pill-glyph size-3.5" />
+        <CodexXmarkIcon className="q-composer-mode-pill-close size-3.5" />
+      </span>
+      <span className="q-composer-mode-pill-label">{t("composer.toolGoal")}</span>
+    </button>
+  );
 };
 
 export const ComposerToolRow: FC<{ tool: ComposerTool; children?: ReactNode }> = ({ tool, children }) => {
@@ -97,6 +133,8 @@ export const ComposerToolsPopover: FC<{
 }> = ({ anchor, tools, open, onOpenChange, onToolSelect }) => {
   const { t } = useLocale();
   const disabled = useAuiState((s) => s.thread.isDisabled || !!s.composer.dictation?.inputDisabled);
+  const sessionId = useConversationStore((state) => state.currentSessionId);
+  const goalMode = useComposerGoalMode(sessionId);
   const label = t("composer.openTools");
   const selectedToolRef = useRef<ComposerTool["id"] | null>(null);
 
@@ -123,7 +161,9 @@ export const ComposerToolsPopover: FC<{
                 selectedToolRef.current = tool.id;
                 onToolSelect(tool);
               }}>
-              <ComposerToolRow tool={tool} />
+              <ComposerToolRow tool={tool}>
+                {tool.id === "goal" && goalMode && <CodexCheckIcon className="q-composer-tool-check size-3.5" />}
+              </ComposerToolRow>
             </Menu.Item>)}
           </div>
         </Menu.Popup>

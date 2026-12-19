@@ -5,6 +5,14 @@ import { $isDirectiveNode, type DirectiveChipProps, type DirectiveNode } from "@
 import { Popover } from "radix-ui";
 import { useLocale } from "../../localization";
 import { confirmDestructiveAction } from "../../lib/confirm-action";
+import { useConversationStore } from "../../lib/conversation-context";
+import {
+  clearComposerQuotes,
+  removeComposerQuote,
+  updateComposerQuote,
+  useComposerQuotes,
+  type ComposerQuoteEntry,
+} from "../../lib/composer-quotes";
 import { CodexIcon } from "../ui/CodexIcon";
 import { $createComposerQuote } from "../../lib/composer-tool-editor";
 import { inlineQuoteLabel } from "../../lib/inline-quote";
@@ -16,6 +24,92 @@ import checkIcon from "../../assets/codex-icons/checkmark-md-light-16.svg";
 import "./selected-text.css";
 
 type QuoteActions = { onRemove: () => void; onEdit: (text: string) => void };
+
+/** 输入框顶部附件行内的所选文本引用胶囊，对齐 Codex 26.1215 的 selectedTextAttachments 交互。 */
+export function ComposerQuoteAttachments() {
+  const { t } = useLocale();
+  const sessionId = useConversationStore((state) => state.currentSessionId);
+  const quotes = useComposerQuotes(sessionId);
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelClose = () => clearTimeout(closeTimer.current);
+  const showPreview = () => { cancelClose(); setOpen(true); };
+  const scheduleClose = () => { cancelClose(); closeTimer.current = setTimeout(() => setOpen(false), 100); };
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  useEffect(() => {
+    if (quotes.length === 0 && open) setOpen(false);
+  }, [quotes.length, open]);
+  if (quotes.length === 0) return null;
+
+  const label = quotes.length === 1
+    ? inlineQuoteLabel(quotes[0]!.text)
+    : t("chat.selectedTextCount", { count: quotes.length });
+
+  return (
+    <Popover.Root open={open} onOpenChange={(next) => { cancelClose(); setOpen(next); }}>
+      <span
+        className="q-composer-quote-attachment"
+        data-composer-attachment-pill=""
+        onMouseEnter={showPreview}
+        onMouseLeave={scheduleClose}
+      >
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className="q-composer-quote-attachment-trigger"
+            aria-label={`${t("chat.selectedText")}: ${label}`}
+            onClick={(event) => {
+              event.preventDefault();
+              showPreview();
+            }}
+          >
+            <CodexIcon src={selectionIcon} className="q-composer-quote-attachment-icon size-3.5 shrink-0" />
+            <span className="q-composer-quote-attachment-label">{label}</span>
+          </button>
+        </Popover.Trigger>
+        <button
+          type="button"
+          className="q-composer-quote-attachment-remove"
+          aria-label={t("chat.removeSelectedText")}
+          title={t("chat.removeSelectedText")}
+          onClick={() => {
+            setOpen(false);
+            clearComposerQuotes(sessionId);
+          }}
+        >
+          <CodexIcon src={closeIcon} className="size-3" />
+        </button>
+      </span>
+      <Popover.Portal>
+        <Popover.Content
+          className="q-composer-quote-preview"
+          aria-label={t("chat.selectedText")}
+          side="top"
+          align="start"
+          sideOffset={6}
+          collisionPadding={{ top: 48, right: 6, bottom: 6, left: 6 }}
+          onMouseEnter={showPreview}
+          onMouseLeave={scheduleClose}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+        >
+          <div className="q-composer-quote-list">
+            {quotes.map((entry: ComposerQuoteEntry) => (
+              <QuotePreview
+                key={entry.id}
+                text={entry.text}
+                actions={{
+                  onEdit: (nextText) => updateComposerQuote(sessionId, entry.id, nextText),
+                  onRemove: () => removeComposerQuote(sessionId, entry.id),
+                }}
+              />
+            ))}
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 /** Selected-text chip at its place in the composer: hover to read, edit or remove it. */
 export function ComposerQuoteChip({ directiveId }: DirectiveChipProps) {

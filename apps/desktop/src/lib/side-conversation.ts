@@ -5,6 +5,7 @@ import { emptySessionState } from "./session-execution-state";
 import { getQoneMessageQueue } from "./qone-message-queue";
 import { bindSessionQueue } from "./session-queue-lifecycle";
 import { composerDrafts, type ComposerDraft } from "./composer-drafts";
+import { addComposerQuote, clearComposerQuotes } from "./composer-quotes";
 import { translateCurrent as t } from "../localization";
 import { extractComposerPrompt } from "./composer-prompt";
 
@@ -96,7 +97,12 @@ export function handleSideConversationEvent(event: RuntimeEvent): boolean {
   if (!pending) return false;
   requests.delete(requestId!);
   // Seed before publishing the tab so its first composer binding sees the quote.
-  if (event.type === "session.side-chat.created" && pending.draft) composerDrafts.set(event.session.id, pending.draft);
+  if (event.type === "session.side-chat.created" && pending.draft) {
+    if (pending.draft.quote) addComposerQuote(event.session.id, pending.draft.quote);
+    if (pending.draft.text || pending.draft.attachments.length) {
+      composerDrafts.set(event.session.id, { ...pending.draft, quote: undefined });
+    }
+  }
   useStore.setState((state) => {
     const sideChatTransfers = { ...state.sideChatTransfers };
     delete sideChatTransfers[requestId!];
@@ -117,6 +123,7 @@ export function handleSideConversationEvent(event: RuntimeEvent): boolean {
 
 function discardSideConversation(session: SessionInfo) {
   getQoneMessageQueue(session.id)?.suspend();
+  clearComposerQuotes(session.id);
   composerDrafts.set(session.id, { text: "", attachments: [], quote: undefined });
   useStore.setState((current) => {
     const sideChats = { ...current.sideChats };

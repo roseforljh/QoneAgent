@@ -15,9 +15,10 @@ import { ComposerMenuItem } from "./elements/composer";
 import { ComposerSlashRow, ComposerToolRow, composerSuggestionsClass, composerSuggestionsListClass, type ComposerSlashEntry, type ComposerTool } from "./composer-tools";
 import type { InsertComposerCommand } from "./composer-editor-bridge";
 import { bindTopPopupHeight } from "../../lib/popup-height";
-import { ChevronRight, PlugZapIcon } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { groupSkills, skillGroupRepresentative } from "../../lib/skill-groups";
 import { SkillIcon } from "../skills/SkillIcon";
+import { CodexMcpIcon } from "../ui/CodexIcon";
 import { ComposerSlashNavigation } from "./composer-slash-navigation";
 
 // Codex's composer suggestions span their composer anchor and sit 8px above it.
@@ -67,7 +68,7 @@ export const ComposerTriggers: FC<{
     ...(connected && workspacePath ? skills.filter((skill) => skill.enabled !== false).map((skill) => ({ id: `skill:${skill.id}`, label: `/skill:${skill.name}`, description: skill.description, kind: "skill" as const, skill })) : []),
     ...(connected && workspacePath ? mcpServers.filter((server) => mcpAvailable(server) && (server.toolCount ?? 0) > 0).map((server) => ({
       id: `mcp:${server.id}`, label: server.name, description: `${server.toolCount} ${t("mcp.tools")}`,
-      kind: "mcp" as const, serverId: server.id, icon: PlugZapIcon,
+      kind: "mcp" as const, serverId: server.id, icon: CodexMcpIcon,
     })) : []),
     ...(compactTool ? [{ id: "compact", label: `/compact`, description: compactTool.description, kind: "action" as const, tool: compactTool, icon: compactTool.icon }] : []),
   ], [compactTool, connected, mcpServers, skills, t, workspacePath]);
@@ -129,6 +130,9 @@ export const ComposerTriggers: FC<{
           const atOffset = readTriggerOffset?.("@");
           if (tool.id === "attachment" || tool.id === "folder") {
             onToolSelect(tool);
+            if (atOffset !== undefined) setTimeout(() => restoreCursorOffset?.(atOffset), 0);
+          } else if (tool.id === "goal") {
+            onToolSelect(tool, atOffset !== undefined ? { atOffset } : undefined);
             if (atOffset !== undefined) setTimeout(() => restoreCursorOffset?.(atOffset), 0);
           } else {
             setTimeout(() => onToolSelect(tool, atOffset !== undefined ? { atOffset } : undefined), 0);

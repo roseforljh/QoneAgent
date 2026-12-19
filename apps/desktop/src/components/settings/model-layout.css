@@ -1,4 +1,4 @@
-.settings-dialog.is-model-page {
+.settings-dialog.is-model-page:not(.settings-fullscreen-shell) {
   width: min(960px, 100%);
   height: min(680px, calc(100dvh - 48px));
 }
@@ -138,7 +138,7 @@
 .settings-sync-dialog .settings-subdialog-footer { gap: 10px; margin-top: 0; padding-top: 18px; }
 
 @media (max-width: 720px) {
-  .settings-dialog.is-model-page { grid-template-rows: auto minmax(0, 1fr); height: calc(100dvh - 24px); }
+  .settings-dialog.is-model-page:not(.settings-fullscreen-shell) { grid-template-rows: auto minmax(0, 1fr); height: calc(100dvh - 24px); }
 }
 @media (max-width: 480px) {
   .settings-sync-layer { padding: 12px; }

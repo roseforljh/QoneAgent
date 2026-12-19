@@ -1,6 +1,11 @@
+@import "./mention-colors.css";
+
 .q-composer-tools-trigger { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background .14s ease; }
 .q-composer-tools-trigger:hover, .q-composer-tools-trigger[data-popup-open] { background: var(--q-hover); }
 .q-composer-tools-trigger:disabled, .q-composer-tool-option:disabled { opacity: .5; cursor: default; }
+.q-composer-suggestions,
+.q-composer-suggestions:focus,
+.q-composer-suggestions:focus-visible { outline: none; }
 .q-composer-suggestions .q-composer-tool-option { min-height: 36px; border-radius: 12px; padding: 5px 8px; font-size: 12px; line-height: 17px; }
 .q-composer-suggestions .q-composer-tool-option:hover,
 .q-composer-suggestions .q-composer-tool-option[data-highlighted],
@@ -9,21 +14,221 @@
 .q-composer-tool-copy strong { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--foreground); font-size: 12px; font-weight: 400; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .q-composer-tool-copy small { flex: 1; min-width: 0; overflow: hidden; color: var(--muted-foreground); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .q-composer-tool-icon { color: var(--muted-foreground); stroke-width: 1.8; }
+.q-composer-tool-check { flex: none; color: var(--foreground); }
 .q-composer-slash-back { display: flex; align-items: center; gap: 8px; padding: 8px; margin-bottom: 3px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; cursor: pointer; }
 .q-composer-slash-back:hover { color: var(--foreground); }
-.q-composer-tool-chip { display: inline-flex; box-sizing: border-box; max-width: min(18rem, 60vw); height: 22px; align-items: center; justify-content: center; gap: 5px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; vertical-align: middle; user-select: none; }
-.q-composer-tool-chip:has(> .q-composer-tool-chip-icon) { padding-inline: 5px 9px; }
-.q-composer-tool-chip-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; line-height: 1; stroke-width: 1.8; }
-img.q-composer-tool-chip-icon, svg.q-composer-tool-chip-icon { display: block; }
-.q-composer-tool-chip-label { display: block; min-width: 0; overflow: hidden; line-height: 16px; text-overflow: ellipsis; }
-.q-composer-tool-chip[data-tool-id="attachment"] { border-color: rgb(90 169 255 / 25%); background: rgb(90 169 255 / 18%); color: #78bbff; }
-.q-composer-tool-chip[data-tool-id="skills"], .q-composer-tool-chip[data-tool-id="skill"] { border-color: rgb(181 140 255 / 30%); background: rgb(181 140 255 / 18%); color: #c5a5ff; }
-.q-composer-tool-chip[data-tool-id="mcp"] { border-color: rgb(243 164 93 / 25%); background: rgb(243 164 93 / 18%); color: #ffb979; }
-.q-composer-tool-chip[data-tool-id="web-search"] { border-color: rgb(77 201 176 / 25%); background: rgb(77 201 176 / 18%); color: #69d8c1; }
-.q-composer-tool-chip[data-tool-id="goal"] { border-color: rgb(250 204 21 / 30%); background: rgb(250 204 21 / 14%); color: #facc15; }
-:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="attachment"] { color: #1764b0; }
-:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="skills"], :root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="skill"] { color: #7136b8; }
-:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="mcp"] { color: #995114; }
-:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="web-search"] { color: #13745f; }
-:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="goal"] { color: #9a6700; }
-@media (prefers-reduced-motion: reduce) { .q-composer-tool-option { transition: none; } }
+
+/* 对齐 Codex 26.1215 行内提及样式：无框、无彩底胶囊，以 15px 图标 + 3px 间距 + 柔和语义色融入正文。 */
+.q-composer-tool-chip {
+  --q-chip-color: var(--q-mention-color);
+  display: inline-flex;
+  box-sizing: border-box;
+  max-width: min(18rem, 60vw);
+  height: 1.35em;
+  align-items: center;
+  gap: 3px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--q-chip-color);
+  font-size: inherit;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  vertical-align: -0.22em;
+  user-select: none;
+  transition: background-color .14s ease;
+}
+.q-composer-tool-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  line-height: 1;
+  stroke-width: 1.8;
+}
+img.q-composer-tool-chip-icon,
+svg.q-composer-tool-chip-icon { display: block; }
+.q-composer-tool-chip-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+}
+@media (hover: hover) {
+  .q-composer-tool-chip:hover .q-composer-tool-chip-label {
+    text-decoration: underline dashed;
+    text-decoration-thickness: 0.5px;
+    text-underline-offset: 2px;
+  }
+}
+.aui-composer-input [data-lexical-decorator="true"]:focus-within .q-composer-tool-chip {
+  background: color-mix(in srgb, var(--q-chip-color) 14%, transparent);
+}
+.q-composer-tool-chip[data-tool-id="skills"],
+.q-composer-tool-chip[data-tool-id="skill"] { --q-chip-color: #ad7bf9; }
+.q-composer-tool-chip[data-tool-id="mcp"],
+.q-composer-tool-chip[data-tool-id="attachment"],
+.q-composer-tool-chip[data-tool-id="web-search"] { --q-chip-color: var(--q-mention-color); }
+.q-composer-tool-chip[data-tool-id="goal"] { --q-chip-color: #e8b85d; }
+:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="skills"],
+:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="skill"] { --q-chip-color: #924ff7; }
+:root:not([data-theme="dark"]) .q-composer-tool-chip[data-tool-id="goal"] { --q-chip-color: #b4690e; }
+
+/* 用户消息气泡内（含紫/蓝/橙等主题强调色气泡）：对齐 Codex [data-user-message] 覆盖规则，跟随气泡文字色并配通透微底。 */
+.q-user-message-bubble .q-composer-tool-chip,
+:root:not([data-theme="dark"]) .q-user-message-bubble .q-composer-tool-chip {
+  --q-chip-color: currentColor;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: currentColor;
+}
+.q-user-message-bubble .q-composer-tool-chip:hover {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.q-user-message-bubble .q-composer-tool-chip-icon {
+  opacity: 0.92;
+}
+.q-user-message-bubble .q-composer-tool-chip span.q-composer-tool-chip-icon {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  color: currentColor;
+}
+
+/* 对齐 Codex 26.1215 底部 ghostActive 模式胶囊：28px 高度、无边框、低透明柔和底色。 */
+.q-composer-mode-pill {
+  --q-mode-accent: var(--q-mention-color);
+  display: inline-flex;
+  height: 28px;
+  min-width: 0;
+  max-width: min(190px, 100%);
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--q-mode-accent) 12%, transparent);
+  color: var(--q-mode-accent);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color .15s ease, color .15s ease;
+}
+.q-composer-mode-pill:hover,
+.q-composer-mode-pill:focus-visible {
+  background: color-mix(in srgb, var(--q-mode-accent) 19%, transparent);
+}
+.q-composer-mode-pill:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.q-composer-goal-mode {
+  --q-mode-accent: #e8b85d;
+}
+:root:not([data-theme="dark"]) .q-composer-goal-mode {
+  --q-mode-accent: #b4690e;
+  background: color-mix(in srgb, var(--q-mode-accent) 10%, transparent);
+}
+:root:not([data-theme="dark"]) .q-composer-goal-mode:hover,
+:root:not([data-theme="dark"]) .q-composer-goal-mode:focus-visible {
+  background: color-mix(in srgb, var(--q-mode-accent) 16%, transparent);
+}
+.q-composer-mode-pill-icon {
+  position: relative;
+  display: inline-grid;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  place-items: center;
+}
+.q-composer-mode-pill-glyph,
+.q-composer-mode-pill-close {
+  grid-area: 1 / 1;
+  transition: opacity .14s ease, transform .14s ease;
+}
+.q-composer-mode-pill-close {
+  opacity: 0;
+  transform: scale(0.8);
+}
+.q-composer-goal-mode:is(:hover, :focus-visible) .q-composer-mode-pill-glyph {
+  opacity: 0;
+  transform: scale(0.8);
+}
+.q-composer-goal-mode:is(:hover, :focus-visible) .q-composer-mode-pill-close {
+  opacity: 1;
+  transform: scale(1);
+}
+.q-composer-mode-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.q-composer-servers {
+  padding: 0 5px 0 9px;
+  gap: 2px;
+  cursor: default;
+}
+.q-composer-servers-trigger {
+  display: inline-flex;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.q-composer-servers-count {
+  flex: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.q-composer-servers-clear {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  transition: opacity .14s ease, background-color .14s ease;
+}
+.q-composer-servers:is(:hover, :focus-within) .q-composer-servers-clear {
+  opacity: 0.9;
+}
+.q-composer-servers-clear:hover,
+.q-composer-servers-clear:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.q-composer-servers-trigger:focus-visible,
+.q-composer-servers-clear:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .q-composer-tool-option,
+  .q-composer-tool-chip,
+  .q-composer-mode-pill,
+  .q-composer-mode-pill-glyph,
+  .q-composer-mode-pill-close,
+  .q-composer-servers-clear { transition: none; }
+}

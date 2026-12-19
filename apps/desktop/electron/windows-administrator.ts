@@ -48,8 +48,10 @@ $process = [Diagnostics.Process]::Start($start)
 $process.Dispose()
 `;
   // The middle-integrity launcher's command line must not contain the pipe secret.
+  // Start-Process's own -WindowStyle hides the console from creation; PowerShell's
+  // -WindowStyle argument only hides it after startup, so a terminal window flashes.
   const script = "$ErrorActionPreference = 'Stop'; $worker = [Console]::In.ReadToEnd(); "
-    + `Start-Process -FilePath (${literal(windowsPowerShellPath())}) -WorkingDirectory (${literal(path.dirname(executable))}) `
+    + `Start-Process -FilePath (${literal(windowsPowerShellPath())}) -WorkingDirectory (${literal(path.dirname(executable))}) -WindowStyle Hidden `
     + `-ArgumentList ('-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + $worker) -Verb RunAs`;
   return { args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(script)], input: encoded(workerScript) };
 }

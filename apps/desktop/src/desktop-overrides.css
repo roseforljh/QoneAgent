@@ -787,3 +787,26 @@ body {
 .settings-mcp-quick-fields input { height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); transition: border-color .15s ease; }
 .settings-mcp-quick-fields label:not(.is-complete) input { border-color: color-mix(in srgb, var(--destructive) 45%, var(--border)); }
 .settings-mcp-quick-fields input:focus { border-color: var(--ring); }
+
+/* 全局消除弹窗、菜单、浮层、列表、终端、分组与 tabindex=-1 容器获得焦点时的浏览器默认白框；
+   使用零特异性 :where(...) 仅覆盖 UA 默认轮廓，不覆盖组件显式声明的键盘焦点样式。 */
+:where(
+  [role="dialog"],
+  [role="alertdialog"],
+  [role="menu"],
+  [role="menubar"],
+  [role="listbox"],
+  [role="toolbar"],
+  [role="tabpanel"],
+  [role="tooltip"],
+  [role="application"],
+  [role="group"],
+  [data-radix-popper-content-wrapper] > *,
+  [data-base-ui-focusable],
+  [tabindex="-1"]
+):where(:focus, :focus-visible) {
+  outline: none;
+}
+:where([tabindex="0"]):where(:focus:not(:focus-visible)) {
+  outline: none;
+}

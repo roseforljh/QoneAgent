@@ -65,6 +65,7 @@ import type { AntigravityAcpRuntime, AntigravityRuntimeHooks } from "./antigravi
 import { createAntigravityCodemodeTool } from "./antigravity/codemode-bridge.js";
 import { formatDeferredToolCatalog } from "./antigravity/deferred-tools.js";
 import { readGlobalInstructions } from "./global-instructions.js";
+import { withCurrentPath } from "./tool-path.js";
 
 const log = createLogger("pi-adapter");
 /** Pi's default retry settings (settings.retry), applied to background completions. */
@@ -817,7 +818,7 @@ export class PiAdapter {
       // become visible as garbled characters instead of colors.
       spawnHook: ({ command, env, ...context }) => ({
         ...context,
-        env: { ...env, ...this.hooks.secrets?.env(eventSessionId) },
+        env: withCurrentPath({ ...env, ...this.hooks.secrets?.env(eventSessionId) }),
         command: "try { $PSStyle.OutputRendering = 'PlainText' } catch {}\n" + command,
       }),
     });

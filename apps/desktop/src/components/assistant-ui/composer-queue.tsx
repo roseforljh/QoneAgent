@@ -14,9 +14,13 @@ import { sessionStore } from "../../lib/session-execution-state";
 import { localizeError } from "../../lib/error-localization";
 import { useAttachmentPreviewSrc } from "../../hooks/use-attachment-src";
 import { getDraftComposer } from "../../lib/composer-draft-runtime";
+import { clearComposerGoalMode } from "../../lib/composer-goal-mode";
+import { clearComposerQuotes } from "../../lib/composer-quotes";
 import { getQoneMessageQueue } from "../../lib/qone-message-queue";
 import { beginQueueComposerEdit } from "../../lib/queue-composer-edit";
 import { decodeMcpServerId, plainPromptText, splitPromptChips } from "../../lib/composer-command";
+import { inlineQuoteLabel } from "../../lib/inline-quote";
+import { messageQuote } from "../../lib/message-quote";
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
 import { useStore } from "../../store";
@@ -53,12 +57,15 @@ function QueueItemRow({ itemId, queueItem, message, steering = false, editing = 
   });
   const mcpServers = useStore((state) => state.mcpServers);
   const attachmentSummary = message?.attachments?.map((attachment) => attachment.name).join(", ") ?? "";
+  const quote = message ? messageQuote(message) : undefined;
   const segments = useMemo(() => splitPromptChips(queueItem.prompt), [queueItem.prompt]);
-  const title = plainPromptText(queueItem.prompt, (chip) => {
+  const promptTitle = plainPromptText(queueItem.prompt, (chip) => {
     if (chip.directiveType !== "qone-command" || !chip.directiveId.startsWith("mcp:")) return undefined;
     const serverId = decodeMcpServerId(chip.directiveId.slice(4));
     return mcpServers.find((server) => server.id === serverId)?.name ?? serverId;
-  }) || attachmentSummary;
+  });
+  const quoteTitle = quote ? `“${inlineQuoteLabel(quote.text)}”` : "";
+  const title = [quoteTitle, promptTitle].filter(Boolean).join(" ") || attachmentSummary;
   const removeButton = <TooltipIconButton
     tooltip={t("chat.queueRemove")}
     disabled={steering}
@@ -79,11 +86,12 @@ function QueueItemRow({ itemId, queueItem, message, steering = false, editing = 
       <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden py-0.5 leading-6">
         {previewSrc && <img src={previewSrc} alt={image?.name || t("attachment.imageAlt")} draggable={false} className="size-6 shrink-0 rounded border border-border object-cover" />}
         <span className="min-w-0 flex-1 truncate select-none">
+          {quote && <><InlineQuoteChip text={quote.text} />{segments.length > 0 ? " " : ""}</>}
           {segments.length > 0 ? segments.map((segment, index) => {
             if (segment.kind === "text") return <Fragment key={index}>{segment.text}</Fragment>;
             if (segment.kind === "quote") return <InlineQuoteChip key={index} text={segment.text} />;
             return <ComposerToolChip key={index} directiveId={segment.directiveId} directiveType={segment.directiveType} label={segment.label} />;
-          }) : attachmentSummary}
+          }) : !quote ? attachmentSummary : null}
         </span>
       </div>
     </div>
@@ -153,6 +161,8 @@ export function ComposerQueue({ sessionId: ownerSessionId, allowSideChat = true 
         const localId = queue?.getLocalId(recovery.id);
         if (!queue || !localId) return;
         queue.remove(localId);
+        clearComposerGoalMode(sessionId);
+        clearComposerQuotes(sessionId);
         sessionStore(useStore, sessionId).setState({ editingQueueItem: undefined });
         void aui.composer().reset();
       });
@@ -207,7 +217,7 @@ export function ComposerQueue({ sessionId: ownerSessionId, allowSideChat = true 
                 }
                 const thread = aui.thread().__internal_getRuntime?.();
                 if (!thread) return;
-                const editing = beginQueueComposerEdit(queue, queueItem.id, getDraftComposer({ thread }));
+                const editing = beginQueueComposerEdit(queue, queueItem.id, getDraftComposer({ thread }), sessionId);
                 if (editing) sessionStore(useStore, sessionId).setState({ editingQueueItem: editing });
               }}
               onOpenSideChat={allowSideChat && sessionId ? () => {

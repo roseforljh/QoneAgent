@@ -106,3 +106,16 @@ test("a sent user bubble renders leading skill, mcp, and goal chips instead of r
   expect(markup).not.toContain(":qone-command[");
   expect(markup).not.toContain("qone-chip:");
 });
+
+test("legacy leading inline quotes lift above the user bubble as a Codex annotation pill", () => {
+  const text = `${serializeInlineQuote("设置界面里的技能列表还不显示")} 缺依赖的话给个按钮`;
+  const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[
+    { id: "legacy-leading", role: "user", content: [{ type: "text", text }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },
+  ]}>
+    <ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage }} /></ThreadPrimitive.Viewport>
+  </ReadonlyThreadProvider>);
+  expect(markup).toContain("q-message-annotation");
+  expect(markup).toContain("设置界面里的技能列表还不显示");
+  expect(markup).toContain("缺依赖的话给个按钮");
+  expect(markup).not.toContain("q-inline-quote");
+});

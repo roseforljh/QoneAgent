@@ -317,7 +317,7 @@ export function GitView({ tabId, workspaceId, refreshNonce }: { tabId: string; w
               path={resolveFileReferencePath(selected, workspacePath)}
               relativePath={selected}
             >
-              <div tabIndex={0} className="min-w-full">
+              <div tabIndex={0} className="min-w-full outline-none">
                 <DiffViewer patch={diff} language={languageForPath(selected)} showIcon showStats size="default" className="min-w-full" />
               </div>
             </CodeContextMenu>

@@ -27,3 +27,7 @@
 @keyframes skill-package-overlay-in { from { opacity: 0; } }
 @keyframes skill-package-dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)) scale(.985); } }
 @media (prefers-reduced-motion: reduce) { .settings-skill-package-overlay, .settings-skill-package-dialog { animation: none; } }
+.settings-skill-deps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--q-hover); color: var(--muted-foreground); font-size: var(--q-text-xs); }
+.settings-skill-deps > p:first-child { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 160px; margin: 0; }
+.settings-skill-deps-actions { display: flex; gap: 6px; }
+.settings-skill-deps > .settings-skill-error { flex-basis: 100%; margin: 0; white-space: pre-line; }

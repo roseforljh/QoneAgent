@@ -6,6 +6,9 @@ import plus from "../../assets/codex-icons/plus-md-light-16.svg";
 import terminal from "../../assets/codex-icons/terminal-light-16.svg";
 import desktop from "../../assets/codex-icons/desktop-light-16.svg";
 import folder from "../../assets/codex-icons/folder-light-16.svg";
+import mcp from "../../assets/codex-icons/mcp-light-16.svg";
+import xmark from "../../assets/codex-icons/xmark-md-light-16.svg";
+import checkmark from "../../assets/codex-icons/checkmark-md-light-16.svg";
 
 type CodexIconProps = HTMLAttributes<HTMLSpanElement> & { src: string };
 
@@ -61,4 +64,16 @@ export function CodexServerIcon(props: Omit<CodexIconProps, "src">) {
 
 export function CodexFolderIcon(props: Omit<CodexIconProps, "src">) {
   return <CodexIcon src={folder} {...props} />;
+}
+
+export function CodexMcpIcon(props: Omit<CodexIconProps, "src">) {
+  return <CodexIcon src={mcp} {...props} />;
+}
+
+export function CodexXmarkIcon(props: Omit<CodexIconProps, "src">) {
+  return <CodexIcon src={xmark} {...props} />;
+}
+
+export function CodexCheckIcon(props: Omit<CodexIconProps, "src">) {
+  return <CodexIcon src={checkmark} {...props} />;
 }
