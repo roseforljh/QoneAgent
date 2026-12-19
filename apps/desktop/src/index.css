@@ -302,6 +302,15 @@ html[data-native-underlay] #root { background: var(--background); }
 .q-sidebar .q-sidebar-session-row[data-active] {
   background: var(--q-sidebar-selected-bg);
 }
+.q-sidebar .q-sidebar-session-row[data-located] {
+  animation: q-sidebar-located 1.6s ease-out;
+}
+@keyframes q-sidebar-located {
+  0%, 35% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent); background: color-mix(in srgb, var(--primary) 14%, var(--q-sidebar)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .q-sidebar .q-sidebar-session-row[data-located] { animation-duration: .01s; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent); }
+}
 .q-sidebar .q-sidebar-session-row[data-active] .q-sidebar-session-trigger {
   font-weight: var(--q-weight-medium);
 }

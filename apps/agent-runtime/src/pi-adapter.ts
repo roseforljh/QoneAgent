@@ -669,7 +669,7 @@ export class PiAdapter {
 
   /** Tool-free calls never inherit the main conversation's cache key, system prompt or thinking override. */
   async completeText(modelId: string | undefined, preferredModel: string | undefined, systemPrompt: string, prompt: string,
-    maxTokens: number, signal: AbortSignal, options?: { task: "memory" | "title"; thinking?: RunThinkingLevel; shrink?: (fraction: number) => string }): Promise<{ text: string; tokens: number }> {
+    maxTokens: number, signal: AbortSignal, options?: { task: "memory" | "title" | "dictation"; thinking?: RunThinkingLevel; shrink?: (fraction: number) => string }): Promise<{ text: string; tokens: number }> {
     await this.modelConfigurationQueue;
     signal.throwIfAborted();
     const runtime = await this.ensureModelRuntime();
@@ -680,7 +680,7 @@ export class PiAdapter {
       : models.find(config => config.id === preferredModel || `${config.provider}/${config.model}` === preferred) ?? models[0];
     const model = configured && runtime.getModel(configured.provider, configured.model);
     if (!model || !configured) throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for background tasks");
-    const title = options?.task === "title";
+    const title = options?.task === "title", quick = Boolean(options && options.task !== "memory");
     const local = model.provider === LOCAL_LLM_PROVIDER_ID;
     const effort = options?.thinking && normalizeThinkingLevelForApi(options.thinking, configured.config.apiType as ProviderApiType);
     const reasoning = model.reasoning && effort && effort !== "none" ? effort : undefined;
@@ -695,13 +695,13 @@ export class PiAdapter {
     let cache: CacheObservation = "unknown";
     const request = () => runtime.completeSimple(model, {
       systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-    }, { ...requestOptions, signal: AbortSignal.any([signal, AbortSignal.timeout(local ? 180_000 : title ? 20_000 : 90_000)]),
+    }, { ...requestOptions, signal: AbortSignal.any([signal, AbortSignal.timeout(local ? 180_000 : quick ? 20_000 : 90_000)]),
       onProviderStreamEvent: data => { if (cache === "unknown" && cacheReportedIn(String(model.api), data)) cache = "reported"; },
     });
-    const response = title ? await request() : await retryAssistantCall(request, BACKGROUND_RETRY, signal);
+    const response = quick ? await request() : await retryAssistantCall(request, BACKGROUND_RETRY, signal);
     try {
       const usage = usageFromResponse(model, response.usage, cache);
-      if (usage) this.hooks.usageObserved?.(undefined, usage, title ? "other" : "memory");
+      if (usage) this.hooks.usageObserved?.(undefined, usage, quick ? "other" : "memory");
     } catch { /* Telemetry must never break background work. */ }
     if (response.stopReason === "error" || response.stopReason === "aborted") throw new Error(response.errorMessage || "model request failed");
     return { text: extractTextContent(response), tokens: response.usage.totalTokens || response.usage.input + response.usage.output };

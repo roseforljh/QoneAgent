@@ -1,6 +1,7 @@
 import { defaultRangeExtractor, observeElementOffset, useVirtualizer } from "@tanstack/react-virtual";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RECENT_SIDEBAR_SESSION_LIMIT } from "../../lib/sidebar-sessions";
+import { freshLocateTarget, useSidebarLocate } from "../../lib/sidebar-locate";
 
 // Keep short lists in normal flow (including the 50-row static popover).
 export const SIDEBAR_WINDOW_THRESHOLD = 50;
@@ -67,6 +68,18 @@ export function SidebarWindow({ count, itemKey, children, popover, measure }: Si
       return indices;
     },
   });
+  // A located chat may sit outside the rendered window; bring its row (or its project) into range first.
+  const locateTarget = useSidebarLocate((s) => s.target);
+  useEffect(() => {
+    if (popover || !freshLocateTarget(locateTarget)) return;
+    const keys = [locateTarget.sessionId, `session:${locateTarget.sessionId}`, locateTarget.workspaceId && `workspace:${locateTarget.workspaceId}`];
+    for (const key of keys) {
+      if (!key) continue;
+      for (let index = 0; index < count; index++) {
+        if (itemKey(index) === key) { virtualizer.scrollToIndex(index, { align: "center" }); return; }
+      }
+    }
+  }, [locateTarget]);
   return <div ref={container} className="relative shrink-0" style={{ height: virtualizer.getTotalSize() }}>
     {virtualizer.getVirtualItems().map(({ key, index, start }) => {
       const hold = () => setHeld((previous) => previous?.key === key ? previous : { key: String(key), index });

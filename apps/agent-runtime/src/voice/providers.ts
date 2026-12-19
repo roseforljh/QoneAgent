@@ -78,6 +78,14 @@ async function readErrorBody(response: Response): Promise<string> {
   return `HTTP ${response.status}: ${raw.trim().slice(0, 280)}`;
 }
 
+/** The hotword field as a term list, or undefined when the user wrote a sentence (kept as free-form context). */
+function promptTerms(prompt: string | undefined) {
+  const text = prompt?.trim();
+  if (!text || /[。！？!?:：]/.test(text)) return undefined;
+  const terms = text.split(/[,，、;；\n]+/).map((term) => term.trim()).filter(Boolean);
+  return terms.length && terms.every((term) => [...term].length <= 16) ? terms : undefined;
+}
+
 async function transcribeOpenAiCompatible(options: TranscribeCloudOptions): Promise<string> {
   const { profile, audioBuffer, mimeType, apiKey, signal } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -111,14 +119,17 @@ async function transcribeOpenAiCompatible(options: TranscribeCloudOptions): Prom
       }
     }
   } else {
-    if (lang) form.set("language", lang);
+    // gpt-transcribe takes languages[] and keywords[], and returns json only.
+    const gptTranscribe = /^gpt-transcribe/i.test(profile.model.trim());
+    if (lang) form.set(gptTranscribe ? "languages[]" : "language", lang);
     if (prompt) form.set("prompt", prompt);
+    if (gptTranscribe) for (const term of promptTerms(prompt) ?? []) form.append("keywords[]", term);
     if (typeof params.temperature === "number" && Number.isFinite(params.temperature)) {
       form.set("temperature", String(params.temperature));
     }
     const isGpt4oTranscribe = /gpt-4o.*transcribe/i.test(profile.model);
     const requestedFormat = params.responseFormat;
-    if (requestedFormat) {
+    if (requestedFormat && !gptTranscribe) {
       form.set("response_format", isGpt4oTranscribe && requestedFormat === "verbose_json" ? "json" : requestedFormat);
     }
   }
@@ -204,11 +215,22 @@ async function transcribeDashScope(options: TranscribeCloudOptions): Promise<str
   return "";
 }
 
+/** Term lists become direct hotwords; a sentence is sent as scene context (both capped by Volcengine at 500 tokens). */
+function volcengineContext(prompt: string | undefined) {
+  const text = prompt?.trim();
+  if (!text) return undefined;
+  const terms = promptTerms(text);
+  return JSON.stringify(terms ? { hotwords: terms.map((word) => ({ word })) } : { context_type: "dialog_ctx", context_data: [{ text }] });
+}
+
 async function transcribeVolcengine(options: TranscribeCloudOptions): Promise<string> {
   const { profile, audioBuffer, apiKey, appKey, signal } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
-  if (!apiKey?.trim()) throw new Error("请先配置火山引擎 Access Key（Token）");
-  if (!appKey?.trim()) throw new Error("请先配置火山引擎 App Key（App ID）");
+  if (!apiKey?.trim()) throw new Error("请先配置豆包语音 API Key（新版控制台）或 Access Token（旧版控制台）");
+  // New-console API Keys authenticate alone; App ID + Access Token remain for old-console apps.
+  const auth: Record<string, string> = appKey?.trim()
+    ? { "X-Api-App-Key": appKey.trim(), "X-Api-Access-Key": apiKey.trim() }
+    : { "X-Api-Key": apiKey.trim() };
   const endpoint = trimBaseUrl(profile.baseUrl) || "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
   const resourceId = profile.params?.resourceId?.trim() || "volc.bigasr.auc_turbo";
   const requestBody: Record<string, unknown> = {
@@ -216,6 +238,8 @@ async function transcribeVolcengine(options: TranscribeCloudOptions): Promise<st
     enable_itn: profile.params?.enableItn ?? true,
     enable_punc: true,
   };
+  const corpus = volcengineContext(options.prompt);
+  if (corpus) requestBody.corpus = { context: corpus };
   for (const [k, v] of Object.entries(profile.params?.extraParams ?? {})) {
     if (k.trim() && v !== "") requestBody[k.trim()] = v;
   }
@@ -235,8 +259,7 @@ async function transcribeVolcengine(options: TranscribeCloudOptions): Promise<st
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Api-App-Key": appKey.trim(),
-      "X-Api-Access-Key": apiKey.trim(),
+      ...auth,
       "X-Api-Resource-Id": resourceId,
       "X-Api-Request-Id": crypto.randomUUID(),
       "X-Api-Sequence": "-1",
@@ -247,9 +270,15 @@ async function transcribeVolcengine(options: TranscribeCloudOptions): Promise<st
   });
   const apiCode = response.headers.get("x-api-status-code");
   const apiMessage = response.headers.get("x-api-message");
-  if (!response.ok) throw new Error(apiMessage ? `HTTP ${response.status} (${apiCode ?? ""}): ${apiMessage}` : await readErrorBody(response));
+  // Observed codes: 45000010 = key rejected; 45000030 = valid key without the flash service enabled in its project.
+  const notGranted = apiCode === "45000030" || /not granted/i.test(apiMessage ?? "");
+  const hint = apiCode === "45000010"
+    ? "。请从豆包语音新版控制台「API Key 管理」复制 Key（火山方舟的 Key 不通用），并清空 App ID；旧版应用需同时填 App ID 和 Access Token"
+    : notGranted || response.status === 401 || response.status === 403
+      ? "。请确认在同一项目的「开通管理」里开通了「录音文件识别大模型-极速版」，且 API Key 属于该项目" : "";
+  if (!response.ok) throw new Error(`${apiMessage ? `HTTP ${response.status} (${apiCode ?? ""}): ${apiMessage}` : await readErrorBody(response)}${hint}`);
   if (apiCode && apiCode !== "20000000") {
-    throw new Error(`火山引擎语音识别失败 (${apiCode}): ${apiMessage || "请检查 App Key / Access Key 与资源 ID"}`);
+    throw new Error(`豆包语音识别失败 (${apiCode}): ${apiMessage || "请检查 API Key 与资源 ID"}${hint}`);
   }
   const data = await response.json() as { result?: { text?: string } };
   return typeof data.result?.text === "string" ? data.result.text.trim() : "";
@@ -302,7 +331,7 @@ async function transcribeElevenLabs(options: TranscribeCloudOptions): Promise<st
   const endpoint = /\/speech-to-text$/i.test(base) ? base : `${base}/speech-to-text`;
   const form = new FormData();
   form.set("file", new Blob([new Uint8Array(audioBuffer)], { type: mimeType || "audio/wav" }), `audio.${fileExtForMime(mimeType)}`);
-  form.set("model_id", profile.model.trim() || "scribe_v2");
+  form.set("model_id", profile.model.trim() || "scribe_v3");
   const lang = normalizeLanguage(options.language);
   if (lang) form.set("language_code", lang);
   if (profile.params?.diarize) form.set("diarize", "true");
@@ -332,42 +361,47 @@ async function transcribeGemini(options: TranscribeCloudOptions): Promise<string
   const fetchImpl = options.fetchImpl ?? fetch;
   if (!apiKey?.trim()) throw new Error("请先配置 Google Gemini API Key");
   const base = trimBaseUrl(profile.baseUrl) || "https://generativelanguage.googleapis.com/v1beta";
-  const model = profile.model.trim() || "gemini-2.5-flash";
+  const model = profile.model.trim() || "gemini-transcribe-1";
   const endpoint = base.includes(":generateContent")
     ? base
     : `${base}/models/${encodeURIComponent(model)}:generateContent`;
   const lang = normalizeLanguage(options.language);
+  const audio = { inline_data: { mime_type: mimeType || "audio/wav", data: audioBuffer.toString("base64") } };
   const instructionParts = [
     "Transcribe the user's speech accurately and verbatim. Output ONLY the transcribed text without quotes, explanations, timestamps, or prefixes. If the audio contains no speech, output an empty string.",
   ];
   if (lang) instructionParts.push(`Primary language: ${lang}.`);
   if (options.prompt?.trim()) instructionParts.push(`Context / terms hint: ${options.prompt.trim()}`);
-
-  const body: Record<string, unknown> = {
-    contents: [
-      {
-        role: "user",
-        parts: [
-          { inline_data: { mime_type: mimeType || "audio/wav", data: audioBuffer.toString("base64") } },
-          { text: instructionParts.join(" ") },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: typeof profile.params?.temperature === "number" ? profile.params.temperature : 0,
-    },
+  const promptBody = {
+    contents: [{ role: "user", parts: [audio, { text: instructionParts.join(" ") }] }],
+    generationConfig: { temperature: typeof profile.params?.temperature === "number" ? profile.params.temperature : 0 },
   };
+  // Dedicated transcription models take a transcription config instead of instructions. SMART adds
+  // dictation punctuation and formatting; the vocabulary carries the hotword list.
+  const terms = promptTerms(options.prompt);
+  const bodies = /transcribe/i.test(model) ? [{
+    contents: [{ role: "user", parts: [audio] }],
+    generationConfig: { audioTranscriptionConfig: {
+      mode: "SMART", ...(lang ? { languageCodes: [toBcp47(lang)] } : {}), ...(terms ? { customVocabulary: terms } : {}),
+    } },
+  }, promptBody] : [promptBody];
 
-  const response = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey.trim(),
-      ...customHeaders(profile),
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
+  let response!: Response;
+  for (const [index, body] of bodies.entries()) {
+    response = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey.trim(),
+        ...customHeaders(profile),
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    // A rejected transcription config (older API surface) falls back to the instruction request once.
+    if (response.status !== 400 || index === bodies.length - 1) break;
+    await response.body?.cancel();
+  }
   if (!response.ok) throw new Error(await readErrorBody(response));
   const data = await response.json() as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;

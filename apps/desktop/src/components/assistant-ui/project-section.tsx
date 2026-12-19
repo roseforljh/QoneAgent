@@ -22,10 +22,11 @@ import { ServerPickerDialog } from "./server-picker-dialog";
 import { MeasuredCollapse } from "./elements/measured-collapse";
 import { SidebarWindow, SIDEBAR_WINDOW_THRESHOLD } from "./sidebar-window";
 import { cancelSessionPrefetch, prefetchSessionSnapshot } from "../../lib/session-prefetch";
+import { DEFAULT_EXPANDED_SECTIONS, freshLocateTarget, locateSidebarSession, useSidebarLocate } from "../../lib/sidebar-locate";
 
 const rowButtonClass = "text-foreground/95 group-hover:text-foreground flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-start outline-none transition-colors";
 
-const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "off"; accessory?: ReactNode }> = memo(({ session, dragGroup, fade, accessory }) => {
+const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "off"; accessory?: ReactNode; locatable?: boolean }> = memo(({ session, dragGroup, fade, accessory, locatable }) => {
   const { t } = useLocale();
   // 仅订阅自身选中态布尔值，避免切换会话时触发全部侧栏会话行 O(N) 重渲染。
   const active = useSidebarRows((s) => s.currentSessionId === session.id);
@@ -63,7 +64,7 @@ const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "
       onDelete={deleteChat}
       disabled={renaming}
     >
-    <motion.div layout="position" data-active={active || undefined} data-fade={fade}
+    <motion.div layout="position" data-active={active || undefined} data-fade={fade} data-sidebar-session-id={session.id}
       data-sidebar-drag-id={renaming || !dragGroup ? undefined : session.id} data-sidebar-drag-kind="session" data-sidebar-drag-group={dragGroup}
       className={cn("q-sidebar-session-row group relative flex h-[30px] items-center rounded-[10px]", renaming && "bg-muted")}>
       {renaming ? (
@@ -85,7 +86,7 @@ const SessionRow: FC<{ session: SessionInfo; dragGroup?: string; fade?: "on" | "
       )}
       {!renaming && accessory}
       {!renaming && (
-        <SidebarSessionActions pinned={priority} onTogglePinned={togglePinned}
+        <SidebarSessionActions pinned={priority} onTogglePinned={togglePinned} onLocate={locatable ? () => locateSidebarSession(session) : undefined}
           status={isRunning ? <MorphingSpinner className="size-3.5" /> : isCompleted ? <SessionCompletionDot /> : isBusy ? <MorphingSpinner className="size-3.5" label={t("chat.generatingTitle")} /> : undefined}>
           <SidebarEntityMenu pinned={priority} onTogglePinned={togglePinned} onRename={() => setRenaming(true)}
             onDelete={deleteChat} ariaLabel={t("sidebar.chatOptions")} />
@@ -113,6 +114,14 @@ function OlderSessions({ sessions, start, lifted, dragGroup, toggle }: {
 export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[]; openHistories?: Set<string> }> = ({ workspaceId, sessions, openHistories }) => {
   const { t } = useLocale();
   const [showAll, setShowAll] = useState(() => openHistories?.has(workspaceId) ?? false);
+  const locateTarget = useSidebarLocate((s) => s.target);
+  useEffect(() => {
+    if (showAll || !freshLocateTarget(locateTarget)) return;
+    if (sessions.findIndex((session) => session.id === locateTarget.sessionId) >= PROJECT_SESSION_PREVIEW) {
+      openHistories?.add(workspaceId);
+      setShowAll(true);
+    }
+  }, [locateTarget]);
   const itemKey = useCallback((index: number) => sessions[index].id, [sessions]);
   const toggleHistory = () => {
     if (showAll) openHistories?.delete(workspaceId);
@@ -265,8 +274,6 @@ const ProjectRow: FC<{ workspace: WorkspaceInfo; sessions: SessionInfo[]; openHi
   before.sessions.length === after.sessions.length && before.sessions.every((item, index) => item === after.sessions[index])
 )));
 
-const DEFAULT_EXPANDED_SECTIONS = ["pinned", "recent", "projects", "chats"];
-
 interface ProjectGroupProps {
   /** Omitted for activity-ordered lists that cannot be rearranged. */
   dragGroup?: string;
@@ -276,13 +283,15 @@ interface ProjectGroupProps {
   emptyText: string;
   leadingSessions?: SessionInfo[];
   actions?: ReactNode;
+  /** Rows repeat chats that live elsewhere, so they offer "locate" instead of "pin". */
+  locatable?: boolean;
   /** Replaces the default session and project rows. */
   children?: ReactNode;
 }
 
 const EMPTY_SESSIONS: SessionInfo[] = [];
 
-function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_SESSIONS, dragGroup }: Pick<ProjectGroupProps, "workspaces" | "sessionsByWorkspace" | "leadingSessions" | "dragGroup">) {
+function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_SESSIONS, dragGroup, locatable }: Pick<ProjectGroupProps, "workspaces" | "sessionsByWorkspace" | "leadingSessions" | "dragGroup" | "locatable">) {
   const count = leadingSessions.length + workspaces.length;
   // Scrolling a project out of the window must not reset its expanded history.
   const openHistories = useRef(new Set<string>());
@@ -290,24 +299,24 @@ function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_
     ? `session:${leadingSessions[index].id}` : `workspace:${workspaces[index - leadingSessions.length].id}`, [leadingSessions, workspaces]);
   if (count > SIDEBAR_WINDOW_THRESHOLD) {
     return <SidebarWindow measure count={count} itemKey={itemKey}>{(index) => {
-      if (index < leadingSessions.length) return <SessionRow session={leadingSessions[index]} dragGroup={dragGroup} />;
+      if (index < leadingSessions.length) return <SessionRow session={leadingSessions[index]} dragGroup={dragGroup} locatable={locatable} />;
       const workspace = workspaces[index - leadingSessions.length];
       return <ProjectRow workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? EMPTY_SESSIONS} openHistories={openHistories.current} />;
     }}</SidebarWindow>;
   }
   return <AnimatePresence initial={false} mode="popLayout">
-    {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} />)}
+    {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} locatable={locatable} />)}
     {workspaces.map((workspace) => <ProjectRow key={workspace.id} workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? EMPTY_SESSIONS} />)}
   </AnimatePresence>;
 }
 
-const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = EMPTY_SESSIONS, actions, children }) => {
+const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = EMPTY_SESSIONS, actions, locatable, children }) => {
   const expandedSectionIds = useSidebarPreferences((s) => s.expandedSectionIds);
   const expandedStateInitialized = useSidebarPreferences((s) => s.sectionExpandedStateInitialized);
   const setSectionExpanded = useSidebarPreferences((s) => s.setSectionExpanded);
   const open = expandedStateInitialized ? expandedSectionIds.includes(sectionId) : true;
   return (
-    <div>
+    <div data-sidebar-section={sectionId}>
       <div className="q-sidebar-section-row group/section relative flex h-7 items-center">
         <button type="button" className="q-sidebar-section-label text-muted-foreground hover:text-foreground flex min-w-0 flex-1 items-center gap-1 px-1.5 text-sm font-semibold transition-colors"
           onClick={() => setSectionExpanded(sectionId, !open, DEFAULT_EXPANDED_SECTIONS)} aria-expanded={open}>
@@ -321,7 +330,7 @@ const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="flex flex-col gap-0.5 pb-1">
               {children ?? <>
-              <ProjectRows workspaces={workspaces} sessionsByWorkspace={sessionsByWorkspace} leadingSessions={leadingSessions} dragGroup={dragGroup} />
+              <ProjectRows workspaces={workspaces} sessionsByWorkspace={sessionsByWorkspace} leadingSessions={leadingSessions} dragGroup={dragGroup} locatable={locatable} />
               {workspaces.length === 0 && leadingSessions.length === 0 && <p className="q-sidebar-empty text-muted-foreground px-2.5 py-1 text-xs">{emptyText}</p>}
               </>}
             </div>
@@ -366,7 +375,7 @@ export const ProjectSection: FC = () => {
       )}
       {recent.length > 0 && (
         <ProjectGroup sectionId="recent" label={t("sidebar.recentSection")} workspaces={[]}
-          sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={recent} emptyText="" />
+          sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={recent} emptyText="" locatable />
       )}
       {(chats || sessionGroups.unassigned.length > 0) && (
         <ProjectGroup sectionId="chats" label={t("sidebar.chats")} workspaces={[]} sessionsByWorkspace={sessionGroups.byWorkspace} emptyText=""

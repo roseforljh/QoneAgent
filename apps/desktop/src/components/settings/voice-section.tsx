@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Cpu, Download, ExternalLink, FolderOpen, LoaderCircle, Mic, Plus, Settings2, Square, Trash2 } from "lucide-react";
-import { invoke, isDesktop, openUrl } from "../../lib/desktop-bridge";
+import { Check, Cpu, Download, FolderOpen, LoaderCircle, Mic, Plus, Square, Trash2 } from "lucide-react";
+import { invoke, isDesktop } from "../../lib/desktop-bridge";
 import {
   LOCAL_WHISPER_BACKEND_SPECS,
   LOCAL_WHISPER_MODELS,
@@ -31,9 +31,9 @@ import {
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
 import { QoneSelect } from "../ui/Select";
-import { ProviderLogo } from "./ProviderLogo";
 import { SectionHeader, SettingsPageHeader } from "./settings-chrome";
 import { VoiceProviderDialog } from "./voice-provider-dialog";
+import { VoiceProviderCard } from "./voice-provider-card";
 import "./voice-section.css";
 
 function formatBytesMB(bytes?: number): string {
@@ -50,8 +50,6 @@ export function VoiceSection() {
 
   const [editingProfile, setEditingProfile] = useState<VoiceProviderProfile | null>(null);
   const [creatingCustom, setCreatingCustom] = useState(false);
-  const [editingModelProfileId, setEditingModelProfileId] = useState<string | null>(null);
-  const [customModelDraft, setCustomModelDraft] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [promptDraft, setPromptDraft] = useState(config.prompt);
   const [threadsDraft, setThreadsDraft] = useState(config.local.threads ? String(config.local.threads) : "");
@@ -192,14 +190,6 @@ export function VoiceSection() {
       ...config,
       profiles: config.profiles.map((p) => (p.id === profileId ? { ...p, model: trimmed } : p)),
     });
-  };
-
-  const commitInlineCustomModel = (profile: VoiceProviderProfile) => {
-    const trimmed = customModelDraft.trim();
-    setEditingModelProfileId(null);
-    if (trimmed && trimmed !== profile.model) {
-      void changeProviderModel(profile.id, trimmed);
-    }
   };
 
   const handleSaveProfile = async (updated: VoiceProviderProfile) => {
@@ -723,118 +713,14 @@ export function VoiceSection() {
             </button>
           </div>
 
-          <div className={cn("voice-provider-grid", config.local.enabled && "is-dimmed")}>
+          <div className="voice-provider-grid">
             {config.profiles.map((profile) => {
               const preset = voicePresetById(profile.presetId);
-              const isSelected = !config.local.enabled && config.activeProfileId === profile.id;
-              const hasKey = status.configuredKeyProfileIds.includes(profile.id);
-              const hasAppKey = status.configuredAppKeyProfileIds.includes(profile.id);
-              const credentialsReady = (!preset?.requiresApiKey || hasKey) && (!preset?.requiresAppKey || hasAppKey);
-              const displayName = profile.custom ? profile.name : (preset ? (isZh ? preset.nameZh : preset.nameEn) : profile.name);
-              const summary = preset ? (isZh ? preset.summaryZh : preset.summaryEn) : profile.baseUrl;
-
-              return (
-                <div key={profile.id} className={cn("voice-provider-card", isSelected && "is-active")}>
-                  <div className="voice-provider-top">
-                    <ProviderLogo name={displayName} baseUrl={preset?.brandHost || profile.baseUrl} />
-                    <div className="voice-provider-meta">
-                      <div className="voice-provider-name-row">
-                        <span className="voice-provider-name">{displayName}</span>
-                        {isSelected ? (
-                          <span className="voice-badge is-active">{t("voice.currentActive")}</span>
-                        ) : credentialsReady ? (
-                          <span className="voice-badge is-ready">{t("voice.configuredBadge")}</span>
-                        ) : (
-                          <span className="voice-badge">{t("voice.unconfiguredBadge")}</span>
-                        )}
-                      </div>
-                      <div className="voice-provider-sub">{summary}</div>
-                      {editingModelProfileId === profile.id ? (
-                        <div className="voice-provider-model-custom">
-                          <input
-                            className="voice-input voice-provider-model-input"
-                            value={customModelDraft}
-                            autoFocus
-                            onFocus={(e) => e.currentTarget.select()}
-                            onChange={(e) => setCustomModelDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                commitInlineCustomModel(profile);
-                              } else if (e.key === "Escape") {
-                                e.preventDefault();
-                                setEditingModelProfileId(null);
-                              }
-                            }}
-                            onBlur={() => commitInlineCustomModel(profile)}
-                            placeholder={preset?.defaultModel || "whisper-1"}
-                            aria-label={`${displayName} ${t("voice.modelId")}`}
-                          />
-                        </div>
-                      ) : (
-                        <div className="voice-provider-model-select">
-                          <QoneSelect
-                            value={profile.model}
-                            onChange={(value) => {
-                              if (value === "__custom_model__") {
-                                setCustomModelDraft(profile.model);
-                                setEditingModelProfileId(profile.id);
-                                return;
-                              }
-                              void changeProviderModel(profile.id, value);
-                            }}
-                            options={[
-                              ...(preset?.models ?? []).map((item) => ({
-                                value: item.id,
-                                label: item.label,
-                                description: isZh ? item.noteZh : item.noteEn,
-                              })),
-                              ...(!(preset?.models ?? []).some((item) => item.id === profile.model) && profile.model
-                                ? [{ value: profile.model, label: `${profile.model} · ${t("voice.customBadge")}` }]
-                                : []),
-                              {
-                                value: "__custom_model__",
-                                label: t("voice.customModelOption"),
-                                description: t("voice.customModelHint"),
-                              },
-                            ]}
-                            ariaLabel={`${displayName} ${t("voice.modelId")}`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="voice-provider-footer">
-                    <button
-                      type="button"
-                      className={cn("voice-mini-btn", isSelected && "is-primary")}
-                      disabled={isSelected}
-                      onClick={() => void selectCloudProvider(profile.id)}
-                    >
-                      {isSelected ? <><Check size={12} />{t("voice.inUse")}</> : t("voice.useProvider")}
-                    </button>
-                    <div className="voice-provider-btns">
-                      {!credentialsReady && preset?.apiKeyUrl && (
-                        <button type="button" className="voice-key-link" onClick={() => void openUrl(preset.apiKeyUrl!)}>
-                          {t("voice.getApiKey")}
-                          <ExternalLink size={11} aria-hidden="true" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="voice-mini-btn"
-                        onClick={() => {
-                          setCreatingCustom(false);
-                          setEditingProfile(profile);
-                        }}
-                      >
-                        <Settings2 size={12} />
-                        {t("voice.configureBtn")}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
+              const ready = !preset?.requiresApiKey || status.configuredKeyProfileIds.includes(profile.id);
+              return <VoiceProviderCard key={profile.id} profile={profile} credentialsReady={ready}
+                selected={!config.local.enabled && config.activeProfileId === profile.id}
+                onUse={() => void selectCloudProvider(profile.id)} onModelChange={(model) => void changeProviderModel(profile.id, model)}
+                onConfigure={() => { setCreatingCustom(false); setEditingProfile(profile); }} />;
             })}
           </div>
         </section>
@@ -875,6 +761,23 @@ export function VoiceSection() {
                 </button>
               </div>
             </div>
+
+            <div className="voice-field">
+              <span className="voice-field-label">{t("voice.refineLabel")}</span>
+              <div className="voice-switch-row" style={{ minHeight: 34 }}>
+                <span className="voice-card-desc" style={{ margin: 0 }}>{t("voice.refineDesc")}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={t("voice.refineLabel")}
+                  aria-checked={config.refine}
+                  className={cn("settings-switch", config.refine && "is-on")}
+                  onClick={() => void persistConfig({ ...config, refine: !config.refine })}
+                >
+                  <span />
+                </button>
+              </div>
+            </div>
           </div>
 
           <label className="voice-field">
@@ -888,6 +791,7 @@ export function VoiceSection() {
               }}
               placeholder={t("voice.promptPlaceholder")}
             />
+            <span className="voice-card-desc" style={{ margin: 0 }}>{t("voice.promptHint")}</span>
           </label>
 
           <div className="voice-test-box">

@@ -21,6 +21,8 @@ const { createRoot } = await import("react-dom/client");
 const { useStore } = await import("../src/store");
 const { useSidebarPreferences } = await import("../src/lib/sidebar-preferences");
 const { ProjectSection, ProjectSessions } = await import("../src/components/assistant-ui/project-section");
+const { useSidebarLocate } = await import("../src/lib/sidebar-locate");
+const { translateCurrent } = await import("../src/localization");
 const { ProjectSessionList } = await import("../src/components/assistant-ui/sidebar-projects-popover");
 const { ThreadListItems } = await import("../src/components/assistant-ui/thread-list");
 const { AssistantRuntimeProvider, useExternalStoreRuntime } = await import("@assistant-ui/react");
@@ -113,6 +115,35 @@ test("the collapsed sidebar's growing history exposes active and running chats o
   expect(host.querySelectorAll("button").length).toBeLessThan(20);
   await act(async () => active.click());
   expect(selected).toBe("s49999");
+});
+
+test("a recent chat locates its collapsed project row and old history rows centre without pinning", async () => {
+  Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value } });
+  const centred: (string | null)[] = [];
+  Element.prototype.scrollIntoView = function (this: Element, options?: boolean | ScrollIntoViewOptions) {
+    if (typeof options === "object" && options.block === "center") centred.push(this.getAttribute("data-sidebar-session-id"));
+  };
+  const sessions = history.slice(0, 12).map((s) => ({ ...s, workspaceId: "p1" }));
+  useStore.setState({ workspaces: [{ id: "p1", name: "Project", path: "/p", createdAt: 1, updatedAt: 1 }], sessions, pinnedWorkspaceIds: [], currentWorkspaceId: undefined });
+  useSidebarPreferences.setState({ expandedWorkspaceIds: [], workspaceExpandedStateInitialized: true, priorityIds: [] });
+  await act(async () => root.render(<ProjectSection />));
+  const recent = host.querySelector('[data-sidebar-section="recent"] [data-sidebar-session-id="s11"]')!;
+  expect(recent.querySelector(`[aria-label="${translateCurrent("sidebar.locateSession")}"]`)).not.toBeNull();
+  expect(recent.querySelector(`[aria-label="${translateCurrent("sidebar.pin")}"]`)).toBeNull();
+  expect(host.querySelector('[data-sidebar-section="projects"] [data-sidebar-session-id="s11"]')).toBeNull();
+  await act(async () => recent.querySelector<HTMLButtonElement>(`[aria-label="${translateCurrent("sidebar.locateSession")}"]`)!.click());
+  await act(async () => { await Bun.sleep(120); });
+  const home = host.querySelector('[data-sidebar-section="projects"] [data-sidebar-session-id="s11"]');
+  expect(useSidebarPreferences.getState().expandedWorkspaceIds).toContain("p1");
+  expect(useSidebarPreferences.getState().priorityIds).toEqual([]);
+  expect(home?.hasAttribute("data-located")).toBe(true);
+  expect(centred).toEqual(["s11"]);
+  // Chats beyond the five-row preview open the project's history before centring.
+  useSidebarLocate.setState({ target: undefined });
+  await act(async () => root.render(<ProjectSessions workspaceId="p" sessions={history.slice(0, 40)} />));
+  expect(row("s30")).toBeNull();
+  await act(async () => useSidebarLocate.setState({ target: { sessionId: "s30", at: Date.now() } }));
+  expect(row("s30")).not.toBeNull();
 });
 
 test("flat assistant-ui rows retain original thread indices through pinned, date and manual groups", async () => {

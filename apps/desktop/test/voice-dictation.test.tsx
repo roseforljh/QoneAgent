@@ -33,7 +33,8 @@ for (const [key, value] of Object.entries({
 
 const { createRoot } = await import("react-dom/client");
 const { AdaptiveAudioMeter, VoiceRecorder, encodeWav16kMono, resampleTo16k, uint8ArrayToBase64 } = await import("../src/lib/voice-audio");
-const { _resetVoiceStateForTest, dispatchVoiceTranscribed } = await import("../src/lib/voice-state");
+const { _resetVoiceStateForTest, dispatchVoiceError, dispatchVoiceTranscribed } = await import("../src/lib/voice-state");
+const { translateCurrent } = await import("../src/localization");
 const { useStore } = await import("../src/store");
 const {
   useComposerDictation,
@@ -278,7 +279,7 @@ test("VoiceSection 展示内置本地模型开关、主流云端商家及商家�
   try {
     await act(async () => { volcCard!.querySelector<HTMLButtonElement>(".voice-key-link")!.click(); });
   } finally { delete (window as { electronBridge?: unknown }).electronBridge; }
-  expect(opened).toEqual([["shell_open_external", { url: "https://console.volcengine.com/speech/app" }]]);
+  expect(opened).toEqual([["shell_open_external", { url: "https://console.volcengine.com/speech/new/setting/apikeys?projectName=default" }]]);
   const configBtn = [...volcCard!.querySelectorAll<HTMLButtonElement>(".voice-provider-btns button")].at(-1)!;
   await act(async () => { configBtn.click(); });
 
@@ -286,6 +287,41 @@ test("VoiceSection 展示内置本地模型开关、主流云端商家及商家�
   expect(dialog).not.toBeNull();
   expect(dialog!.querySelector('input[placeholder="volc.bigasr.auc_turbo"]')).not.toBeNull();
   expect(dialog!.querySelectorAll(".voice-key-link")).toHaveLength(1);
+});
+
+test("已配置的服务商卡片保持高亮，并能用内置语音样本检测密钥是否可用", async () => {
+  const config = createDefaultVoiceConfig();
+  config.local.enabled = true;
+  _resetVoiceStateForTest({ config, configuredKeyProfileIds: ["groq"], configuredAppKeyProfileIds: [], ready: true });
+  const original = useStore.getState().send;
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array([82, 73, 70, 70])));
+  const sent: { profileId?: string; useLocal?: boolean; prompt?: string; audioBase64: string }[] = [];
+  let reply = (requestId: string) => dispatchVoiceTranscribed({ type: "voice.transcribed", requestId, text: "你好，语音测试。", durationMs: 820, provider: "Groq", model: "whisper" });
+  try {
+    useStore.setState({ send: async (cmd) => {
+      if (cmd.type === "voice.transcribe") { sent.push(cmd); reply(cmd.requestId); }
+      return true;
+    } });
+    await mount(<VoiceSection />);
+    const card = (name: string) => [...document.querySelectorAll(".voice-provider-card")].find((item) => item.querySelector(".voice-provider-name")?.textContent === name)!;
+    expect(document.querySelector(".voice-provider-grid.is-dimmed")).toBeNull();
+    expect(card("Groq").classList.contains("is-unconfigured")).toBe(false);
+    expect(card("OpenAI").classList.contains("is-unconfigured")).toBe(true);
+    expect(card("OpenAI").querySelector(".voice-key-link")).not.toBeNull();
+    const checkButton = () => [...card("Groq").querySelectorAll("button")].find((button) => button.textContent?.includes(translateCurrent("voice.checkBtn")))!;
+    expect([...card("OpenAI").querySelectorAll("button")].some((button) => button.textContent?.includes(translateCurrent("voice.checkBtn")))).toBe(false);
+    await act(async () => { checkButton().click(); });
+    await act(async () => { await Bun.sleep(0); });
+    expect(sent).toEqual([{ ...sent[0]!, profileId: "groq", useLocal: false, prompt: "", audioBase64: "UklGRg==" }]);
+    expect(card("Groq").querySelector(".voice-provider-check.is-ok")?.textContent).toContain("你好，语音测试");
+    reply = (requestId) => dispatchVoiceError(requestId, "HTTP 401: invalid api key");
+    await act(async () => { checkButton().click(); });
+    await act(async () => { await Bun.sleep(0); });
+    expect(card("Groq").querySelector(".voice-provider-check.is-error")?.textContent).toContain("invalid api key");
+  } finally {
+    fetchSpy.mockRestore();
+    useStore.setState({ send: original });
+  }
 });
 
 test("VoiceSection 检测到 NVIDIA 显卡时展示硬件加速条与满血大模型 CPU 提示", async () => {

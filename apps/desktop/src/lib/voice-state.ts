@@ -221,7 +221,7 @@ export function transcribeVoiceAudio(options: {
 }): { requestId: string; promise: Promise<VoiceTranscriptionOutcome>; cancel: () => void } {
   const requestId = crypto.randomUUID();
   const local = snapshot.status.config.local;
-  const isQwen = (options.useLocal ?? local.enabled) && localModelSpecById(local.modelId).sherpaKind === "qwen3-asr";
+  const isQwen = (options.useLocal ?? local.enabled) && ["qwen3-asr", "funasr-nano"].includes(localModelSpecById(local.modelId).sherpaKind ?? "");
   let settled = false;
   const promise = new Promise<VoiceTranscriptionOutcome>((resolve, reject) => {
     const timer = window.setTimeout(() => {

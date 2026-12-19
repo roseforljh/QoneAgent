@@ -152,6 +152,9 @@ interface ResolvedSherpaModelFiles {
   decoderFile?: string;
   joinerFile?: string;
   tokenizerDir?: string;
+  encoderAdaptorFile?: string;
+  embeddingFile?: string;
+  llmFile?: string;
 }
 
 /** 扫描解压后的 sherpa-onnx 模型目录，定位推理所需的 ONNX 与词表文件。 */
@@ -186,6 +189,16 @@ export async function resolveSherpaModelFiles(
     const tokenizerDir = vocabFile ? path.dirname(vocabFile) : undefined;
     if (!convFrontendFile || !encoderFile || !decoderFile || !tokenizerDir) return undefined;
     return { rootDir, convFrontendFile, encoderFile, decoderFile, tokenizerDir };
+  }
+
+  if (spec.sherpaKind === "funasr-nano") {
+    const encoderAdaptorFile = await checkBig(findByPattern(/^encoder_adaptor.*\.onnx$/));
+    const embeddingFile = await checkBig(findByPattern(/^embedding.*\.onnx$/));
+    const llmFile = await checkBig(findByPattern(/^llm.*\.onnx$/));
+    const vocabFile = findByPattern(/^vocab\.json$/);
+    const tokenizerDir = vocabFile ? path.dirname(vocabFile) : undefined;
+    if (!encoderAdaptorFile || !embeddingFile || !llmFile || !tokenizerDir) return undefined;
+    return { rootDir, encoderAdaptorFile, embeddingFile, llmFile, tokenizerDir };
   }
 
   if (spec.sherpaKind === "parakeet-tdt") {
@@ -770,12 +783,32 @@ async function prepareSherpa(options: Omit<LocalSherpaTranscribeOptions, "audioB
       "--qwen3-asr-max-new-tokens=512",
       "--qwen3-asr-max-total-len=1024",
     );
-    const hotwords = sanitizeWhisperCliPrompt(options.prompt);
-    if (hotwords) modelArgs.push(`--qwen3-asr-hotwords=${hotwords}`);
+    // whisper/sherpa CLIs read ANSI argv on Windows, so only ASCII terms survive there. The native
+    // worker receives UTF-8 strings: keep every term, normalized to the comma list sherpa splits on.
+    const hotwords = qwen3AsrHotwords(options.prompt);
+    const cliHotwords = sanitizeWhisperCliPrompt(options.prompt);
+    if (cliHotwords) modelArgs.push(`--qwen3-asr-hotwords=${cliHotwords}`);
     modelConfig.qwen3Asr = {
       convFrontend: files.convFrontendFile, encoder: files.encoderFile, decoder: files.decoderFile,
       tokenizer: files.tokenizerDir, maxNewTokens: 512, maxTotalLen: 1024, hotwords,
     };
+  } else if (spec.sherpaKind === "funasr-nano") {
+    // Hotwords are a comma list; the CLI only keeps ASCII terms on Windows (ANSI argv).
+    const hotwords = (options.prompt ?? "").split(/[,，、;；\n]+/).map((term) => term.trim()).filter((term) => term && [...term].length <= 16).join(",");
+    modelConfig.tokens = "";
+    modelConfig.funasrNano = {
+      encoderAdaptor: files.encoderAdaptorFile, embedding: files.embeddingFile, llm: files.llmFile, tokenizer: files.tokenizerDir,
+      maxNewTokens: 512, itn: 1, ...(hotwords ? { hotwords } : {}),
+    };
+    modelArgs.push(
+      `--funasr-nano-encoder-adaptor=${files.encoderAdaptorFile!}`,
+      `--funasr-nano-embedding=${files.embeddingFile!}`,
+      `--funasr-nano-llm=${files.llmFile!}`,
+      `--funasr-nano-tokenizer=${files.tokenizerDir!}`,
+      "--tokens=",
+    );
+    const cliHotwords = sanitizeWhisperCliPrompt(hotwords);
+    if (cliHotwords) modelArgs.push(`--funasr-nano-hotwords=${cliHotwords.replace(/,\s*/g, ",")}`);
   } else if (spec.sherpaKind === "parakeet-tdt") {
     modelConfig.transducer = { encoder: files.encoderFile, decoder: files.decoderFile, joiner: files.joinerFile };
     modelConfig.modelType = "nemo_transducer";
@@ -797,7 +830,24 @@ async function prepareSherpa(options: Omit<LocalSherpaTranscribeOptions, "audioB
   const managed = process.platform === "win32" && process.arch === "x64" && !options.config.binaryPath
     && path.basename(path.dirname(exeDir)).startsWith(`sherpa-onnx-${FALLBACK_SHERPA_TAG}-`);
   const native = managed ? (chunks: Buffer[]) => runSherpaProcess(exeDir, env, FALLBACK_SHERPA_TAG.slice(1), modelConfig, chunks, options.signal) : undefined;
-  return { backend, binaryPath, exeDir, env, modelArgs, native, qwen: spec.sherpaKind === "qwen3-asr" };
+  // Both LLM decoders share a small KV budget: split long dictation at pauses.
+  return { backend, binaryPath, exeDir, env, modelArgs, native, qwen: spec.sherpaKind === "qwen3-asr" || spec.sherpaKind === "funasr-nano" };
+}
+
+/** Qwen3-ASR reads hotwords as free-form context in its system prompt; sherpa splits them on ASCII
+ * commas and rejoins with spaces. Measured on homophones, loose words barely bias the decoder while a
+ * sentence does, so a bare term list is introduced as “terms that may appear”. Prompt, a 30-second
+ * chunk (~400 audio tokens) and the transcript share max_total_len=1024: context is capped at ~160
+ * characters (the proofreader still sees all of it). */
+export function qwen3AsrHotwords(prompt: string | undefined) {
+  const text = (prompt ?? "").trim();
+  const terms = text.split(/[,，、;；\n]+/).map((term) => term.trim()).filter(Boolean);
+  if (!terms.length) return undefined;
+  const list = !/[。！？!?:：]/.test(text) && terms.every((term) => [...term].length <= 16);
+  const cjk = /[\u3400-\u9fff]/.test(text);
+  const context = list ? (cjk ? `可能出现的词：${terms.join("、")}` : `Terms that may appear: ${terms.join("; ")}`)
+    : text.split(/\s*\n+\s*/).join("；").replace(/\s*,\s*/g, cjk ? "，" : "; ");
+  return [...context].slice(0, 160).join("");
 }
 
 export async function prewarmLocalSherpa(options: Omit<LocalSherpaTranscribeOptions, "audioBuffer">) {

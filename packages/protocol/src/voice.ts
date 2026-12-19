@@ -97,11 +97,12 @@ export interface LocalWhisperGpuInfo {
 
 /** 本地语音底层推理引擎类型：sherpa-onnx（轻量跨平台 ONNX）或 whisper.cpp（CPU/CUDA）。 */
 export type LocalSttEngine = "sherpa" | "whisper";
-export type LocalSherpaModelKind = "sense-voice" | "qwen3-asr" | "parakeet-tdt";
+export type LocalSherpaModelKind = "sense-voice" | "qwen3-asr" | "funasr-nano" | "parakeet-tdt";
 
 /** 内置本地语音可选模型标识（含历史兼容旧档位，界面主列表仅展示精选模型）。 */
 export const LOCAL_WHISPER_MODEL_IDS = [
   "sense-voice-small",
+  "funasr-nano-2512",
   "qwen3-asr-0.6b",
   "parakeet-tdt-0.6b-v3",
   "large-v3-turbo-q5_0",
@@ -147,6 +148,17 @@ export const LOCAL_WHISPER_MODELS: readonly LocalWhisperModelSpec[] = [
     descZh: "约 158 MB · 中/英/粤/日/韩极致轻快，纯 CPU 秒跑，原生标点与数字排版，低配电脑首选",
     descEn: "~158 MB · Ultra-fast CPU model for ZH/EN/YUE/JA/KO with built-in punctuation & ITN",
     recommended: true,
+  },
+  {
+    id: "funasr-nano-2512",
+    engine: "sherpa",
+    sherpaKind: "funasr-nano",
+    fileName: "sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2",
+    sizeMB: 803,
+    labelZh: "Fun-ASR-Nano-2512 (INT8)",
+    labelEn: "Fun-ASR-Nano-2512 (INT8)",
+    descZh: "约 803 MB · 通义实验室新一代中英识别，中英混说与专业术语更稳，原生标点，支持热词",
+    descEn: "~803 MB · Tongyi's newer Chinese/English model, steadier on code-switching and terms, with punctuation and hotwords",
   },
   {
     id: "qwen3-asr-0.6b",
@@ -299,7 +311,8 @@ export interface VoiceProviderPreset {
   defaultModel: string;
   models: readonly VoiceModelOption[];
   requiresApiKey: boolean;
-  requiresAppKey?: boolean;
+  /** Optional second credential (Volcengine old-console App ID); the API key alone suffices. */
+  supportsAppKey?: boolean;
   supportsTemperature?: boolean;
   supportsPrompt?: boolean;
   supportsResponseFormat?: boolean;
@@ -327,12 +340,10 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     nameEn: "OpenAI",
     protocol: "openai-whisper",
     defaultBaseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini-transcribe",
+    defaultModel: "gpt-transcribe",
     models: [
-      { id: "gpt-4o-transcribe", label: "gpt-4o-transcribe", noteZh: "高精度旗舰", noteEn: "Flagship accuracy" },
-      { id: "gpt-4o-mini-transcribe", label: "gpt-4o-mini-transcribe", noteZh: "快速低成本", noteEn: "Fast & low-cost" },
-      { id: "gpt-4o-transcribe-diarize", label: "gpt-4o-transcribe-diarize", noteZh: "支持说话人区分", noteEn: "Speaker diarization" },
-      { id: "whisper-1", label: "whisper-1", noteZh: "经典 Whisper", noteEn: "Classic Whisper" },
+      { id: "gpt-transcribe", label: "gpt-transcribe", noteZh: "最新推荐 · 多语种混说与热词", noteEn: "Latest · multilingual with keywords" },
+      { id: "gpt-4o-transcribe", label: "gpt-4o-transcribe", noteZh: "2027-02-26 停用", noteEn: "Shuts down 2027-02-26" },
     ],
     requiresApiKey: true,
     supportsTemperature: true,
@@ -340,8 +351,8 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     supportsResponseFormat: true,
     brandHost: "https://api.openai.com",
     apiKeyUrl: "https://platform.openai.com/api-keys",
-    summaryZh: "GPT-4o Transcribe / Whisper",
-    summaryEn: "GPT-4o Transcribe / Whisper",
+    summaryZh: "GPT Transcribe 语音转写",
+    summaryEn: "GPT Transcribe",
   },
   {
     id: "groq",
@@ -389,7 +400,6 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     defaultModel: "glm-asr-2512",
     models: [
       { id: "glm-asr-2512", label: "glm-asr-2512", noteZh: "最新旗舰 ASR", noteEn: "Latest GLM-ASR" },
-      { id: "glm-asr", label: "glm-asr", noteZh: "标准版", noteEn: "Standard GLM-ASR" },
     ],
     requiresApiKey: true,
     supportsPrompt: true,
@@ -407,7 +417,6 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     defaultModel: "qwen3-asr-flash",
     models: [
       { id: "qwen3-asr-flash", label: "qwen3-asr-flash", noteZh: "通义千问 3 极速识别", noteEn: "Qwen3 ASR Flash" },
-      { id: "qwen-audio-asr", label: "qwen-audio-asr", noteZh: "通义音频识别", noteEn: "Qwen Audio ASR" },
     ],
     requiresApiKey: true,
     supportsEnableItn: true,
@@ -427,12 +436,12 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
       { id: "bigmodel", label: "豆包大模型极速识别 (bigmodel)", noteZh: "中英混说极佳", noteEn: "Doubao BigModel Flash" },
     ],
     requiresApiKey: true,
-    requiresAppKey: true,
+    supportsAppKey: true,
     supportsResourceId: true,
     supportsEnableItn: true,
     defaultResourceId: "volc.bigasr.auc_turbo",
     brandHost: "https://www.volcengine.com",
-    apiKeyUrl: "https://console.volcengine.com/speech/app",
+    apiKeyUrl: "https://console.volcengine.com/speech/new/setting/apikeys?projectName=default",
     summaryZh: "豆包大模型极速识别 V3",
     summaryEn: "Doubao BigModel Flash ASR",
   },
@@ -464,9 +473,8 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     defaultBaseUrl: "https://api.elevenlabs.io/v1",
     defaultModel: "scribe_v3",
     models: [
-      { id: "scribe_v3", label: "scribe_v3", noteZh: "最新旗舰 Scribe v3", noteEn: "Latest Scribe v3 flagship" },
+      { id: "scribe_v3", label: "scribe_v3", noteZh: "最新旗舰，支持混语识别", noteEn: "Latest flagship, mixed-language audio" },
       { id: "scribe_v2", label: "scribe_v2", noteZh: "上一代 Scribe v2", noteEn: "Previous Scribe v2" },
-      { id: "scribe_v1", label: "scribe_v1", noteZh: "旧版 Scribe v1", noteEn: "Legacy Scribe v1" },
     ],
     requiresApiKey: true,
     supportsDiarize: true,
@@ -484,9 +492,9 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModel: "gemini-transcribe-1",
     models: [
-      { id: "gemini-transcribe-1", label: "gemini-transcribe-1", noteZh: "最新专用语音转写模型", noteEn: "Dedicated transcription model" },
-      { id: "gemini-2.5-flash", label: "gemini-2.5-flash", noteZh: "原生音频理解，代码术语极准", noteEn: "Native audio with strong technical terms" },
-      { id: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite", noteZh: "更低延迟", noteEn: "Lower latency" },
+      { id: "gemini-transcribe-1", label: "gemini-transcribe-1", noteZh: "最新专用转写 · 中英混说与热词", noteEn: "Dedicated transcription · code-switching & vocabulary" },
+      { id: "gemini-3.8-flash", label: "gemini-3.8-flash", noteZh: "通用多模态，音频理解", noteEn: "General multimodal audio understanding" },
+      { id: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite", noteZh: "更低延迟与成本", noteEn: "Lower latency and cost" },
     ],
     requiresApiKey: true,
     supportsTemperature: true,
@@ -504,8 +512,7 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     defaultBaseUrl: "",
     defaultModel: "conversation",
     models: [
-      { id: "conversation", label: "conversation", noteZh: "对话识别（推荐）", noteEn: "Conversation mode" },
-      { id: "dictation", label: "dictation", noteZh: "听写模式", noteEn: "Dictation mode" },
+      { id: "conversation", label: "conversation", noteZh: "对话识别", noteEn: "Conversation mode" },
     ],
     requiresApiKey: true,
     supportsRegion: true,
@@ -521,11 +528,11 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     nameEn: "Azure OpenAI",
     protocol: "azure-openai",
     defaultBaseUrl: "",
-    defaultModel: "whisper",
+    defaultModel: "gpt-transcribe",
     models: [
-      { id: "gpt-4o-transcribe", label: "gpt-4o-transcribe" },
-      { id: "gpt-4o-mini-transcribe", label: "gpt-4o-mini-transcribe" },
-      { id: "whisper", label: "whisper" },
+      { id: "gpt-transcribe", label: "gpt-transcribe", noteZh: "最新推荐", noteEn: "Latest" },
+      { id: "gpt-4o-mini-transcribe", label: "gpt-4o-mini-transcribe", noteZh: "过渡版本", noteEn: "Transitional" },
+      { id: "whisper", label: "whisper", noteZh: "2027-02-26 退役", noteEn: "Retires 2027-02-26" },
     ],
     requiresApiKey: true,
     supportsDeployment: true,
@@ -534,8 +541,8 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     defaultApiVersion: "2024-06-01",
     brandHost: "https://azure.microsoft.com",
     apiKeyUrl: "https://ai.azure.com/",
-    summaryZh: "Azure 托管 Whisper / GPT-4o",
-    summaryEn: "Azure hosted Whisper / GPT-4o",
+    summaryZh: "Azure 托管 GPT Transcribe",
+    summaryEn: "Azure hosted GPT Transcribe",
   },
   {
     id: "mistral",
@@ -543,11 +550,10 @@ export const VOICE_PROVIDER_PRESETS: readonly VoiceProviderPreset[] = [
     nameEn: "Mistral (Voxtral)",
     protocol: "openai-whisper",
     defaultBaseUrl: "https://api.mistral.ai/v1",
-    defaultModel: "voxtral-mini-transcribe-3",
+    defaultModel: "voxtral-mini-transcribe-3-0",
     models: [
-      { id: "voxtral-mini-transcribe-3", label: "voxtral-mini-transcribe-3", noteZh: "最新轻量高速", noteEn: "Latest fast transcribe" },
-      { id: "voxtral-small-transcribe-3", label: "voxtral-small-transcribe-3", noteZh: "更高精度", noteEn: "Higher accuracy" },
-      { id: "voxtral-mini-transcribe-26-02", label: "voxtral-mini-transcribe-26-02", noteZh: "Voxtral 2 固定版本", noteEn: "Voxtral 2 pinned version" },
+      { id: "voxtral-mini-transcribe-3-0", label: "voxtral-mini-transcribe-3-0", noteZh: "Voxtral 3 轻量高速", noteEn: "Voxtral 3 fast" },
+      { id: "voxtral-small-transcribe-3", label: "voxtral-small-transcribe-3", noteZh: "Voxtral 3 更高精度，中英混说优先", noteEn: "Voxtral 3 higher accuracy" },
     ],
     requiresApiKey: true,
     supportsTemperature: true,
@@ -638,6 +644,8 @@ export interface VoiceConfigInfo {
   activeProfileId: string;
   language: string;
   prompt: string;
+  /** Correct homophones and punctuation with the pinned background model after recognition. */
+  refine: boolean;
   soundEffects: boolean;
   local: VoiceLocalConfig;
   profiles: VoiceProviderProfile[];
@@ -739,6 +747,7 @@ export function createDefaultVoiceConfig(): VoiceConfigInfo {
     activeProfileId: "openai",
     language: "auto",
     prompt: "",
+    refine: false,
     soundEffects: true,
     local: {
       enabled: false,
@@ -807,6 +816,7 @@ export const voiceConfigSchema = z.object({
   activeProfileId: profileIdSchema,
   language: z.string().max(32),
   prompt: z.string().max(2000),
+  refine: z.boolean(),
   soundEffects: z.boolean(),
   local: z.object({
     enabled: z.boolean(),

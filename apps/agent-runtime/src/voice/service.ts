@@ -50,12 +50,25 @@ import { transcribeWithCloudProvider } from "./providers.js";
 const VOICE_CONFIG_PREF_KEY = "voice.config";
 const log = createLogger("voice");
 
+/** Model IDs providers have retired or never offered, mapped to their current replacement. */
+const RETIRED_PRESET_MODELS: Record<string, Record<string, string>> = {
+  openai: { "whisper-1": "gpt-transcribe", "gpt-4o-mini-transcribe": "gpt-transcribe", "gpt-4o-transcribe-diarize": "gpt-transcribe" },
+  zhipu: { "glm-asr": "glm-asr-2512" },
+  dashscope: { "qwen-audio-asr": "qwen3-asr-flash" },
+  elevenlabs: { scribe_v1: "scribe_v3" },
+  gemini: { "gemini-2.5-flash": "gemini-transcribe-1", "gemini-2.5-flash-lite": "gemini-transcribe-1" },
+  "azure-speech": { dictation: "conversation" },
+  mistral: { "voxtral-mini-transcribe-26-02": "voxtral-mini-transcribe-3-0" },
+};
+
 export interface VoiceServiceDeps {
   prefs: PreferencesRepo;
   runtimeSecrets: Map<string, string>;
   requestStoredSecrets: (keys: string[]) => Promise<Record<string, string>>;
   send: (event: RuntimeEvent) => void;
   fetchImpl?: typeof fetch;
+  /** Proofreads a transcript with the pinned background model; undefined keeps the original. */
+  refine?: (text: string, notes: string, signal: AbortSignal) => Promise<string | undefined>;
 }
 
 /** 合并已保存的语音配置与内置默认服务商，确保新增内置商家平滑出现且不覆盖用户自定义。 */
@@ -73,7 +86,8 @@ export function normalizeVoiceConfig(stored: unknown): VoiceConfigInfo {
   const seen = new Set<string>();
   for (const preset of defaultProfiles) {
     const existing = savedById.get(preset.id);
-    merged.push(existing ? { ...preset, ...existing, params: { ...preset.params, ...existing.params } } : preset);
+    const model = existing?.model && !existing.custom ? RETIRED_PRESET_MODELS[preset.id]?.[existing.model] ?? existing.model : existing?.model;
+    merged.push(existing ? { ...preset, ...existing, ...(model ? { model } : {}), params: { ...preset.params, ...existing.params } } : preset);
     seen.add(preset.id);
   }
   for (const profile of savedProfiles) {
@@ -90,6 +104,7 @@ export function normalizeVoiceConfig(stored: unknown): VoiceConfigInfo {
     activeProfileId,
     language: typeof raw.language === "string" && raw.language.trim() ? raw.language.trim() : defaults.language,
     prompt: typeof raw.prompt === "string" ? raw.prompt : "",
+    refine: typeof raw.refine === "boolean" ? raw.refine : defaults.refine,
     soundEffects: typeof raw.soundEffects === "boolean" ? raw.soundEffects : true,
     local: {
       enabled: Boolean(raw.local?.enabled),
@@ -183,7 +198,7 @@ export class VoiceService {
       const apiKey = voiceApiKeySecret(profile.id);
       if (!this.deps.runtimeSecrets.has(apiKey)) keys.push(apiKey);
       const preset = voicePresetById(profile.presetId);
-      if (preset?.requiresAppKey) {
+      if (preset?.supportsAppKey) {
         const appKey = voiceAppKeySecret(profile.id);
         if (!this.deps.runtimeSecrets.has(appKey)) keys.push(appKey);
       }
@@ -292,7 +307,6 @@ export class VoiceService {
     const cloudReady = Boolean(
       activeProfile
       && (!preset?.requiresApiKey || configuredKeyProfileIds.includes(activeProfile.id))
-      && (!preset?.requiresAppKey || configuredAppKeyProfileIds.includes(activeProfile.id))
       && (activeProfile.protocol === "azure-speech"
         ? Boolean(activeProfile.params?.region?.trim() || activeProfile.baseUrl.trim())
         : Boolean(activeProfile.baseUrl.trim())),
@@ -489,12 +503,23 @@ export class VoiceService {
             providerLabel = profile.name;
             modelLabel = profile.model;
           }
+          const recognizedMs = Date.now() - startedAt;
+          let refined = false;
+          if (config.refine && text.trim() && this.deps.refine) {
+            // A slow or unavailable proofreader adds at most a bounded wait, scaled to the text it must rewrite.
+            const better = await this.deps.refine(text, prompt, AbortSignal.any([controller.signal, AbortSignal.timeout(Math.min(30_000, 5_000 + text.length * 50))]))
+              .catch((error) => { log.warn("voice refine skipped", { err: error instanceof Error ? error.message : String(error) }); return undefined; });
+            if (controller.signal.aborted) throw new Error("语音转写已取消");
+            if (better) { text = better; refined = true; }
+          }
           const durationMs = Date.now() - startedAt;
           const audioSec = Math.round((Math.max(0, audioBuffer.byteLength - 44) / 32_000) * 10) / 10;
           log.info("voice transcribed", {
             provider: providerLabel,
             model: modelLabel,
             durationMs,
+            recognizedMs,
+            refined,
             audioSec,
             textLength: text.length,
           });

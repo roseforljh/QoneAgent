@@ -44,6 +44,7 @@ export const zhNavigation = {
   "sidebar.removePriority": "取消优先",
   "sidebar.pin": "置顶",
   "sidebar.unpin": "取消置顶",
+  "sidebar.locateSession": "在侧边栏中定位",
   "session.deleteConfirm": "删除会话“{title}”？",
   "workspace.deleteConfirm": "删除项目“{name}”？",
 };
@@ -94,6 +95,7 @@ export const enNavigation: Record<keyof typeof zhNavigation, string> = {
   "sidebar.removePriority": "Remove priority",
   "sidebar.pin": "Pin",
   "sidebar.unpin": "Unpin",
+  "sidebar.locateSession": "Locate in sidebar",
   "session.deleteConfirm": "Delete chat “{title}”?",
   "workspace.deleteConfirm": "Delete project “{name}”?",
 };

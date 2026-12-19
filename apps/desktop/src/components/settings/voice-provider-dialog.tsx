@@ -342,9 +342,27 @@ export function VoiceProviderDialog({
             </label>
           )}
 
+          <label>
+            <span className="voice-key-label">{needsAppKey ? t("voice.volcAccessKey") : t("voice.apiKey")}{keyLink}</span>
+            <div className="voice-key-row">
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={hasApiKey ? t("voice.keySavedPlaceholder") : (preset?.requiresApiKey === false ? t("voice.apiKeyOptional") : t("voice.apiKeyPlaceholder"))}
+              />
+              {hasApiKey && (
+                <button type="button" className="voice-mini-btn is-danger" disabled={saving} onClick={() => void handleClearKey("api")}>
+                  {t("voice.clearKey")}
+                </button>
+              )}
+            </div>
+            {needsAppKey && <span className="voice-card-desc" style={{ margin: 0 }}>{t("voice.volcActivateHint")}</span>}
+          </label>
+
           {needsAppKey && (
             <label>
-              <span className="voice-key-label">{t("voice.volcAppKey")}{keyLink}</span>
+              {t("voice.volcAppKey")}
               <div className="voice-key-row">
                 <input
                   type="password"
@@ -360,23 +378,6 @@ export function VoiceProviderDialog({
               </div>
             </label>
           )}
-
-          <label>
-            <span className="voice-key-label">{needsAppKey ? t("voice.volcAccessKey") : t("voice.apiKey")}{!needsAppKey && keyLink}</span>
-            <div className="voice-key-row">
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={hasApiKey ? t("voice.keySavedPlaceholder") : (preset?.requiresApiKey === false ? t("voice.apiKeyOptional") : t("voice.apiKeyPlaceholder"))}
-              />
-              {hasApiKey && (
-                <button type="button" className="voice-mini-btn is-danger" disabled={saving} onClick={() => void handleClearKey("api")}>
-                  {t("voice.clearKey")}
-                </button>
-              )}
-            </div>
-          </label>
 
           {showTemperature && (
             <label>

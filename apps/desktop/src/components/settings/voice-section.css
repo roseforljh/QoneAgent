@@ -425,8 +425,53 @@
   gap: 12px;
 }
 
-.voice-provider-grid.is-dimmed {
-  opacity: 0.72;
+/* Only unconfigured providers recede; configured ones stay at full contrast even while local dictation is on. */
+.voice-provider-card.is-unconfigured .voice-provider-top {
+  opacity: 0.62;
+  transition: opacity 0.14s ease;
+}
+
+.voice-provider-card.is-unconfigured:hover .voice-provider-top,
+.voice-provider-card.is-unconfigured:focus-within .voice-provider-top {
+  opacity: 1;
+}
+
+.voice-provider-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.voice-provider-check > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.voice-provider-check > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.voice-provider-check.is-ok {
+  background: color-mix(in srgb, #22c55e 12%, transparent);
+  color: #4ade80;
+}
+
+:root[data-theme="light"] .voice-provider-check.is-ok {
+  color: #15803d;
+}
+
+.voice-provider-check.is-error {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
 }
 
 .voice-provider-card {
