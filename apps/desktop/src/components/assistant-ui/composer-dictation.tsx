@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { AudioLines, Check, LoaderCircle, Sparkles } from "lucide-react";
 import arrowUpIcon from "../../assets/codex-icons/arrow-up-lg-light-16.svg";
 import checkIcon from "../../assets/codex-icons/checkmark-md-light-16.svg";
 import micIcon from "../../assets/codex-icons/microphone-light-20.svg";
@@ -17,6 +17,8 @@ import {
   type RecordedAudioResult,
 } from "../../lib/voice-audio";
 import {
+  prewarmVoiceModel,
+  releaseVoiceModel,
   requestVoiceStatus,
   transcribeVoiceAudio,
   useVoiceState,
@@ -26,9 +28,13 @@ import "./composer-dictation.css";
 
 export type DictationPhase = "idle" | "starting" | "recording" | "transcribing" | "retry";
 export type DictationSubmitAction = "insert" | "send";
+/** While transcribing: speech recognition first, then optional proofreading by the background model. */
+export type DictationStage = "recognizing" | "refining";
 
 export interface ComposerDictationController {
   phase: DictationPhase;
+  stage: DictationStage;
+  refineEnabled: boolean;
   submitAction: DictationSubmitAction | null;
   elapsedSec: number;
   error: string | null;
@@ -77,13 +83,16 @@ export function useComposerDictation(options: {
   onSend: () => void;
   disabled?: boolean;
   isSideChat?: boolean;
+  /** Conversation the text goes into, sent as proofreading context. */
+  sessionId?: string;
   containerRef?: React.RefObject<HTMLElement | null>;
 }): ComposerDictationController {
-  const { onInsertText, onSend, disabled, isSideChat = false, containerRef } = options;
+  const { onInsertText, onSend, disabled, isSideChat = false, sessionId, containerRef } = options;
   const { t } = useLocale();
   const connected = useStore((state) => state.connected);
   const voiceState = useVoiceState();
   const [phase, setPhase] = useState<DictationPhase>("idle");
+  const [stage, setStage] = useState<DictationStage>("recognizing");
   const [submitAction, setSubmitAction] = useState<DictationSubmitAction | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +105,7 @@ export function useComposerDictation(options: {
   const timerRef = useRef<number | null>(null);
   const lastAudioRef = useRef<RecordedAudioResult | null>(null);
   const lastActionRef = useRef<DictationSubmitAction>("insert");
-  const activeRequestRef = useRef<{ cancel: () => void } | null>(null);
+  const activeRequestRef = useRef<ReturnType<typeof transcribeVoiceAudio> | null>(null);
   const phaseRef = useRef<DictationPhase>("idle");
   phaseRef.current = phase;
 
@@ -155,17 +164,20 @@ export function useComposerDictation(options: {
     lastAudioRef.current = audio;
     lastActionRef.current = action;
     setPhase("transcribing");
+    setStage("recognizing");
     setSubmitAction(action);
     setError(null);
 
-    const request = transcribeVoiceAudio({
+    const current = transcribeVoiceAudio({
       audioBase64: audio.audioBase64,
       mimeType: audio.mimeType,
+      sessionId,
+      onStage: (next) => { if (activeRequestRef.current === current) setStage(next); },
     });
-    activeRequestRef.current = { cancel: request.cancel };
+    activeRequestRef.current = current;
     try {
-      const outcome = await request.promise;
-      if (activeRequestRef.current?.cancel !== request.cancel) return;
+      const outcome = await current.promise;
+      if (activeRequestRef.current !== current) return;
       const text = outcome.text.trim();
       if (!text) throw new Error(t("voice.emptyResult"));
       activeRequestRef.current = null;
@@ -180,7 +192,7 @@ export function useComposerDictation(options: {
         });
       }
     } catch (err) {
-      if (activeRequestRef.current?.cancel !== request.cancel) return;
+      if (activeRequestRef.current !== current) return;
       activeRequestRef.current = null;
       setSubmitAction(null);
       const message = err instanceof Error ? err.message : t("voice.transcribeFailed");
@@ -192,7 +204,7 @@ export function useComposerDictation(options: {
       setError(message);
       setPhase("retry");
     }
-  }, [onInsertText, onSend, t, voiceState.status.config.soundEffects]);
+  }, [onInsertText, onSend, sessionId, t, voiceState.status.config.soundEffects]);
 
   const startDictation = useCallback(async () => {
     if (disabled || phaseRef.current === "starting" || phaseRef.current === "recording" || phaseRef.current === "transcribing") {
@@ -215,15 +227,17 @@ export function useComposerDictation(options: {
     setError(null);
     lastAudioRef.current = null;
     setPhase("starting");
+    if (currentStatus.config.local.enabled) prewarmVoiceModel();
     const recorder = new VoiceRecorder();
     recorderRef.current = recorder;
     try {
       await recorder.start((level) => {
         rendererRef.current?.receive(level);
       });
-      // 若启动期间用户已点击取消，立即释放麦克风
+      // 若启动期间用户已点击取消，立即释放麦克风与预热进程
       if (recorderRef.current !== recorder) {
         recorder.abort();
+        releaseVoiceModel();
         if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
         return;
       }
@@ -232,6 +246,7 @@ export function useComposerDictation(options: {
       startWaveformLoop();
     } catch (err) {
       recorder.abort();
+      releaseVoiceModel();
       if (recorderRef.current === recorder) recorderRef.current = null;
       if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
       if (currentStatus.config.soundEffects) playDictationCue("error");
@@ -250,6 +265,7 @@ export function useComposerDictation(options: {
       if (recorderRef.current) {
         recorderRef.current.abort();
         recorderRef.current = null;
+        releaseVoiceModel();
       }
       if (activeRequestRef.current) {
         const req = activeRequestRef.current;
@@ -271,6 +287,7 @@ export function useComposerDictation(options: {
     const raw = recorder.stopRaw();
     if (voiceState.status.config.soundEffects) playDictationCue("stop");
     if (raw.durationMs < 250) {
+      releaseVoiceModel();
       setError(t("voice.tooShort"));
       setPhase("idle");
       return;
@@ -342,14 +359,19 @@ export function useComposerDictation(options: {
   useEffect(() => () => {
     stopWaveformLoop();
     if (activeDictationOwnerId === ownerIdRef.current) activeDictationOwnerId = null;
-    recorderRef.current?.abort();
-    recorderRef.current = null;
-    activeRequestRef.current?.cancel();
+    if (recorderRef.current) {
+      recorderRef.current.abort();
+      recorderRef.current = null;
+      releaseVoiceModel();
+    }
+    activeRequestRef.current?.cancel("unmount");
     activeRequestRef.current = null;
   }, [stopWaveformLoop]);
 
   return {
     phase,
+    stage,
+    refineEnabled: voiceState.status.config.refine,
     submitAction,
     elapsedSec,
     error,
@@ -426,6 +448,31 @@ export function ComposerDictationButton({
   );
 }
 
+/** Two-step progress for recognition → proofreading; a single shimmering step when proofreading is off. */
+function DictationProgress({ stage, refineEnabled, engine }: { stage: DictationStage; refineEnabled: boolean; engine: string }) {
+  const { t } = useLocale();
+  const refining = stage === "refining";
+  const label = refining ? t("voice.stageRefining") : t("voice.stageRecognizing");
+  return (
+    <span className="q-dictation-progress" data-stage={stage} role="status" aria-live="polite" aria-label={label}
+      title={engine ? `${t("voice.stageEngine")}：${engine}` : undefined}>
+      <span className="q-dictation-step" data-state={refining ? "done" : "active"}>
+        <span className="q-dictation-step-dot" aria-hidden="true">
+          {refining ? <Check className="size-3" strokeWidth={2.5} /> : <AudioLines className="size-3" />}
+        </span>
+        <span className="q-dictation-step-label">{refining ? t("voice.stageRecognized") : t("voice.stageRecognizing")}</span>
+      </span>
+      {refineEnabled && <>
+        <span className="q-dictation-step-track" aria-hidden="true"><span /></span>
+        <span className="q-dictation-step" data-state={refining ? "active" : "pending"}>
+          <span className="q-dictation-step-dot" aria-hidden="true"><Sparkles className="size-3" /></span>
+          <span className="q-dictation-step-label">{refining ? t("voice.stageRefining") : t("voice.stageRefine")}</span>
+        </span>
+      </>}
+    </span>
+  );
+}
+
 /** 录音与转写态控制栏（对齐 Codex 26.1215 whisperModeControls：取消 × | 实时波形/转写中 | 停止填入 ✓ | 转写发送 ↑）。 */
 export function ComposerDictationBar({
   controller,
@@ -454,13 +501,9 @@ export function ComposerDictationBar({
         <CodexIcon src={xmarkIcon} className="size-3.5" />
       </TooltipIconButton>
 
-      <div className="q-dictation-waveform-slot" role={isTranscribing ? "status" : undefined}>
+      <div className="q-dictation-waveform-slot">
         {isTranscribing ? (
-          <span className="q-dictation-transcribing-label">
-            <LoaderCircle className="size-3.5 animate-spin shrink-0" />
-            <span>{t("voice.transcribing")}</span>
-            {activeEngineLabel && <span className="opacity-65">({activeEngineLabel})</span>}
-          </span>
+          <DictationProgress stage={controller.stage} refineEnabled={controller.refineEnabled} engine={activeEngineLabel} />
         ) : (
           <>
             <canvas ref={waveformCanvasRef} className="q-dictation-waveform-canvas" aria-hidden="true" />

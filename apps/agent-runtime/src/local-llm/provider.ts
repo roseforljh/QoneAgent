@@ -16,13 +16,14 @@ export function localModelConfig(model: LocalLlmSpec): ModelConfigInfo {
   };
 }
 
-/** Titles and all three memory passes expect JSON. Constrain only these calls, not chat or tools. */
-export function localBackgroundOptions(model: Model<Api>, requested: number, reasoning: SimpleStreamOptions["reasoning"], title: boolean): SimpleStreamOptions {
+/** Only background calls expect JSON. Titles and transcripts each have one required field. */
+export function localBackgroundOptions(model: Model<Api>, requested: number, reasoning: SimpleStreamOptions["reasoning"], task: "memory" | "title" | "dictation"): SimpleStreamOptions {
   // Keep at least half the output window available for the answer even on 16K models.
   const room = Math.min(requested, Math.floor(model.maxTokens / 2));
   const thinkingBudgets = { low: Math.floor(room / 4), medium: Math.floor(room / 2), high: room };
   const budget = reasoning ? thinkingBudgets[reasoning === "low" || reasoning === "medium" ? reasoning : "high"] : 0;
-  const schema = title ? { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false } : undefined;
+  const field = task === "dictation" ? "text" : task === "title" ? "title" : undefined;
+  const schema = field ? { type: "object", properties: { [field]: { type: "string" } }, required: [field], additionalProperties: false } : undefined;
   return {
     maxTokens: Math.min(requested + budget, model.maxTokens), thinkingBudgets, temperature: 0,
     onPayload: payload => ({ ...payload as object, response_format: { type: "json_object", schema } }),

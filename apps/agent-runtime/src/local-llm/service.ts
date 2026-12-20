@@ -43,12 +43,12 @@ export class LocalLlmService {
     onLocalServerChange(() => this.publish());
   }
 
-  /** Let first paint finish, then stagger the two cold loads. Explicit requests never wait on these delays. */
-  async start(warmVoice: () => Promise<void>) {
+  /** Let first paint finish, then stagger cold startup. Explicit requests never wait on these delays. */
+  async start(warmVoice?: () => Promise<void>) {
     const options = { signal: this.shutdown.signal, ref: false };
     try {
       await delay(1200, undefined, options);
-      await warmVoice();
+      if (warmVoice) await warmVoice();
       await delay(1500, undefined, options);
       this.booting = false;
       this.refreshWarmModel();

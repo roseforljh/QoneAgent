@@ -513,7 +513,7 @@ export interface LocalSherpaTranscribeOptions {
   signal?: AbortSignal;
 }
 
-const WARM_SERVER_IDLE_MS = 5 * 60_000;
+const WARM_SERVER_IDLE_MS = 3 * 60_000;
 
 interface WarmSherpaServer {
   signature: string;

@@ -17,6 +17,7 @@ import {
 import {
   dispatchVoiceError,
   dispatchVoiceProgress,
+  dispatchVoiceStage,
   dispatchVoiceStatus,
   dispatchVoiceTranscribed,
   resetVoiceRequests,
@@ -35,6 +36,7 @@ export function handleFeatureEvent(message: RuntimeEvent): boolean {
     case "voice.status": dispatchVoiceStatus(message); return true;
     case "voice.progress": dispatchVoiceProgress(message.progress); return true;
     case "voice.transcribed": dispatchVoiceTranscribed(message); return true;
+    case "voice.transcribe.stage": dispatchVoiceStage(message); return true;
     case "error": return dispatchScheduleError(message.requestId, message.message) || dispatchAntigravityError(message.requestId, message.message) || dispatchLocalLlmError(message.requestId, message.message) || dispatchVoiceError(message.requestId, message.message);
     default: return false;
   }

@@ -30,6 +30,24 @@ test("only selected installed weights warm up, with chat before the memory/title
   expect(warmTarget("a", "qone.local/b", [])).toBeUndefined();
 });
 
+test("changing only memory effort persists it without rewarming weights or scanning chats", async () => {
+  const model = localModelConfig(localLlmCatalog[0]);
+  let warmups = 0, refreshes = 0;
+  const prefs: Record<string, unknown> = { "memory.model": model.id };
+  const services = {
+    modelConfigRepo: { list: () => [model] },
+    settingsFile: { update: (_section: string, change: (value: typeof prefs) => unknown) => change(prefs) },
+    localLlm: { refreshWarmModel: () => warmups++ },
+    memory: { modelSelection: { modelId: model.id }, state: () => ({}), refreshAfterSelection: () => refreshes++ },
+    send: (event: { type: string }) => expect(event.type).toBe("memory.state"),
+  };
+  await handleRuntimeCommand({ type: "memory.model.set", requestId: "effort", modelId: model.id, thinking: "high" }, services as never);
+  expect(prefs["memory.thinking"]).toBe("high");
+  expect([warmups, refreshes]).toEqual([0, 0]);
+  await handleRuntimeCommand({ type: "memory.model.set", requestId: "reset", modelId: null }, services as never);
+  expect([warmups, refreshes]).toEqual([1, 1]);
+});
+
 test("credential restoration only wakes memory for its selected provider or automatic selection", async () => {
   let refreshes = 0;
   const modelSelection: { modelId?: string } = { modelId: `${LOCAL_LLM_PROVIDER_ID}/local` };
@@ -79,15 +97,27 @@ test("only supported local models advertise thinking; even a full overview leave
     expect(config.config.thinking).toBe("none");
     expect(config.config.supportedThinkingLevels).toEqual(model.reasoning ? ["none", "low", "medium", "high"] : ["none"]);
     if (!model.reasoning) continue;
-    const title = localBackgroundOptions(model, 1024, "low", true);
+    const title = localBackgroundOptions(model, 1024, "low", "title");
     expect(title.maxTokens! - title.thinkingBudgets!.low!).toBe(1024);
-    const overview = localBackgroundOptions(model, 4500, "high", false);
+    const overview = localBackgroundOptions(model, 4500, "high", "memory");
     const { low, medium, high } = overview.thinkingBudgets!;
     expect(low!).toBeGreaterThan(0);
     expect(medium!).toBeGreaterThan(low!);
     expect(high!).toBeGreaterThan(medium!);
     expect(overview.maxTokens!).toBeLessThanOrEqual(model.maxTokens);
     expect(overview.maxTokens! - high!).toBeGreaterThanOrEqual(model.maxTokens / 2);
+  }
+});
+
+test("9B supports non-thinking dictation with a single text field, independent of titles and memory", async () => {
+  const model = localProvider(localLlmCatalog.map(localModelConfig), createConfiguredModelStream()).getModels().find(m => m.id === "qwen3.5-9b")!;
+  expect(model.contextWindow).toBe(16384);
+  for (const task of ["dictation", "title", "memory"] as const) {
+    const options = localBackgroundOptions(model, 2048, undefined, task);
+    expect(options.maxTokens).toBe(2048);
+    const payload = await options.onPayload!({}, model) as { response_format: { schema?: unknown } };
+    if (task === "memory") expect(payload.response_format.schema).toBeUndefined();
+    else expect(payload.response_format.schema).toMatchObject({ required: [task === "title" ? "title" : "text"], additionalProperties: false });
   }
 });
 

@@ -5,12 +5,13 @@ import { CodexServerIcon, CodexXmarkIcon } from "../ui/CodexIcon";
 import { ServerPickerDialog } from "./server-picker-dialog";
 import "./composer-tools.css";
 
+const EMPTY_SERVER_IDS: readonly string[] = [];
+
 export function ComposerServers({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useLocale();
   const servers = useServerStore(state => state.servers);
-  const options = useConversationStore(state => state.currentSessionId ? state.runOptionsBySession[state.currentSessionId] : state.draftRunOptions);
+  const ids = useConversationStore(state => (state.currentSessionId ? state.runOptionsBySession[state.currentSessionId] : state.draftRunOptions)?.serverIds ?? EMPTY_SERVER_IDS);
   const setServerIds = useConversationStore(state => state.setServerIds);
-  const ids = options?.serverIds ?? [];
   const clearLabel = t("composer.removeServer", { name: t("servers.title") });
   const serverNames = servers.filter(server => ids.includes(server.id)).map(server => server.name).join("、");
   return <>

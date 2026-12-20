@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { MemoryAutomaticPreference, MemoryNoteInfo, MemoryObservationInfo, MemoryPageInfo, MemoryPreferenceScope, MemoryStateInfo, MemorySummaryInfo } from "@qone/protocol";
+import { LOCAL_LLM_PROVIDER_ID, type MemoryAutomaticPreference, type MemoryNoteInfo, type MemoryObservationInfo, type MemoryPageInfo, type MemoryPreferenceScope, type MemoryStateInfo, type MemorySummaryInfo } from "@qone/protocol";
 import { memoryAddition, type MemoryAddition, type MemoryDelivery } from "./memory-context.js";
 import { chars, takeChars, type MemoryStore } from "./memory-store.js";
 import { MemoryConsolidator, type MemoryComplete, type MemorySource } from "./memory-consolidator.js";
@@ -129,10 +129,12 @@ type SearchArgs = {
 /** Ties storage, background consolidation, send-time context and the model tool together. */
 export class MemoryService {
   private consolidator: MemoryConsolidator;
-  private controller = new AbortController();
+  private closed = false;
   private requested = false;
   private worker?: Promise<void>;
   private nextTurnAt = 0;
+  private batch?: AbortController;
+  private resumeLocalAt = 0;
   private retryTimer?: { at: number; timer: ReturnType<typeof setTimeout> };
   private preferredModel?: string;
   private experienceRuns = new Map<string, ExperienceRun>();
@@ -233,22 +235,42 @@ export class MemoryService {
     } catch (error) { this.options.onError(error); }
   }
 
-  /** Only turn events wait for a batch. Startup, edits and explicit refreshes bypass it. */
+  private get usesLocalModel() { return this.modelSelection.modelId?.startsWith(`${LOCAL_LLM_PROVIDER_ID}/`); }
+
+  /** Release the single local slot. Dictation alone must not create a new memory job. */
+  yieldLocal() {
+    if (this.closed || !this.enabled || !this.usesLocalModel) return;
+    this.resumeLocalAt = (this.options.now ?? Date.now)() + (this.options.consolidateIntervalMs ?? 0);
+    if (this.batch) {
+      this.batch.abort();
+      this.retryAt(this.resumeLocalAt);
+    }
+  }
+
+  /** Don't let a batch span two model selections or fill a newly warmed local slot. */
+  refreshAfterSelection() {
+    if (this.usesLocalModel) this.yieldLocal();
+    else this.batch?.abort();
+    return this.refresh();
+  }
+
   refreshAfterTurn() {
-    if (this.controller.signal.aborted || !this.enabled) return;
+    if (this.closed || !this.enabled) return;
     if ((this.options.now ?? Date.now)() < this.nextTurnAt) this.retryAt(this.nextTurnAt);
     else return this.refresh();
   }
 
   /** Single background worker; an event that arrived during a request is never dropped. */
   refresh(): Promise<void> {
-    const signal = this.controller.signal;
-    if (signal.aborted || !this.enabled) return Promise.resolve();
+    if (this.closed || !this.enabled) return Promise.resolve();
     this.requested = true;
     return this.worker ??= Promise.resolve().then(async () => {
       try {
-        while (this.requested && !signal.aborted && this.enabled) {
+        while (this.requested && !this.closed && this.enabled) {
           this.requested = false;
+          if (this.usesLocalModel && (this.options.now ?? Date.now)() < this.resumeLocalAt) return this.retryAt(this.resumeLocalAt);
+          this.batch = new AbortController();
+          const { signal } = this.batch;
           try {
             const version = this.store.settings().version;
             const complete: MemoryComplete = (...args) => {
@@ -262,6 +284,8 @@ export class MemoryService {
             if (progress.retryAt !== undefined && !signal.aborted) this.retryAt(progress.retryAt);
           } catch (error) {
             if (!signal.aborted) this.options.onError(error);
+          } finally {
+            this.batch = undefined;
           }
         }
       } finally {
@@ -280,12 +304,13 @@ export class MemoryService {
     this.retryTimer = { at, timer };
   }
 
-  close() { clearTimeout(this.retryTimer?.timer); this.experienceRuns.clear(); this.controller.abort(); }
+  close() { this.closed = true; clearTimeout(this.retryTimer?.timer); this.experienceRuns.clear(); this.batch?.abort(); }
 
   context(sessionId: string, message: string, modelName?: string): string {
     const settings = this.options.store.settings();
     if (!settings.enabled) return "";
     if (modelName) this.preferredModel = modelName;
+    if (modelName?.startsWith(`${LOCAL_LLM_PROVIDER_ID}/`)) this.yieldLocal();
     this.userTexts.set(sessionId, { text: message, version: settings.version });
     return MEMORY_GUIDANCE;
   }

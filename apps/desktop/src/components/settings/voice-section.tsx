@@ -23,6 +23,8 @@ import {
   deleteLocalWhisperEngine,
   deleteLocalWhisperModel,
   installLocalWhisper,
+  prewarmVoiceModel,
+  releaseVoiceModel,
   requestVoiceStatus,
   saveVoiceConfig,
   transcribeVoiceAudio,
@@ -64,7 +66,7 @@ export function VoiceSection() {
   const testRecorderRef = useRef<VoiceRecorder | null>(null);
   const testRendererRef = useRef<ScrollingWaveformRenderer | null>(null);
   const testRafRef = useRef<number | null>(null);
-  const testCancelRef = useRef<(() => void) | null>(null);
+  const testCancelRef = useRef<ReturnType<typeof transcribeVoiceAudio>["cancel"] | null>(null);
 
   useEffect(() => {
     void requestVoiceStatus().catch(() => undefined);
@@ -79,8 +81,13 @@ export function VoiceSection() {
 
   useEffect(() => () => {
     if (testRafRef.current !== null) window.cancelAnimationFrame(testRafRef.current);
-    testRecorderRef.current?.abort();
-    testCancelRef.current?.();
+    if (testRecorderRef.current) {
+      testRecorderRef.current.abort();
+      testRecorderRef.current = null;
+      releaseVoiceModel();
+    }
+    testCancelRef.current?.("unmount");
+    testCancelRef.current = null;
   }, []);
 
   const persistConfig = async (next: VoiceConfigInfo) => {
@@ -253,8 +260,9 @@ export function VoiceSection() {
 
   const handleToggleTest = async () => {
     if (testPhase === "transcribing") {
-      testCancelRef.current?.();
+      const cancel = testCancelRef.current;
       testCancelRef.current = null;
+      cancel?.();
       setTestPhase("idle");
       return;
     }
@@ -268,6 +276,7 @@ export function VoiceSection() {
       }
       const raw = recorder.stopRaw();
       if (raw.durationMs < 250) {
+        releaseVoiceModel();
         setTestError(t("voice.tooShort"));
         setTestPhase("idle");
         return;
@@ -280,15 +289,17 @@ export function VoiceSection() {
       testCancelRef.current = req.cancel;
       try {
         const res = await req.promise;
+        if (testCancelRef.current !== req.cancel) return;
         testCancelRef.current = null;
         setTestOutput({
           text: res.text || t("voice.emptyResult"),
           meta: `${res.provider} · ${res.model} · ${res.durationMs} ms`,
         });
+        setTestPhase("idle");
       } catch (err) {
+        if (testCancelRef.current !== req.cancel) return;
         testCancelRef.current = null;
         setTestError(err instanceof Error ? err.message : t("voice.transcribeFailed"));
-      } finally {
         setTestPhase("idle");
       }
       return;
@@ -296,6 +307,7 @@ export function VoiceSection() {
 
     setTestError(null);
     setTestOutput(null);
+    if (config.local.enabled) prewarmVoiceModel();
     const recorder = new VoiceRecorder();
     testRecorderRef.current = recorder;
     try {
@@ -313,6 +325,7 @@ export function VoiceSection() {
       testRafRef.current = window.requestAnimationFrame(step);
     } catch (err) {
       recorder.abort();
+      releaseVoiceModel();
       testRecorderRef.current = null;
       setTestError(normalizeMicError(err, t));
       setTestPhase("idle");
@@ -762,7 +775,7 @@ export function VoiceSection() {
               </div>
             </div>
 
-            <div className="voice-field">
+            <div className="voice-field is-wide">
               <span className="voice-field-label">{t("voice.refineLabel")}</span>
               <div className="voice-switch-row" style={{ minHeight: 34 }}>
                 <span className="voice-card-desc" style={{ margin: 0 }}>{t("voice.refineDesc")}</span>

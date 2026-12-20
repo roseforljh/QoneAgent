@@ -46,6 +46,7 @@ import {
   transcribeWithLocalWhisper,
 } from "./local-whisper.js";
 import { transcribeWithCloudProvider } from "./providers.js";
+import { dictationModelReady, dictationRefineTimeoutMs, formatModelSizes, refineDictation } from "./refine.js";
 
 const VOICE_CONFIG_PREF_KEY = "voice.config";
 const log = createLogger("voice");
@@ -67,8 +68,9 @@ export interface VoiceServiceDeps {
   requestStoredSecrets: (keys: string[]) => Promise<Record<string, string>>;
   send: (event: RuntimeEvent) => void;
   fetchImpl?: typeof fetch;
-  /** Proofreads a transcript with the pinned background model; undefined keeps the original. */
-  refine?: (text: string, notes: string, signal: AbortSignal) => Promise<string | undefined>;
+  prepareRefinement?: () => void;
+  context?: (sessionId?: string) => string;
+  complete?: (modelId: string, system: string, prompt: string, signal: AbortSignal) => Promise<{ text: string }>;
 }
 
 /** 合并已保存的语音配置与内置默认服务商，确保新增内置商家平滑出现且不覆盖用户自定义。 */
@@ -154,22 +156,40 @@ export class VoiceService {
     this.releaseModel();
   }
 
-  /** Only the enabled recognizer stays resident. Do not interrupt a recording for a settings edit. */
+  private localWarmKey() {
+    const { local, language, prompt } = this.getConfig();
+    if (!local.enabled) return undefined;
+    const spec = localModelSpecById(local.modelId);
+    return JSON.stringify([local.modelId, local.computeBackend, local.binaryPath, local.modelPath,
+      spec.engine === "sherpa" && [local.threads, language, prompt]]);
+  }
+
+  /** 配置或开关变化时释放已失效的本地语音热进程，不在未录音时主动常驻加载。 */
+  syncWarmModel() {
+    if (this.closed) return;
+    if (this.activeTranscriptions.size) { this.refreshPending = true; return; }
+    this.refreshPending = false;
+    const key = this.localWarmKey();
+    if (!key || (this.warmKey && key !== this.warmKey)) this.releaseModel();
+  }
+
+  /** 按需预热当前启用的本地语音模型（开始录音时触发），空闲后由底层进程自动释放。 */
   async prewarm() {
     if (this.closed) return;
     if (this.activeTranscriptions.size) { this.refreshPending = true; return; }
     this.refreshPending = false;
     const { local, language, prompt } = this.getConfig();
-    const spec = localModelSpecById(local.modelId);
-    const key = JSON.stringify([local.modelId, local.computeBackend, local.binaryPath, local.modelPath,
-      spec.engine === "sherpa" && [local.threads, language, prompt]]);
-    if (local.enabled && key === this.warmKey) return;
-    // An early dictation may have already loaded the right recognizer before the boot timer.
-    if (this.warmKey || !local.enabled) this.releaseModel();
-    if (!local.enabled) return;
+    const key = this.localWarmKey();
+    if (!key) {
+      this.releaseModel();
+      return;
+    }
+    if (this.warming && key === this.warmKey) return;
+    if (this.warmKey && key !== this.warmKey) this.releaseModel();
     this.warmKey = key;
     const controller = this.warming = new AbortController();
     try {
+      const spec = localModelSpecById(local.modelId);
       const warm = spec.engine === "sherpa" ? prewarmLocalSherpa : prewarmLocalWhisper;
       await warm({ config: local, language, prompt, signal: controller.signal });
     } catch (error) {
@@ -177,6 +197,8 @@ export class VoiceService {
         this.warmKey = undefined;
         log.warn("local voice warmup unavailable", { model: local.modelId, err: String(error) });
       }
+    } finally {
+      if (this.warming === controller) this.warming = undefined;
     }
   }
 
@@ -329,9 +351,20 @@ export class VoiceService {
         return;
       }
 
+      case "voice.prewarm": {
+        if (cmd.release) {
+          if (this.activeTranscriptions.size === 0) this.releaseModel();
+          else this.refreshPending = true;
+        } else {
+          void this.prewarm();
+        }
+        this.deps.send({ type: "pong", requestId: cmd.requestId });
+        return;
+      }
+
       case "voice.config.set": {
         this.saveConfig(cmd.config);
-        void this.prewarm();
+        this.syncWarmModel();
         const status = await this.getStatus();
         this.deps.send({ type: "voice.status", requestId: cmd.requestId, status });
         return;
@@ -411,7 +444,7 @@ export class VoiceService {
               onProgress: (progress) => this.deps.send({ type: "voice.progress", progress }),
             });
           }
-          void this.prewarm();
+          this.syncWarmModel();
           // 先释放下载锁再计算最终状态，否则发回前端的 voice.status 会误带 downloading: true 导致转圈卡死。
           if (this.installController === controller) this.installController = null;
           const status = await this.getStatus();
@@ -436,7 +469,7 @@ export class VoiceService {
 
       case "voice.transcribe.cancel": {
         const active = this.activeTranscriptions.get(cmd.targetRequestId);
-        if (active) active.abort();
+        if (active) active.abort(cmd.reason ?? "user");
         this.deps.send({ type: "pong", requestId: cmd.requestId });
         return;
       }
@@ -454,10 +487,13 @@ export class VoiceService {
         this.activeTranscriptions.set(cmd.requestId, controller);
         const startedAt = Date.now();
         try {
+          // Release the shared inference slot while ASR runs, before the proofreading deadline starts.
+          if (config.refine) this.deps.prepareRefinement?.();
           let text: string;
           let providerLabel: string;
           let modelLabel: string;
           if (useLocal) {
+            this.warmKey = this.localWarmKey();
             const spec = localModelSpecById(config.local.modelId);
             if (spec.engine === "sherpa") {
               text = await transcribeWithLocalSherpa({
@@ -482,6 +518,8 @@ export class VoiceService {
               providerLabel = backend === "cpu" ? "local-whisper" : `local-whisper (${backend})`;
               modelLabel = config.local.modelId;
             }
+            // 本地识别完成后立即释放语音模型进程，不在校对或空闲期间继续占内存。
+            if (this.activeTranscriptions.size === 1) this.releaseModel();
           } else {
             const targetId = cmd.profileId ?? config.activeProfileId;
             const profile = config.profiles.find((p) => p.id === targetId);
@@ -503,14 +541,27 @@ export class VoiceService {
             providerLabel = profile.name;
             modelLabel = profile.model;
           }
+          controller.signal.throwIfAborted();
           const recognizedMs = Date.now() - startedAt;
-          let refined = false;
-          if (config.refine && text.trim() && this.deps.refine) {
-            // A slow or unavailable proofreader adds at most a bounded wait, scaled to the text it must rewrite.
-            const better = await this.deps.refine(text, prompt, AbortSignal.any([controller.signal, AbortSignal.timeout(Math.min(30_000, 5_000 + text.length * 50))]))
-              .catch((error) => { log.warn("voice refine skipped", { err: error instanceof Error ? error.message : String(error) }); return undefined; });
-            if (controller.signal.aborted) throw new Error("语音转写已取消");
-            if (better) { text = better; refined = true; }
+          const original = text;
+          const refineModel = config.refine ? this.deps.prefs.get<string | null>("memory.model") : undefined;
+          let refinement = config.refine ? "skipped" : "off";
+          if (config.refine && text.trim()) {
+            const { complete } = this.deps;
+            const timeout = AbortSignal.timeout(dictationRefineTimeoutMs(text));
+            try {
+              const context = this.deps.context?.(cmd.sessionId) ?? "";
+              text = formatModelSizes(text, `${prompt}\n${context}`);
+              if (complete && refineModel && dictationModelReady(refineModel)) {
+                this.deps.send({ type: "voice.transcribe.stage", requestId: cmd.requestId, stage: "refining" });
+                const signal = AbortSignal.any([controller.signal, timeout]);
+                const better = await refineDictation(text, prompt, (system, user) => complete(refineModel, system, user, signal), context);
+                refinement = better ? "applied" : "kept";
+                if (better && !timeout.aborted) text = better;
+              }
+            } catch { refinement = "failed"; }
+            controller.signal.throwIfAborted();
+            if (timeout.aborted) refinement = "timeout";
           }
           const durationMs = Date.now() - startedAt;
           const audioSec = Math.round((Math.max(0, audioBuffer.byteLength - 44) / 32_000) * 10) / 10;
@@ -519,7 +570,9 @@ export class VoiceService {
             model: modelLabel,
             durationMs,
             recognizedMs,
-            refined,
+            refined: original !== text,
+            refineModel,
+            refinement,
             audioSec,
             textLength: text.length,
           });
@@ -532,6 +585,11 @@ export class VoiceService {
             model: modelLabel,
           });
         } catch (error) {
+          // The caller has already settled this request. A second error would surface as a global alert.
+          if (controller.signal.aborted) {
+            log.info("voice transcription cancelled", { reason: this.closed ? "shutdown" : controller.signal.reason, durationMs: Date.now() - startedAt });
+            return;
+          }
           log.warn("voice transcribe failed", {
             useLocal,
             model: useLocal ? config.local.modelId : (cmd.profileId ?? config.activeProfileId),
@@ -542,13 +600,8 @@ export class VoiceService {
           throw error;
         } finally {
           this.activeTranscriptions.delete(cmd.requestId);
-          if (useLocal && controller.signal.aborted && !this.closed) {
-            // An in-flight native decode is cancelled by terminating its worker. Rejoin any
-            // still-live worker (e.g. a queued cancellation), otherwise warm a replacement.
-            this.warmKey = undefined;
-            this.refreshPending = true;
-          }
-          if (this.refreshPending || (useLocal && !config.local.enabled)) void this.prewarm();
+          if (useLocal && this.activeTranscriptions.size === 0) this.releaseModel();
+          else if (this.refreshPending) this.syncWarmModel();
         }
         return;
       }

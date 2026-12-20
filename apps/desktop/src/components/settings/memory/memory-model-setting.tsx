@@ -49,7 +49,10 @@ export function MemoryModelSetting({ modelId, thinking, disabled, onChange }: {
         }
         if (id !== modelId) onChange(id);
       },
-      setThinking: (id, level) => onChange(id, level),
+      setThinking: (id, level) => {
+        if (id === modelId && level === thinking) return;
+        onChange(id, level);
+      },
     }} />
     <p className="memory-hint memory-model-hint">
       {unavailable ? <>

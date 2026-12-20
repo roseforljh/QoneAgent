@@ -9,6 +9,14 @@ export const localLlmCatalog = [
     descriptionEn: "Balanced for Chinese chat, coding and tool use.",
   },
   {
+    id: "qwen3.5-9b", name: "Qwen3.5 9B", ramGB: 16, context: 16384, thinking: true,
+    repo: "unsloth/Qwen3.5-9B-GGUF", revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+    file: "Qwen3.5-9B-Q4_K_M.gguf", bytes: 5680522464,
+    sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+    descriptionZh: "可用于中文写作和听写校对。比 4B 更占显存，部分计算转到 CPU 时会变慢。",
+    descriptionEn: "Chinese writing and dictation proofreading. Uses more VRAM than 4B and slows down with CPU offload.",
+  },
+  {
     id: "gemma-4-e2b-it", name: "Gemma 4 E2B IT", ramGB: 16, context: 32768,
     repo: "unsloth/gemma-4-E2B-it-GGUF", revision: "0314792d7f1f7e229411f620751375812bb9faf2",
     file: "gemma-4-E2B-it-Q4_K_M.gguf", bytes: 3106738272,

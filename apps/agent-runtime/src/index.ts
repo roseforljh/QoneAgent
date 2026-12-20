@@ -63,7 +63,7 @@ import { AppOpenCliBridge } from "./app-opencli-bridge.js";
 import { createRuntimeMemory } from "./memory/runtime-memory.js";
 import { ServerService } from "./servers/server-service.js";
 import { VoiceService } from "./voice/service.js";
-import { refineDictation } from "./voice/refine.js";
+import { dictationContext } from "./voice/dictation-context.js";
 import { RunCheckpoints } from "./run-checkpoints.js";
 import { recoverInterruptedRuns, restoreModelKeys, resumeInterruptedRuns } from "./run-recovery.js";
 import { ScheduleService } from "./schedules/schedule-service.js";
@@ -142,7 +142,8 @@ const sideConversations = new SideConversationService(db);
 // Late-bound adapter: server changes rebuild idle agent sessions so tool lists stay current.
 const servers: ServerService = new ServerService(preferencesRepo, (event) => send(event), () => adapter.invalidateSessions());
 const voice = new VoiceService({ prefs: preferencesRepo, runtimeSecrets, requestStoredSecrets: (keys) => requestStoredSecrets(send, "voice", keys), send,
-  refine: (text, notes, signal) => { const modelId = preferencesRepo.get<string | null>("memory.model"); return modelId ? refineDictation(text, notes, (system, prompt) => adapter.completeText(modelId, undefined, system, prompt, 2048, signal, { task: "dictation" })) : Promise.resolve(undefined); } });
+  prepareRefinement: () => memory.yieldLocal(), context: id => dictationContext(id, { sessions: sessionRepo, workspaces: workspaceRepo, messages: messageRepo }),
+  complete: (modelId, system, prompt, signal) => adapter.completeText(modelId, undefined, system, prompt, 2048, signal, { task: "dictation" }) });
 // Execution statistics record locally; only the global memory grant permits analysis.
 const executionUsageRepo = new ExecutionUsageRepo(db);
 const executionIncidentRepo = new ExecutionIncidentRepo(db);
@@ -1088,11 +1089,10 @@ function startBackgroundBoot() {
       resumeInterruptedRuns(recoveredRuns, { sessions: sessionRepo, goals: goalRepo, busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId), continueGoal: scheduleGoalContinuation, run: runInternal, warn: (message, meta) => log.warn(message, meta) });
       schedules.start();
     });
-  const startup = localLlm.start(() => voice.prewarm());
-  void modelsReady.then(async () => {
+  void localLlm.start();
+  void modelsReady.then(() => {
     antigravity.warmUp();
-    if (memory.modelSelection.modelId?.startsWith(`${LOCAL_LLM_PROVIDER_ID}/`)) await startup;
-    return memory.refresh();
+    return memory.refreshAfterSelection();
   }).catch(() => {});
 }
 const backgroundBootTimer = setTimeout(startBackgroundBoot, 150).unref();

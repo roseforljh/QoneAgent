@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { LocalLlmSpec } from "@qone/protocol";
 import { runtimeError } from "../runtime-localization.js";
-import { ensureEngine } from "./engine.js";
+import { ensureEngine, selectEngineVariant } from "./engine.js";
 import { installedModels, localRoot, weightPath } from "./weights.js";
 
 const host = "127.0.0.1";
@@ -24,10 +24,16 @@ function computeServerThreads(cpuCount = os.cpus().length) {
 
 function buildServerArgs(model: LocalLlmSpec, port: number) {
   const threads = String(computeServerThreads());
+  // b13368 allows 8 GiB of old slot snapshots, in addition to the live KV and Vulkan staging.
+  // Budget 1/8 of pre-load headroom for historical prompts: a full 32K snapshot alone can
+  // exceed 1 GiB, with another copy staged by Vulkan. Zero would turn off snapshot reuse.
+  const snapshotMiB = Math.max(1, Math.min(8192, Math.floor(os.freemem() / 8 / 1024 ** 2)));
   // --poll 0 关闭忙等轮询；保留默认 warmup 让预热在低优先级下完成首次初始化。
   return [
     "--model", weightPath(model), "--alias", model.id, "--host", host, "--port", String(port),
     "--ctx-size", String(model.context), "--parallel", "1", "--fit", "on", "--jinja", "--reasoning", "off",
+    // Windows keeps mapped GGUF pages after Vulkan uploads. Stream weights instead; keep CPU mmap and KV caching.
+    "--load-mode", selectEngineVariant() === "vulkan" ? "dio" : "auto", "--cache-ram", String(snapshotMiB),
     "--threads", threads, "--threads-batch", threads, "--threads-http", "2", "--poll", "0",
     "--offline", "--no-ui", "--no-slots", "--no-mmproj",
   ];
@@ -46,6 +52,9 @@ async function availablePort() {
   if (!address || typeof address === "string") throw new Error("No loopback port available");
   return address.port;
 }
+
+// Windows kill() requests termination; only close confirms the previous process has released its resources.
+let previousExit = Promise.resolve();
 
 class ModelProcess extends EventTarget {
   readonly key = randomUUID();
@@ -67,6 +76,8 @@ class ModelProcess extends EventTarget {
     try {
       const signal = this.controller.signal;
       const exe = await ensureEngine(localRoot(), signal, () => {}, { allowDownload: false });
+      await previousExit;
+      signal.throwIfAborted();
       const port = await availablePort();
       signal.throwIfAborted();
       const baseUrl = `http://${host}:${port}/v1`;
@@ -78,6 +89,7 @@ class ModelProcess extends EventTarget {
       const child = this.child = spawn(exe, buildServerArgs(this.model, port), {
         cwd: path.dirname(exe), env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
       });
+      previousExit = new Promise<void>(resolve => child.once("close", () => resolve()));
       // 加载与 warmup 阶段降到 BelowNormal，避免抢占 UI 与语音线程。
       setProcessPriority(child.pid, lowPriority);
       let detail = "";

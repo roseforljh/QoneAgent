@@ -48,6 +48,8 @@ describe("voice protocol & providers", () => {
   test("decodes all voice commands through protocol boundary", () => {
     const config = createDefaultVoiceConfig();
     expect(decodeCommand(JSON.stringify({ type: "voice.status", requestId: "r1" }))?.type).toBe("voice.status");
+    expect(decodeCommand(JSON.stringify({ type: "voice.prewarm", requestId: "r1b" }))?.type).toBe("voice.prewarm");
+    expect(decodeCommand(JSON.stringify({ type: "voice.prewarm", requestId: "r1c", release: true }))).toMatchObject({ type: "voice.prewarm", release: true });
     expect(decodeCommand(JSON.stringify({ type: "voice.config.set", requestId: "r2", config }))?.type).toBe("voice.config.set");
     expect(decodeCommand(JSON.stringify({ type: "voice.local.install", requestId: "r3", modelId: "large-v3-turbo", mirror: "hf-mirror", computeBackend: "cuda-12" }))?.type).toBe("voice.local.install");
     expect(decodeCommand(JSON.stringify({ type: "voice.local.cancel", requestId: "r4" }))?.type).toBe("voice.local.cancel");
@@ -348,6 +350,11 @@ describe("voice protocol & providers", () => {
       expect(statusEvent.status.configuredKeyProfileIds).toContain("groq");
     }
 
+    await service.handle({ type: "voice.prewarm", requestId: "req-pw" });
+    expect(events.at(-1)).toEqual({ type: "pong", requestId: "req-pw" });
+    await service.handle({ type: "voice.prewarm", requestId: "req-rel", release: true });
+    expect(events.at(-1)).toEqual({ type: "pong", requestId: "req-rel" });
+
     await service.handle({
       type: "voice.transcribe",
       requestId: "req-tr",
@@ -421,6 +428,83 @@ describe("voice protocol & providers", () => {
       if (prevDataDir === undefined) delete process.env.QONE_DATA_DIR;
       else process.env.QONE_DATA_DIR = prevDataDir;
       await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("sherpa-process reuses warm worker across calls, unloads after idle, and reloads on demand", async () => {
+    const harness = `
+      import { mock, test } from "bun:test";
+      import assert from "node:assert/strict";
+      import { EventEmitter } from "node:events";
+      import { PassThrough } from "node:stream";
+      import path from "node:path";
+
+      test("sherpa idle harness", async () => {
+        const spawns = [];
+        mock.module("node:fs/promises", () => ({
+          copyFile: async () => {},
+          rm: async () => {},
+        }));
+        mock.module("node:child_process", () => ({
+          spawn: () => {
+            const proc = new EventEmitter();
+            proc.stdin = new PassThrough();
+            proc.stderr = new PassThrough();
+            proc.killed = false;
+            proc.kill = () => {
+              if (!proc.killed) {
+                proc.killed = true;
+                proc.stderr.end();
+                proc.emit("close", 0, null);
+              }
+              return true;
+            };
+            let ready = false;
+            proc.stdin.on("data", (buf) => {
+              for (const line of buf.toString("utf8").split(/\\r?\\n/).filter(Boolean)) {
+                if (!ready) {
+                  ready = true;
+                  proc.stderr.write('qone-asr:{"ready":true}\\n');
+                } else {
+                  proc.stderr.write('qone-asr:{"text":"ok"}\\n');
+                }
+              }
+            });
+            spawns.push(proc);
+            return proc;
+          },
+        }));
+        const mod = await import(${JSON.stringify(path.resolve(import.meta.dir, "../src/voice/sherpa-process.ts"))});
+        assert.equal(mod.SHERPA_IDLE_MS, 3 * 60_000);
+        await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [], undefined, 50);
+        assert.equal(spawns.length, 1);
+        assert.equal(spawns[0].killed, false);
+        const res = await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [Buffer.from("wav")], undefined, 50);
+        assert.equal(spawns.length, 1);
+        assert.ok(res.stdout.includes('"ok"'));
+        await Bun.sleep(90);
+        assert.equal(spawns[0].killed, true);
+        await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [], undefined, 50);
+        assert.equal(spawns.length, 2);
+        mod.stopSherpaProcess();
+        assert.equal(spawns[1].killed, true);
+        console.log("SHERPA_IDLE_OK");
+      });
+    `;
+    const dir = await mkdtemp(path.join(os.tmpdir(), "qone-sherpa-idle-"));
+    try {
+      const testFile = path.join(dir, "harness.test.ts");
+      await writeFile(testFile, harness, "utf8");
+      const proc = Bun.spawn([process.execPath, "test", testFile], {
+        cwd: path.resolve(import.meta.dir, "../../.."),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      expect(exitCode, `${stdout}\n${stderr}`).toBe(0);
+      expect(stdout).toContain("SHERPA_IDLE_OK");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

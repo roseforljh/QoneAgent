@@ -90,8 +90,15 @@ export class MemoryConsolidator {
     if (progress.more || signal?.aborted || !this.store.authorized(version)) return progress;
     const backfill = await this.backfillExperiences(call, version);
     if (backfill.more || signal?.aborted || !this.store.authorized(version)) return { changed: progress.changed || backfill.changed, more: backfill.more };
-    const merged = await this.consolidate(call, version, chunks);
-    return { changed: progress.changed || backfill.changed || merged, more: false, retryAt: this.deferredUntil };
+    const previous = this.lastConsolidation;
+    try {
+      const merged = await this.consolidate(call, version, chunks);
+      return { changed: progress.changed || backfill.changed || merged, more: false, retryAt: this.deferredUntil };
+    } catch (error) {
+      // Yielding the local slot to a dictation must not consume the daily overview rebuild.
+      if (signal?.aborted) this.lastConsolidation = previous;
+      throw error;
+    }
   }
 
   /**

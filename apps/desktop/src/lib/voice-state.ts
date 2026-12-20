@@ -16,6 +16,8 @@ import { invoke } from "./desktop-bridge";
 import { hasDesktopBridge, useStore } from "../store";
 import { translateCurrent as t } from "../localization";
 
+export type VoiceTranscriptionStage = Extract<RuntimeEvent, { type: "voice.transcribe.stage" }>["stage"];
+
 export interface VoiceTranscriptionOutcome {
   text: string;
   durationMs: number;
@@ -85,7 +87,9 @@ let snapshot: VoiceClientSnapshot = {
 
 const listeners = new Set<() => void>();
 const pendingStatus = new Map<string, { resolve: (status: VoiceStatusInfo) => void; reject: (error: Error) => void }>();
-const pendingTranscribe = new Map<string, { resolve: (result: VoiceTranscriptionOutcome) => void; reject: (error: Error) => void }>();
+const pendingTranscribe = new Map<string, { resolve: (result: VoiceTranscriptionOutcome) => void; reject: (error: Error) => void; onStage?: (stage: VoiceTranscriptionStage) => void }>();
+// A failure already in flight when the composer closes still belongs to this feature, not the global banner.
+const transcriptionPrefix = "voice.transcribe:";
 
 function notify() {
   for (const listener of listeners) listener();
@@ -150,6 +154,18 @@ function sendStatusCommand(
 
 export function requestVoiceStatus(): Promise<VoiceStatusInfo> {
   return sendStatusCommand((requestId) => ({ type: "voice.status", requestId }), 15_000);
+}
+
+/** 开始录音时按需触发本地语音模型预热，避免程序空闲常驻内存。 */
+export function prewarmVoiceModel(): void {
+  if (!snapshot.status.config.local.enabled) return;
+  void sendRuntime({ type: "voice.prewarm", requestId: crypto.randomUUID() });
+}
+
+/** 取消或放弃录音时立即释放已预热的本地语音进程。 */
+export function releaseVoiceModel(): void {
+  if (!snapshot.status.config.local.enabled) return;
+  void sendRuntime({ type: "voice.prewarm", requestId: crypto.randomUUID(), release: true });
 }
 
 export function saveVoiceConfig(config: VoiceConfigInfo): Promise<VoiceStatusInfo> {
@@ -218,8 +234,12 @@ export function transcribeVoiceAudio(options: {
   prompt?: string;
   useLocal?: boolean;
   profileId?: string;
-}): { requestId: string; promise: Promise<VoiceTranscriptionOutcome>; cancel: () => void } {
-  const requestId = crypto.randomUUID();
+  /** Conversation being dictated into; the runtime reads its recent messages as proofreading context. */
+  sessionId?: string;
+  /** Recognition is done and the background model is proofreading. */
+  onStage?: (stage: VoiceTranscriptionStage) => void;
+}): { requestId: string; promise: Promise<VoiceTranscriptionOutcome>; cancel: (reason?: "user" | "unmount") => void } {
+  const requestId = transcriptionPrefix + crypto.randomUUID();
   const local = snapshot.status.config.local;
   const isQwen = (options.useLocal ?? local.enabled) && ["qwen3-asr", "funasr-nano"].includes(localModelSpecById(local.modelId).sherpaKind ?? "");
   let settled = false;
@@ -228,10 +248,11 @@ export function transcribeVoiceAudio(options: {
       if (settled) return;
       settled = true;
       pendingTranscribe.delete(requestId);
-      void sendRuntime({ type: "voice.transcribe.cancel", requestId: crypto.randomUUID(), targetRequestId: requestId });
+      void sendRuntime({ type: "voice.transcribe.cancel", requestId: crypto.randomUUID(), targetRequestId: requestId, reason: "timeout" });
       reject(new Error(t("voice.errorTimeout")));
     }, voiceTranscriptionTimeoutMs(isQwen ? options.audioBase64.length * 3 / 4 : 0));
     pendingTranscribe.set(requestId, {
+      onStage: options.onStage,
       resolve: (result) => {
         if (settled) return;
         settled = true;
@@ -256,6 +277,7 @@ export function transcribeVoiceAudio(options: {
       ...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
       ...(options.useLocal !== undefined ? { useLocal: options.useLocal } : {}),
       ...(options.profileId ? { profileId: options.profileId } : {}),
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
     }).then(
       (ok) => {
         if (!ok) dispatchVoiceError(requestId, t("error.runtimeUnavailable"));
@@ -264,10 +286,10 @@ export function transcribeVoiceAudio(options: {
     );
   });
 
-  const cancel = () => {
+  const cancel = (reason: "user" | "unmount" = "user") => {
     const entry = pendingTranscribe.get(requestId);
     if (!entry) return;
-    void sendRuntime({ type: "voice.transcribe.cancel", requestId: crypto.randomUUID(), targetRequestId: requestId });
+    void sendRuntime({ type: "voice.transcribe.cancel", requestId: crypto.randomUUID(), targetRequestId: requestId, reason });
     entry.reject(new Error(t("voice.errorCancelled")));
   };
 
@@ -292,6 +314,10 @@ export function dispatchVoiceProgress(progress: VoiceProgressInfo): void {
       local: { ...snapshot.status.local, downloading: !doneOrError },
     },
   });
+}
+
+export function dispatchVoiceStage(message: Extract<RuntimeEvent, { type: "voice.transcribe.stage" }>): void {
+  pendingTranscribe.get(message.requestId)?.onStage?.(message.stage);
 }
 
 export function dispatchVoiceTranscribed(message: Extract<RuntimeEvent, { type: "voice.transcribed" }>): void {
@@ -321,7 +347,7 @@ export function dispatchVoiceError(requestId: string | undefined, message: strin
     transcribeReq.reject(new Error(message));
     return true;
   }
-  return false;
+  return requestId.startsWith(transcriptionPrefix);
 }
 
 export function resetVoiceRequests(): void {

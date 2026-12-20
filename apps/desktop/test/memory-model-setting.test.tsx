@@ -135,6 +135,24 @@ test("memory picker reuses ModelPicker, filters eligible models, adjusts thinkin
   expect(document.querySelector(".q-model-picker-model-name")?.textContent).toBe("Shared");
   expect(document.querySelector(".q-model-picker-thinking-label")?.textContent).toBe("不思考");
 
+  // Drag through multiple levels: preview immediately, persist once on release, never on cancel.
+  slider.setPointerCapture = () => {};
+  slider.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 120, 30);
+  const point = (type: string, clientX: number) => act(async () => {
+    slider.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, clientX }));
+  });
+  await point("pointerdown", 60);
+  await point("pointermove", 110);
+  expect(slider.getAttribute("aria-valuenow")).toBe("2");
+  expect(events).toHaveLength(1);
+  await point("pointerup", 110);
+  expect(events).toHaveLength(2);
+  expect(events.at(-1)).toEqual({ modelId: "alpha/shared", thinking: "high" });
+  await point("pointerdown", 10);
+  await point("pointercancel", 10);
+  expect(events).toHaveLength(2);
+  expect(slider.getAttribute("aria-valuenow")).toBe("2");
+
   // 商家列表排除图片和 Antigravity 服务商
   await act(async () => document.querySelector<HTMLButtonElement>(".q-model-picker-provider-button")!.click());
   const providerNames = [...document.querySelectorAll<HTMLElement>(".q-model-picker-advanced [role=option] .q-model-picker-option-name")].map((node) => node.textContent?.trim());

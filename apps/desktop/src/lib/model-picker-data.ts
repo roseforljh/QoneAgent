@@ -112,8 +112,7 @@ export function readPickerProviders(): PickerProvider[] {
 }
 
 /** The provider new conversations start with. */
-export function readCurrentProvider(): PickerProvider | undefined {
-  const profiles = readPickerProviders();
+export function readCurrentProvider(profiles = readPickerProviders()): PickerProvider | undefined {
   const activeId = window.localStorage.getItem(ACTIVE_PROVIDER_STORAGE_KEY);
   return profiles.find((item) => item.id === activeId) ?? profiles[0];
 }

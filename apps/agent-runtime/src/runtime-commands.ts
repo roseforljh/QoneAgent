@@ -178,9 +178,10 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       try { await services.team.handle(cmd); } catch (error) { services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) }); }
       return true;
     case "localLlm.manage":
+      if (cmd.action === "select" && cmd.modelId) services.memory.yieldLocal();
       await services.localLlm.handle(cmd);
       return true;
-    case "voice.status": case "voice.config.set": case "voice.local.install": case "voice.local.cancel":
+    case "voice.status": case "voice.prewarm": case "voice.config.set": case "voice.local.install": case "voice.local.cancel":
     case "voice.local.delete-model": case "voice.local.delete-engine": case "voice.transcribe": case "voice.transcribe.cancel":
       try { await services.voice.handle(cmd); } catch (error) { services.send({ type: "error", requestId: cmd.requestId, message: error instanceof Error ? error.message : String(error) }); }
       return true;

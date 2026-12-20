@@ -33,7 +33,8 @@ for (const [key, value] of Object.entries({
 
 const { createRoot } = await import("react-dom/client");
 const { AdaptiveAudioMeter, VoiceRecorder, encodeWav16kMono, resampleTo16k, uint8ArrayToBase64 } = await import("../src/lib/voice-audio");
-const { _resetVoiceStateForTest, dispatchVoiceError, dispatchVoiceTranscribed } = await import("../src/lib/voice-state");
+const { _resetVoiceStateForTest, dispatchVoiceError, dispatchVoiceStage, dispatchVoiceTranscribed, transcribeVoiceAudio } = await import("../src/lib/voice-state");
+const { handleFeatureEvent } = await import("../src/store/feature-events");
 const { translateCurrent } = await import("../src/localization");
 const { useStore } = await import("../src/store");
 const {
@@ -69,6 +70,8 @@ afterAll(() => {
 function makeController(overrides: Record<string, unknown> = {}) {
   return {
     phase: "idle" as const,
+    stage: "recognizing" as const,
+    refineEnabled: false,
     submitAction: null,
     elapsedSec: 0,
     error: null,
@@ -174,6 +177,48 @@ test("空转写不插入或发送，重试复用原录音而不重新开麦", as
   }
 });
 
+test("转写过程先显示识别中，收到后端校对阶段后切换到智能校对，完成后填入校对结果", async () => {
+  const config = createDefaultVoiceConfig();
+  config.soundEffects = false;
+  config.refine = true;
+  _resetVoiceStateForTest({ config, ready: true });
+  const start = spyOn(VoiceRecorder.prototype, "start").mockResolvedValue(undefined);
+  const stop = spyOn(VoiceRecorder.prototype, "stopRaw").mockReturnValue({ chunks: [new Float32Array(16000)], sampleRate: 16000, durationMs: 1000 });
+  const original = useStore.getState().send;
+  const inserted: string[] = [];
+  let requestId = "";
+  let controller!: ReturnType<typeof useComposerDictation>;
+  function TestComposer() {
+    controller = useComposerDictation({ onInsertText: text => inserted.push(text), onSend: () => {}, sessionId: "session-1" });
+    return <ComposerDictationBar controller={controller} />;
+  }
+  try {
+    let sentSession: string | undefined;
+    useStore.setState({ send: async cmd => { if (cmd.type === "voice.transcribe") { requestId = cmd.requestId; sentSession = cmd.sessionId; } return true; } });
+    await mount(<TestComposer />);
+    await act(() => controller.startDictation());
+    let pending!: Promise<void>;
+    await act(() => { pending = controller.stopDictation("insert"); });
+    for (let i = 0; i < 100 && !requestId; i++) await act(async () => { await Bun.sleep(5); });
+    expect(requestId).not.toBe("");
+    expect(sentSession).toBe("session-1");
+    expect(controller.phase).toBe("transcribing");
+    expect(controller.stage).toBe("recognizing");
+    expect(document.querySelector(".q-dictation-progress")?.getAttribute("data-stage")).toBe("recognizing");
+    await act(async () => dispatchVoiceStage({ type: "voice.transcribe.stage", requestId, stage: "refining" }));
+    expect(controller.stage).toBe("refining");
+    expect(document.querySelector(".q-dictation-progress")?.getAttribute("data-stage")).toBe("refining");
+    await act(async () => dispatchVoiceTranscribed({ type: "voice.transcribed", requestId, text: "“会话”已定位。", durationMs: 10, provider: "local", model: "qwen3-asr-0.6b" }));
+    await act(() => pending);
+    expect(inserted).toEqual(["“会话”已定位。"]);
+    expect(controller.phase).toBe("idle");
+  } finally {
+    start.mockRestore();
+    stop.mockRestore();
+    useStore.setState({ send: original });
+  }
+});
+
 test("ComposerDictationButton 与 ComposerDictationBar 正确覆盖 Codex 各交互态", async () => {
   let started = 0;
   let stoppedAction = "";
@@ -223,6 +268,18 @@ test("ComposerDictationButton 与 ComposerDictationBar 正确覆盖 Codex 各交
   expect(busyBtn!.querySelector(".q-dictation-busy-cancel")).not.toBeNull();
   await act(async () => { busyBtn!.click(); });
   expect(stoppedAction).toBe("abort");
+
+  // 转写阶段：未开启校对时只有「识别中」，开启后展示识别 → 校对两步，并随后端阶段切换
+  const progress = () => document.querySelector<HTMLElement>(".q-dictation-progress")!;
+  const steps = () => [...progress().querySelectorAll<HTMLElement>(".q-dictation-step")].map((step) => step.dataset.state);
+  expect(progress().getAttribute("role")).toBe("status");
+  expect(steps()).toEqual(["active"]);
+  await mount(<ComposerDictationBar controller={makeController({ phase: "transcribing", submitAction: "insert", refineEnabled: true })} />);
+  expect(steps()).toEqual(["active", "pending"]);
+  expect(progress().dataset.stage).toBe("recognizing");
+  await mount(<ComposerDictationBar controller={makeController({ phase: "transcribing", submitAction: "insert", refineEnabled: true, stage: "refining" })} />);
+  expect(steps()).toEqual(["done", "active"]);
+  expect(progress().getAttribute("aria-label")).toBe(translateCurrent("voice.stageRefining"));
 
   await mount(
     <>
@@ -423,4 +480,110 @@ test("VoiceSection 全部云端服务商卡片均支持模型选择与自定义�
     expect(card.querySelector(".voice-provider-model-select")).not.toBeNull();
   }
   expect(document.body.textContent).toContain("bigmodel-v2-custom");
+});
+
+test("主动取消转写后，后端延迟返回的取消错误被吞掉，不漏到全局错误横幅", async () => {
+  const original = useStore.getState().send;
+  const sent: Array<{ type: string; targetRequestId?: string }> = [];
+  try {
+    useStore.setState({ send: async (cmd) => {
+      if (cmd.type === "voice.transcribe" || cmd.type === "voice.transcribe.cancel") {
+        sent.push({ type: cmd.type, targetRequestId: cmd.type === "voice.transcribe.cancel" ? cmd.targetRequestId : undefined });
+      }
+      return true;
+    } });
+    const req = transcribeVoiceAudio({ audioBase64: "UklGRg==", mimeType: "audio/wav" });
+    req.cancel();
+    await expect(req.promise).rejects.toThrow(translateCurrent("voice.errorCancelled"));
+    expect(sent).toEqual([
+      { type: "voice.transcribe", targetRequestId: undefined },
+      { type: "voice.transcribe.cancel", targetRequestId: req.requestId },
+    ]);
+    // 后端稍后返回同一个 requestId 的取消错误时，应被 handleFeatureEvent/dispatchVoiceError 消费掉
+    expect(handleFeatureEvent({ type: "error", requestId: req.requestId, message: "语音转写已取消" })).toBe(true);
+    // 非听写请求的错误仍交给原有路由
+    expect(handleFeatureEvent({ type: "error", requestId: "other-req", message: "语音转写已取消" })).toBe(false);
+  } finally {
+    useStore.setState({ send: original });
+  }
+});
+
+test("卸载听写组件触发取消时，后端随后返回的取消错误同样不会漏到全局错误横幅", async () => {
+  const config = createDefaultVoiceConfig();
+  config.soundEffects = false;
+  _resetVoiceStateForTest({ config, ready: true });
+  const start = spyOn(VoiceRecorder.prototype, "start").mockResolvedValue(undefined);
+  const stop = spyOn(VoiceRecorder.prototype, "stopRaw").mockReturnValue({ chunks: [new Float32Array(16000)], sampleRate: 16000, durationMs: 1000 });
+  const original = useStore.getState().send;
+  let requestId = "";
+  let cancelledTarget = "";
+  let reason: string | undefined;
+  let controller!: ReturnType<typeof useComposerDictation>;
+  function TestComposer() {
+    controller = useComposerDictation({ onInsertText: () => {}, onSend: () => {} });
+    return <ComposerDictationBar controller={controller} />;
+  }
+  try {
+    useStore.setState({ send: async (cmd) => {
+      if (cmd.type === "voice.transcribe") requestId = cmd.requestId;
+      if (cmd.type === "voice.transcribe.cancel") {
+        cancelledTarget = cmd.targetRequestId;
+        reason = cmd.reason;
+      }
+      return true;
+    } });
+    await mount(<TestComposer />);
+    await act(() => controller.startDictation());
+    await act(() => { void controller.stopDictation("insert"); });
+    for (let i = 0; i < 100 && !requestId; i++) await act(async () => { await Bun.sleep(5); });
+    expect(requestId).not.toBe("");
+    await act(async () => { activeRoot!.unmount(); activeRoot = null; });
+    expect(cancelledTarget).toBe(requestId);
+    expect(handleFeatureEvent({ type: "error", requestId, message: "语音转写已取消" })).toBe(true);
+    expect(reason).toBe("unmount");
+  } finally {
+    start.mockRestore();
+    stop.mockRestore();
+    useStore.setState({ send: original });
+  }
+});
+
+test("本地语音开启时点击录音立即发送 voice.prewarm，取消录音立即发送 release，云端模式不发送", async () => {
+  const start = spyOn(VoiceRecorder.prototype, "start").mockResolvedValue(undefined);
+  const original = useStore.getState().send;
+  const sent: Array<{ type: string; release?: boolean }> = [];
+  let controller!: ReturnType<typeof useComposerDictation>;
+  function TestComposer() {
+    controller = useComposerDictation({ onInsertText: () => {}, onSend: () => {} });
+    return <ComposerDictationButton controller={controller} />;
+  }
+  try {
+    useStore.setState({ send: async (cmd) => {
+      sent.push({ type: cmd.type, ...(cmd.type === "voice.prewarm" && cmd.release ? { release: true } : {}) });
+      return true;
+    } });
+    const localCfg = createDefaultVoiceConfig();
+    localCfg.soundEffects = false;
+    localCfg.local.enabled = true;
+    _resetVoiceStateForTest({ config: localCfg, ready: true });
+    await mount(<TestComposer />);
+    await act(() => controller.startDictation());
+    expect(sent).toEqual([{ type: "voice.prewarm" }]);
+    await act(() => controller.stopDictation("abort"));
+    expect(sent).toEqual([{ type: "voice.prewarm" }, { type: "voice.prewarm", release: true }]);
+
+    sent.length = 0;
+    const cloudCfg = createDefaultVoiceConfig();
+    cloudCfg.soundEffects = false;
+    cloudCfg.local.enabled = false;
+    _resetVoiceStateForTest({ config: cloudCfg, ready: true });
+    await mount(<TestComposer />);
+    await act(() => controller.startDictation());
+    expect(sent).toEqual([]);
+    await act(() => controller.stopDictation("abort"));
+    expect(sent).toEqual([]);
+  } finally {
+    start.mockRestore();
+    useStore.setState({ send: original });
+  }
 });

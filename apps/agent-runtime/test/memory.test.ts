@@ -126,6 +126,55 @@ describe("memory", () => {
     } finally { service.close(); }
   });
 
+  test("local boot waits for a quiet batch and interrupted overviews retry without redoing saved summaries", async () => {
+    const store = new MemoryStore(repo());
+    store.setEnabled(true);
+    let now = NOW;
+    let modelId = "qone.local/qwen3.5-9b";
+    const started = Promise.withResolvers<AbortSignal>();
+    const errors: unknown[] = [], calls: string[] = [];
+    const service = new MemoryService({
+      store, now: () => now, consolidateIntervalMs: 100, overviewIntervalMs: 86_400_000,
+      modelSelection: () => ({ modelId }),
+      source: { candidates: () => [{ id: "a", title: "A", updatedAt: NOW }],
+        transcript: () => [{ role: "user", content: "hello" }, { role: "assistant", content: "world" }] },
+      searchConversations: () => [], onChange() {}, onError: error => errors.push(error),
+      complete: (id, signal) => async system => {
+        calls.push(`${id}:${system.includes("Consolidate") ? "overview" : "summary"}`);
+        if (!system.includes("Consolidate")) return { text: '{"title":"A","summary":"Saved"}', tokens: 1 };
+        if (calls.length === 2) {
+          started.resolve(signal);
+          await new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+        }
+        return { text: consolidation(), tokens: 1 };
+      },
+    });
+    try {
+      await service.refreshAfterSelection();
+      await service.refreshAfterTurn();
+      expect(calls).toEqual([]);
+      now += 100;
+      const pending = service.refresh();
+      const signal = await started.promise;
+      service.context("chat", "hi", "openai/gpt-5");
+      expect(signal.aborted).toBe(false);
+      service.context("chat", "hi", "qone.local/qwen3.5-4b");
+      expect(signal.aborted).toBe(true);
+      await pending;
+      expect(store.overview()).toBeUndefined();
+      expect(store.summary("a")?.content).toBe("Saved");
+      modelId = "qone.local/qwen3.5-4b";
+      await service.refreshAfterSelection();
+      await service.refresh();
+      expect(calls).toHaveLength(2);
+      now += 100;
+      await service.refresh();
+      expect(calls).toEqual(["qone.local/qwen3.5-9b:summary", "qone.local/qwen3.5-9b:overview", "qone.local/qwen3.5-4b:overview"]);
+      expect(store.overview()?.content).toBe(OVERVIEW);
+      expect(errors).toEqual([]);
+    } finally { service.close(); }
+  });
+
   test("only changes to transcript text invalidate a verified summary, even after restart", async () => {
     const settings = repo();
     const store = new MemoryStore(settings);

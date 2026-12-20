@@ -4,14 +4,15 @@ import { loadNewSessionRunOptions, saveNewSessionRunOptions } from "../src/lib/r
 
 function mockStorage() {
   const storage = new Map<string, string>();
+  let writes = 0;
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
+      setItem: (key: string, value: string) => { writes++; storage.set(key, value); },
     },
   } });
-  return { storage, restore: () => {
+  return { storage, getWrites: () => writes, restore: () => {
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
     else Reflect.deleteProperty(globalThis, "window");
   } };
@@ -73,6 +74,37 @@ test("new-session defaults migrate legacy model and permission keys", () => {
     saveNewSessionRunOptions({ modelId: "new-model", permissionMode: "auto", thinkingByModel: { "new-model": "medium" } });
     expect(loadNewSessionRunOptions()).toEqual({ modelId: "new-model", permissionMode: "auto", thinkingByModel: { "new-model": "medium" } });
   } finally {
+    restore();
+  }
+});
+
+test("repeated model or thinking selections skip redundant state updates and storage writes", () => {
+  const previous = useStore.getState();
+  const { getWrites, restore } = mockStorage();
+  try {
+    useStore.setState({
+      currentSessionId: "s1",
+      selectedModelId: "local/m1",
+      runOptionsBySession: { s1: { modelId: "local/m1", thinkingByModel: { "local/m1": "medium" } } },
+    });
+    const before = useStore.getState().runOptionsBySession;
+    useStore.getState().setSelectedModel("local/m1");
+    useStore.getState().setRunThinking("local/m1", "medium");
+    expect(useStore.getState().runOptionsBySession).toBe(before);
+    expect(getWrites()).toBe(0);
+
+    useStore.setState({
+      currentSessionId: undefined,
+      selectedModelId: "local/m1",
+      draftRunOptions: { modelId: "local/m1", permissionMode: "ask", thinkingByModel: { "local/m1": "low" } },
+    });
+    const beforeDraft = useStore.getState().draftRunOptions;
+    useStore.getState().setSelectedModel("local/m1");
+    useStore.getState().setRunThinking("local/m1", "low");
+    expect(useStore.getState().draftRunOptions).toBe(beforeDraft);
+    expect(getWrites()).toBe(0);
+  } finally {
+    useStore.setState(previous, true);
     restore();
   }
 });

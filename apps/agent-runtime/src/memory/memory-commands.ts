@@ -8,6 +8,7 @@ type MemoryCommand = Extract<RuntimeCommand, { type: `memory.${string}` }>;
 export async function handleMemoryCommand(cmd: MemoryCommand, services: ReturnType<typeof runtimeCommandServices>): Promise<void> {
   try {
     const store = services.memory.store;
+    let refresh = cmd.type !== "memory.get";
     if (cmd.type === "memory.enabled.set") {
       services.preferencesRepo.set("memory.enabled", cmd.enabled);
       // The memory tool only exists while memory is on, so sessions rebuild their tool set.
@@ -17,6 +18,8 @@ export async function handleMemoryCommand(cmd: MemoryCommand, services: ReturnTy
         const model = services.modelConfigRepo.list().find(config => config.id === cmd.modelId);
         if (!model || !supportsMemorySummary(model)) throw runtimeError("memory.model_unavailable");
       }
+      // Effort is read on the next completion; changing it needs neither new weights nor a history scan.
+      refresh = (services.memory.modelSelection.modelId ?? null) !== cmd.modelId;
       // Publish the selection atomically: no stale effort when switching models or resetting to auto.
       services.settingsFile.update<Record<string, unknown>>("preferences", (prefs = {}) => {
         if (cmd.modelId) prefs["memory.model"] = cmd.modelId;
@@ -25,7 +28,7 @@ export async function handleMemoryCommand(cmd: MemoryCommand, services: ReturnTy
         else delete prefs["memory.thinking"];
         return prefs;
       });
-      services.localLlm.refreshWarmModel();
+      if (refresh) services.localLlm.refreshWarmModel();
     } else if (cmd.type === "memory.note.save") {
       const workspace = cmd.preference?.workspaceId;
       if (workspace && !services.workspaceRepo.get(workspace)) throw runtimeError("memory.workspace_unavailable");
@@ -38,7 +41,10 @@ export async function handleMemoryCommand(cmd: MemoryCommand, services: ReturnTy
     else if (cmd.type === "memory.summary.delete") store.forgetSummary(cmd.id);
     else if (cmd.type === "memory.experience.delete") services.memory.deleteExperience(cmd.workspaceId, cmd.slug);
     services.send({ type: "memory.state", requestId: cmd.requestId, state: services.memory.state() });
-    if (cmd.type !== "memory.get") void services.memory.refresh();
+    if (refresh) {
+      if (cmd.type === "memory.model.set") void services.memory.refreshAfterSelection();
+      else void services.memory.refresh();
+    }
   } catch (error) {
     services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
   }

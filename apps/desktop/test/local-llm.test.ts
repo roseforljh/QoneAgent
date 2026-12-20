@@ -30,15 +30,17 @@ test("Local LLM management dialog handles hardware grouping, install, progress/c
 describe("Local LLM frontend state and provider sync", () => {
   const storage = new Map<string, string>();
   let changeEvents = 0;
+  let storageWrites = 0;
 
   beforeEach(() => {
     storage.clear();
     changeEvents = 0;
+    storageWrites = 0;
     resetLocalLlmRequests();
     const mockWindow = {
       localStorage: {
         getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => { storage.set(key, value); },
+        setItem: (key: string, value: string) => { storageWrites++; storage.set(key, value); },
         removeItem: (key: string) => { storage.delete(key); },
       },
       Event: class { constructor(public type: string) {} },
@@ -111,15 +113,19 @@ describe("Local LLM frontend state and provider sync", () => {
     };
 
     dispatchLocalLlmStatus({ status });
+    expect(storageWrites).toBe(1);
+    dispatchLocalLlmStatus({ status: { ...status, running: undefined, loading: "m1", progress: { modelId: "m2", stage: "model", received: 150, total: 200 } } });
+    expect(storageWrites).toBe(1);
     unsubscribe();
 
-    expect(received).toEqual([status]);
+    expect(received).toHaveLength(2);
+    expect(received[0]).toEqual(status);
     const raw = JSON.parse(storage.get("qone-local-llm-status")!);
     expect(raw.progress).toBeUndefined();
     expect(raw.running).toBeUndefined();
     expect(raw.error).toBeUndefined();
     expect(raw.installed).toEqual(["m1"]);
-    expect(getCachedLocalLlmStatus()).toEqual(status);
+    expect(getCachedLocalLlmStatus()?.progress?.received).toBe(150);
   });
 
   test("matches requestId for action replies and errors without affecting install fire-and-forget", async () => {

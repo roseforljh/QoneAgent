@@ -464,6 +464,7 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
     onSend: onDictationSend,
     disabled: compacting,
     isSideChat,
+    sessionId,
     containerRef: shellRef,
   });
   const dictationActive = dictation.phase === "recording" || dictation.phase === "transcribing";

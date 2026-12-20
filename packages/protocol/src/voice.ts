@@ -766,18 +766,21 @@ export function voiceTranscriptionTimeoutMs(localWavBytes: number): number {
 
 export type VoiceCommand =
   | { type: "voice.status"; requestId: string }
+  | { type: "voice.prewarm"; requestId: string; release?: boolean }
   | { type: "voice.config.set"; requestId: string; config: VoiceConfigInfo }
   | { type: "voice.local.install"; requestId: string; modelId?: LocalWhisperModelId; mirror?: LocalWhisperMirror; computeBackend?: LocalWhisperBackend }
   | { type: "voice.local.cancel"; requestId: string }
   | { type: "voice.local.delete-model"; requestId: string; modelId: LocalWhisperModelId }
   | { type: "voice.local.delete-engine"; requestId: string; engineId: string }
-  | { type: "voice.transcribe"; requestId: string; audioBase64: string; mimeType: string; language?: string; prompt?: string; useLocal?: boolean; profileId?: string }
-  | { type: "voice.transcribe.cancel"; requestId: string; targetRequestId: string };
+  | { type: "voice.transcribe"; requestId: string; audioBase64: string; mimeType: string; language?: string; prompt?: string; useLocal?: boolean; profileId?: string; /** Conversation being dictated into, used as proofreading context. */ sessionId?: string }
+  | { type: "voice.transcribe.cancel"; requestId: string; targetRequestId: string; reason?: "user" | "unmount" | "timeout" };
 
 export type VoiceEvent =
   | { type: "voice.status"; requestId?: string; status: VoiceStatusInfo }
   | { type: "voice.progress"; progress: VoiceProgressInfo }
-  | { type: "voice.transcribed"; requestId: string; text: string; durationMs: number; provider: string; model: string };
+  | { type: "voice.transcribed"; requestId: string; text: string; durationMs: number; provider: string; model: string }
+  /** Recognition finished and the background model is now proofreading the transcript. */
+  | { type: "voice.transcribe.stage"; requestId: string; stage: "refining" };
 
 const req = { requestId: z.string().min(1), locale: z.enum(["en", "zh-CN"]).optional() };
 const profileIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
@@ -832,6 +835,7 @@ export const voiceConfigSchema = z.object({
 
 export const voiceCommandSchemas: { [K in VoiceCommand["type"]]: z.ZodTypeAny } = {
   "voice.status": z.object({ type: z.literal("voice.status"), ...req }),
+  "voice.prewarm": z.object({ type: z.literal("voice.prewarm"), ...req, release: z.boolean().optional() }),
   "voice.config.set": z.object({ type: z.literal("voice.config.set"), ...req, config: voiceConfigSchema }),
   "voice.local.install": z.object({ type: z.literal("voice.local.install"), ...req, modelId: localModelSchema.optional(), mirror: localMirrorSchema.optional(), computeBackend: localBackendSchema.optional() }),
   "voice.local.cancel": z.object({ type: z.literal("voice.local.cancel"), ...req }),
@@ -847,6 +851,7 @@ export const voiceCommandSchemas: { [K in VoiceCommand["type"]]: z.ZodTypeAny } 
     prompt: z.string().max(2000).optional(),
     useLocal: z.boolean().optional(),
     profileId: profileIdSchema.optional(),
+    sessionId: z.string().min(1).max(200).optional(),
   }),
-  "voice.transcribe.cancel": z.object({ type: z.literal("voice.transcribe.cancel"), ...req, targetRequestId: z.string().min(1) }),
+  "voice.transcribe.cancel": z.object({ type: z.literal("voice.transcribe.cancel"), ...req, targetRequestId: z.string().min(1), reason: z.enum(["user", "unmount", "timeout"]).optional() }),
 };

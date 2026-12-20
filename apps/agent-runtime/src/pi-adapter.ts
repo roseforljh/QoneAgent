@@ -12,7 +12,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Credential, CredentialStore, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { retryAssistantCall, type RetryPolicy } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
-import { ANTIGRAVITY_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type CacheObservation, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
+import { ANTIGRAVITY_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
 import { fitLocalMemory, localBackgroundOptions, localProvider } from "./local-llm/provider.js";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
@@ -48,7 +48,7 @@ import { executionContextExtension, formatAntigravityExecutionEnvironment, stabi
 import { captureCompactedContext } from "./session-compaction.js";
 import { createSpillSearchTool } from "./output-spill-index.js";
 import { failStalledOutput } from "./stream-stall.js";
-import { cacheReportedIn, observeRequestUsage, observeStreamResult, usageFromResponse, type ProviderUsageReport } from "./usage-capture.js";
+import { observeRequestUsage, observeStreamResult, type ProviderUsageReport } from "./usage-capture.js";
 import { executionAdviceExtension } from "./execution-advice.js";
 import { codemodeGrep } from "./codemode-grep.js";
 import type { ExecutionAdvice } from "./execution-feedback.js";
@@ -680,29 +680,30 @@ export class PiAdapter {
       : models.find(config => config.id === preferredModel || `${config.provider}/${config.model}` === preferred) ?? models[0];
     const model = configured && runtime.getModel(configured.provider, configured.model);
     if (!model || !configured) throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for background tasks");
-    const title = options?.task === "title", quick = Boolean(options && options.task !== "memory");
+    const quick = Boolean(options && options.task !== "memory");
     const local = model.provider === LOCAL_LLM_PROVIDER_ID;
     const effort = options?.thinking && normalizeThinkingLevelForApi(options.thinking, configured.config.apiType as ProviderApiType);
     const reasoning = model.reasoning && effort && effort !== "none" ? effort : undefined;
     const requestOptions: SimpleStreamOptions = {
       maxTokens: model.maxTokens > 0 ? Math.min(maxTokens, model.maxTokens) : maxTokens,
       cacheRetention: "none", reasoning,
-      ...(local && options ? localBackgroundOptions(model, maxTokens, reasoning, title) : {}),
+      ...(local && options ? localBackgroundOptions(model, maxTokens, reasoning, options.task) : {}),
     };
     if (local && options?.shrink) {
       prompt = await fitLocalMemory(model, systemPrompt, prompt, requestOptions, AbortSignal.any([signal, AbortSignal.timeout(90_000)]), options.shrink);
     }
-    let cache: CacheObservation = "unknown";
-    const request = () => runtime.completeSimple(model, {
-      systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-    }, { ...requestOptions, signal: AbortSignal.any([signal, AbortSignal.timeout(local ? 180_000 : quick ? 20_000 : 90_000)]),
-      onProviderStreamEvent: data => { if (cache === "unknown" && cacheReportedIn(String(model.api), data)) cache = "reported"; },
-    });
+    const request = async () => {
+      const observed = observeRequestUsage(String(model.api), model, undefined,
+        usage => this.hooks.usageObserved?.(undefined, usage, quick ? "other" : "memory"));
+      const result = await runtime.completeSimple(model, {
+        systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+      }, { ...requestOptions, signal: AbortSignal.any([signal, AbortSignal.timeout(local ? 180_000 : quick ? 20_000 : 90_000)]),
+        onProviderStreamEvent: observed.onProviderStreamEvent,
+      });
+      observed.reportUsage?.(result.usage);
+      return result;
+    };
     const response = quick ? await request() : await retryAssistantCall(request, BACKGROUND_RETRY, signal);
-    try {
-      const usage = usageFromResponse(model, response.usage, cache);
-      if (usage) this.hooks.usageObserved?.(undefined, usage, quick ? "other" : "memory");
-    } catch { /* Telemetry must never break background work. */ }
     if (response.stopReason === "error" || response.stopReason === "aborted") throw new Error(response.errorMessage || "model request failed");
     return { text: extractTextContent(response), tokens: response.usage.totalTokens || response.usage.input + response.usage.output };
   }

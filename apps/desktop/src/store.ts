@@ -879,15 +879,14 @@ export const useStore = create<AgentState>((set, get, api) => {
 
   setSelectedModel: (id, sessionId) => set((state) => {
     const sid = sessionId ?? state.currentSessionId;
+    const current = sid ? state.runOptionsBySession[sid] : state.draftRunOptions;
+    if (current?.modelId === id && (sid !== state.currentSessionId || state.selectedModelId === id)) return state;
     if (!sid) {
-      const draftRunOptions = { ...state.draftRunOptions, modelId: id };
+      const draftRunOptions = { ...current, modelId: id };
       saveNewSessionRunOptions(draftRunOptions);
       return { selectedModelId: id, draftRunOptions };
     }
-    const runOptionsBySession = {
-      ...state.runOptionsBySession,
-      [sid]: { ...state.runOptionsBySession[sid], modelId: id },
-    };
+    const runOptionsBySession = { ...state.runOptionsBySession, [sid]: { ...current, modelId: id } };
     saveRunOptions(runOptionsBySession);
     return { ...(sid === state.currentSessionId ? { selectedModelId: id } : {}), runOptionsBySession };
   }),
@@ -914,13 +913,14 @@ export const useStore = create<AgentState>((set, get, api) => {
   setServerIds: (ids, sessionId) => set((state) => updateConversationServers(state, ids, sessionId)),
   setRunThinking: (modelId, level, sessionId) => set((state) => {
     const sid = sessionId ?? state.currentSessionId;
+    const current = sid ? state.runOptionsBySession[sid] : state.draftRunOptions;
+    if (current?.thinkingByModel?.[modelId] === level) return state;
+    const next = { ...current, thinkingByModel: { ...current?.thinkingByModel, [modelId]: level } };
     if (!sid) {
-      const draftRunOptions = { ...state.draftRunOptions, thinkingByModel: { ...state.draftRunOptions.thinkingByModel, [modelId]: level } };
-      saveNewSessionRunOptions(draftRunOptions);
-      return { draftRunOptions };
+      saveNewSessionRunOptions(next);
+      return { draftRunOptions: next };
     }
-    const current = state.runOptionsBySession[sid];
-    const runOptionsBySession = { ...state.runOptionsBySession, [sid]: { ...current, thinkingByModel: { ...current?.thinkingByModel, [modelId]: level } } };
+    const runOptionsBySession = { ...state.runOptionsBySession, [sid]: next };
     saveRunOptions(runOptionsBySession);
     return { runOptionsBySession };
   }),

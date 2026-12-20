@@ -654,6 +654,11 @@
   gap: 14px;
 }
 
+/* Longer switches get their own row so two toggles never sit side by side. */
+.voice-prefs-grid > .voice-field.is-wide {
+  grid-column: 1 / -1;
+}
+
 .voice-textarea {
   width: 100%;
   min-height: 68px;

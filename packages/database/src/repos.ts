@@ -271,9 +271,9 @@ export class MessageRepo {
     return { rows, slicedAfterBoundary: Boolean(boundary) };
   }
 
-  /** Memory needs only visible conversation text; tool transcripts and UI notices are not input. */
-  visibleTextBySession(sessionId: string) {
-    return this.db.select({ role: messages.role, content: messages.content,
+  /** Filter before limiting so tools and notices cannot crowd out recent conversation text. */
+  visibleTextBySession(sessionId: string, recent?: number) {
+    const query = this.db.select({ role: messages.role, content: messages.content,
       // Only expose a work signal. Tool arguments/results never enter the summary transcript.
       hasWork: sql<boolean>`(${messages.goalId} IS NOT NULL OR ${messages.attachments} IS NOT NULL OR ${messages.quote} IS NOT NULL
         OR EXISTS (SELECT 1 FROM tool_calls t WHERE t.run_id = ${messages.runId}
@@ -283,9 +283,9 @@ export class MessageRepo {
         eq(messages.sessionId, sessionId),
         inArray(messages.role, ["user", "assistant"]),
         sql`${messages.communication} IS NULL`,
-        sql`NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${messages.runId} AND r.origin = 'schedule')`,
-      ))
-      .orderBy(messages.createdAt, sql`rowid`).all();
+        sql`NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${messages.runId} AND r.origin = 'schedule')`));
+    if (recent !== undefined) return query.orderBy(desc(messages.createdAt), sql`rowid DESC`).limit(recent).all().reverse();
+    return query.orderBy(messages.createdAt, sql`rowid`).all();
   }
 
   hasPriorNativePrompt(sessionId: string, runId: string): boolean {

@@ -56,7 +56,10 @@ export function subscribeLocalLlmStatus(listener: (status: LocalLlmStatus) => vo
 export function dispatchLocalLlmStatus(message: { requestId?: string; status: LocalLlmStatus }): void {
   cachedStatus = message.status;
   try {
-    window.localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(stripTransient(message.status)));
+    const serialized = JSON.stringify(stripTransient(message.status));
+    if (window.localStorage.getItem(STATUS_CACHE_KEY) !== serialized) {
+      window.localStorage.setItem(STATUS_CACHE_KEY, serialized);
+    }
   } catch { /* ignore */ }
   if (message.requestId) {
     const entry = pending.get(message.requestId);

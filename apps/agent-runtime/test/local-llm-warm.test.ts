@@ -112,6 +112,8 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
 
     const origSetTimeout = globalThis.setTimeout;
     const origSetPriority = os.setPriority;
+    const origFreemem = os.freemem;
+    os.freemem = () => 4 * 1024 ** 3;
     os.setPriority = (pid, prio) => { priorityOps.push({ pid, prio }); };
     globalThis.setTimeout = ((fn, ms, ...args) => {
       const handle = origSetTimeout(fn, ms, ...args);
@@ -124,7 +126,9 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     const weightsMod = path.resolve(root, "apps/agent-runtime/src/local-llm/weights.ts");
     const serverMod = path.resolve(root, "apps/agent-runtime/src/local-llm/server.ts");
 
+    let engineVariant = "vulkan";
     mock.module(engineMod, () => ({
+      selectEngineVariant: () => engineVariant,
       ensureEngine: async (_root, signal, _progress, opts) => {
         ensureCalls.push(opts);
         signal.throwIfAborted();
@@ -194,6 +198,11 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     assert.ok(s1.args.includes("--threads-batch"));
     assert.ok(!s1.args.includes("--no-warmup"));
     assert.ok(s1.args.includes("--offline"));
+    assert.equal(s1.args[s1.args.indexOf("--load-mode") + 1], "dio");
+    assert.ok(!s1.args.includes("--no-cache-prompt"));
+    assert.equal(s1.args[s1.args.indexOf("--cache-ram") + 1], "512");
+    assert.equal(s1.args[s1.args.indexOf("--parallel") + 1], "1");
+    assert.equal(s1.args[s1.args.indexOf("--ctx-size") + 1], String(installed[0].context));
     assert.equal(s1.opts.env.OPENAI_API_KEY, undefined);
     assert.equal(priorityOps.at(-1)?.pid, s1.pid);
     assert.equal(priorityOps.at(-1)?.prio, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -218,11 +227,20 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     // 驻留模型空闲时不挂 5 分钟自动卸载定时器。
     assert.equal(timers.length, timersBeforeWarmReq);
 
-    // 3. 预热中切换到 2b，立即终止 4b 且旧 promise 静默结束。
+    // 3. kill() returns before Windows releases a model. No replacement until the old child closes.
+    engineVariant = "cpu";
+    s1.proc.kill = () => { s1.proc.killed = true; return true; };
     const warm2 = server.setWarmModel("qwen3.5-2b");
-    await waitUntil(() => spawns.length === 2, "spawn warm 2b");
+    await waitTick();
     assert.equal(s1.proc.killed, true);
+    assert.equal(spawns.length, 1);
+    os.freemem = () => 64 * 1024 ** 3;
+    s1.proc.emit("close", 0, null);
+    await waitUntil(() => spawns.length === 2, "spawn warm 2b");
     const s2 = spawns[1];
+    assert.equal(s2.args[s2.args.indexOf("--load-mode") + 1], "auto");
+    assert.equal(s2.args[s2.args.indexOf("--cache-ram") + 1], "8192");
+    os.freemem = origFreemem;
     const warm2Cancel = server.setWarmModel(undefined);
     await Promise.all([warm2, warm2Cancel]);
     assert.equal(s2.proc.killed, true);

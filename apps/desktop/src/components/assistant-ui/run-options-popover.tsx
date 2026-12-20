@@ -41,8 +41,9 @@ export const ThinkingWave: FC<{
   index: number;
   disabled: boolean;
   onSelect: (index: number) => void;
+  onPreview: (index: number | undefined) => void;
   showLabel?: boolean;
-}> = ({ options, index, disabled, onSelect, showLabel = true }) => {
+}> = ({ options, index, disabled, onSelect, onPreview, showLabel = true }) => {
   const { t } = useLocale();
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -74,38 +75,39 @@ export const ThinkingWave: FC<{
 
   if (!count) return null;
 
-  const ratioFromClientX = (clientX: number) => {
-    const rect = trackRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= TRACK_INSET * 2) return 0;
-    return Math.min(1, Math.max(0, (clientX - rect.left - TRACK_INSET) / (rect.width - TRACK_INSET * 2)));
-  };
-
-  // 拖动时按指针经过的位置直接吸附到最近档位，选中态实时提交（右侧档位名同步变）
-  const snapAt = (clientX: number) => {
-    const next = Math.min(count - 1, Math.max(0, Math.round(ratioFromClientX(clientX) * last)));
-    if (next !== indexRef.current) {
-      setWalkDir(next > indexRef.current ? 1 : -1);
-      selectRef.current(next);
-    }
-  };
-
+  // Preview locally during a drag. Only the final notch writes settings or sends a runtime command.
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
-    event.preventDefault();
+    if (disabled || dragging || event.button !== 0) return;
     const track = event.currentTarget;
+    const { left, width } = track.getBoundingClientRect();
+    if (width <= TRACK_INSET * 2) return;
+    event.preventDefault();
     track.setPointerCapture(event.pointerId);
     setDragging(true);
-    snapAt(event.clientX);
-    const move = (ev: PointerEvent) => snapAt(ev.clientX);
-    const done = () => {
+    let preview = index;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== event.pointerId) return;
+      const position = (ev.clientX - left - TRACK_INSET) / (width - TRACK_INSET * 2);
+      const next = Math.min(count - 1, Math.max(0, Math.round(position * last)));
+      if (next === preview) return;
+      setWalkDir(next > preview ? 1 : -1);
+      onPreview(preview = next);
+    };
+    const done = (ev: PointerEvent) => {
+      if (ev.pointerId !== event.pointerId) return;
       track.removeEventListener("pointermove", move);
       track.removeEventListener("pointerup", done);
       track.removeEventListener("pointercancel", done);
+      track.removeEventListener("lostpointercapture", done);
       setDragging(false);
+      onPreview(undefined);
+      if (ev.type === "pointerup" && preview !== index) selectRef.current(preview);
     };
+    move(event.nativeEvent);
     track.addEventListener("pointermove", move);
     track.addEventListener("pointerup", done);
     track.addEventListener("pointercancel", done);
+    track.addEventListener("lostpointercapture", done);
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -189,13 +191,12 @@ export const RunOptionsPopover: FC = () => {
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const options = useConversationStore((state) => sessionId ? state.runOptionsBySession[sessionId] : state.draftRunOptions);
+  const permissionMode = useConversationStore((state) => (sessionId ? state.runOptionsBySession[sessionId] : state.draftRunOptions)?.permissionMode ?? DEFAULT_RUN_PERMISSION_MODE);
   const setPermission = useConversationStore((state) => state.setRunPermissionMode);
   const setDefaultPermissionMode = useConversationStore((state) => state.setDefaultPermissionMode);
   const [grantScope, setGrantScope] = useState<GrantScope | "pending" | null>(null);
   const [grantDialogOpen, setGrantDialogOpen] = useState(false);
   const [modeBeforeGrant, setModeBeforeGrant] = useState<RunPermissionMode>("ask");
-  const permissionMode = options?.permissionMode ?? DEFAULT_RUN_PERMISSION_MODE;
   const modeLabel = t(permissionModes.find((mode) => mode.value === permissionMode)?.labelKey ?? "composer.permissionAsk");
   const modeIcon = permissionModes.find((mode) => mode.value === permissionMode)?.icon ?? handIcon;
 

@@ -149,15 +149,137 @@
   color: var(--muted-foreground);
 }
 
-.q-dictation-transcribing-label {
+/* Recognition → proofreading stepper shown in place of the waveform while transcribing. */
+.q-dictation-progress {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
-  color: var(--muted-foreground);
+  min-width: 0;
+  height: 24px;
+  padding: 0 9px 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 7%, transparent);
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  transition: background-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.q-dictation-progress[data-stage="refining"] {
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+
+.q-dictation-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  transition: color 0.25s ease, opacity 0.25s ease;
+}
+
+.q-dictation-step[data-state="pending"] {
+  opacity: 0.5;
+}
+
+.q-dictation-step-dot {
+  position: relative;
+  display: grid;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+.q-dictation-step[data-state="active"] .q-dictation-step-dot {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.q-dictation-step[data-state="active"] .q-dictation-step-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 1.5px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  animation: q-dictation-step-ring 1.4s ease-out infinite;
+}
+
+.q-dictation-step[data-state="done"] .q-dictation-step-dot {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: var(--primary);
+}
+
+.q-dictation-step[data-state="active"] .q-dictation-step-label {
+  background: linear-gradient(90deg, var(--muted-foreground) 0%, var(--foreground) 45%, var(--muted-foreground) 90%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 500;
+  animation: q-dictation-shimmer 1.6s linear infinite;
+}
+
+.q-dictation-progress[data-stage="refining"] .q-dictation-step[data-state="active"] .q-dictation-step-dot svg {
+  animation: q-dictation-sparkle 1.2s ease-in-out infinite;
+}
+
+.q-dictation-step-track {
+  position: relative;
+  flex: none;
+  width: 18px;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  overflow: hidden;
+}
+
+.q-dictation-step-track > span {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--primary);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.45s cubic-bezier(.22, 1, .36, 1);
+}
+
+.q-dictation-progress[data-stage="refining"] .q-dictation-step-track > span {
+  transform: scaleX(1);
+}
+
+@keyframes q-dictation-step-ring {
+  0% { opacity: 0.9; transform: scale(0.85); }
+  100% { opacity: 0; transform: scale(1.35); }
+}
+
+@keyframes q-dictation-shimmer {
+  from { background-position: 110% 0; }
+  to { background-position: -110% 0; }
+}
+
+@keyframes q-dictation-sparkle {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.18) rotate(12deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .q-dictation-step[data-state="active"] .q-dictation-step-dot::after,
+  .q-dictation-step[data-state="active"] .q-dictation-step-label,
+  .q-dictation-progress[data-stage="refining"] .q-dictation-step[data-state="active"] .q-dictation-step-dot svg {
+    animation: none;
+  }
+  .q-dictation-step[data-state="active"] .q-dictation-step-label {
+    color: var(--foreground);
+  }
+  .q-dictation-step-track > span {
+    transition: none;
+  }
 }
 
 .q-dictation-error-banner {

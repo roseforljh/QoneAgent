@@ -36,6 +36,12 @@ export interface ModelPickerControl {
   align?: "start" | "center" | "end";
 }
 
+/** 单次读取并解析服务商列表，避免打开或刷新选择器时重复反序列化 localStorage。 */
+function readPickerProviderData() {
+  const all = readPickerProviders();
+  return { all, current: readCurrentProvider(all) };
+}
+
 export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) => {
   const modelConfigs = useConversationStore((s) => s.modelConfigs);
   const modelConfigsLoaded = useConversationStore((s) => s.modelConfigsLoaded);
@@ -58,7 +64,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [openTriggerWidth, setOpenTriggerWidth] = useState<number>();
-  const [providerData, setProviderData] = useState(() => ({ all: readPickerProviders(), current: readCurrentProvider() }));
+  const [providerData, setProviderData] = useState(readPickerProviderData);
   const [panelHeights, setPanelHeights] = useState<{ simple: number; advanced: number }>();
   const simpleRef = useRef<HTMLDivElement>(null);
   const advancedRef = useRef<HTMLDivElement>(null);
@@ -67,7 +73,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
   const openLabelRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    const refresh = () => setProviderData({ all: readPickerProviders(), current: readCurrentProvider() });
+    const refresh = () => setProviderData(readPickerProviderData());
     window.addEventListener(MODEL_CONFIG_CHANGE_EVENT, refresh);
     const onStorage = (event: StorageEvent) => {
       if (!event.key || [ACTIVE_PROVIDER_STORAGE_KEY, PROVIDERS_STORAGE_KEY].includes(event.key)) refresh();
@@ -120,7 +126,8 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
   const thinking = storedThinking === undefined
     ? defaultThinkingForModel(activeConfig?.config, apiType)
     : normalizeThinkingLevel(storedThinking, apiType, supportedThinkingLevels);
-  const thinkingIndex = Math.max(0, thinkingOptions.findIndex((option) => option.value === thinking));
+  const [preview, setPreview] = useState<number>();
+  const thinkingIndex = preview ?? Math.max(0, thinkingOptions.findIndex((option) => option.value === thinking));
   const displayLabel = unavailable
     ? (control?.unavailableLabel ?? control?.modelId ?? t("chat.configureModel"))
     : (activeModel?.label ?? t("chat.configureModel"));
@@ -195,7 +202,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
     if (next) pickModel(providerId, next.id);
   };
   const preparePicker = () => {
-    setProviderData({ all: readPickerProviders(), current: readCurrentProvider() });
+    setProviderData(readPickerProviderData());
     setList("models");
     // 即使当前没有推理档位，也保留已配置服务商的切换入口。
     setView(hasSimpleView ? "simple" : "advanced");
@@ -215,7 +222,10 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
         openLabelRef.current?.offsetWidth ?? 0,
       ));
       preparePicker();
-    } else setOpenTriggerWidth(undefined);
+    } else {
+      setOpenTriggerWidth(undefined);
+      setPreview(undefined);
+    }
     setOpen(nextOpen);
   }}>
     <Popover.Trigger asChild>
@@ -263,7 +273,7 @@ export const ModelPicker: FC<{ control?: ModelPickerControl }> = ({ control }) =
                 <button type="button" className="q-model-picker-reset" disabled={defaultLabel !== undefined ? followsDefault : !activeModel || activeModel.id === models[0]?.id} onClick={() => defaultLabel !== undefined ? setSelectedModel("") : models[0] && pickModel(provider?.id, models[0].id)} aria-label={defaultLabel ?? t("model.resetToDefault")} title={defaultLabel ?? t("model.resetToDefault")}><RotateCcwIcon size={16} /></button>
               </Popover.Close>
             </div>
-            {canSetEffort && <ThinkingWave options={thinkingOptions} index={thinkingIndex} disabled={control?.disabled || !activeModel} showLabel={false} onSelect={(index) => {
+            {canSetEffort && <ThinkingWave options={thinkingOptions} index={thinkingIndex} onPreview={setPreview} disabled={control?.disabled || !activeModel} showLabel={false} onSelect={(index) => {
               const level = thinkingOptions[index];
               if (!activeModel || !level) return;
               // 自定义推理强度时，成员需同时保存适用该档位的模型。

@@ -8,6 +8,7 @@ const PROTOCOL_PREFIX = "@QONE_WHISPER@";
 const SUPPORTED_WHISPER_VERSION = "1.9.6";
 const WORKER_START_TIMEOUT_MS = 60_000;
 const WORKER_TRANSCRIBE_TIMEOUT_MS = 120_000;
+export const WHISPER_IDLE_MS = 3 * 60_000;
 const CACHE_READ_CHUNK_BYTES = 2 * 1024 * 1024;
 const CACHE_READ_BYTES_PER_SEC = 64 * 1024 * 1024;
 
@@ -42,6 +43,7 @@ interface WarmWorkerState {
   nextId: number;
   pending: PendingJob | null;
   queue: Promise<void>;
+  idleTimer?: ReturnType<typeof setTimeout>;
   stdoutRemainder: string;
   stderrTail: string;
   cleanupReadyTemp: () => void;
@@ -395,12 +397,29 @@ export function canUseWhisperDllWorker(binaryPath: string): boolean {
   return existsSync(path.join(dir, "whisper.dll")) && existsSync(path.join(dir, "ggml.dll"));
 }
 
+function clearWhisperWorkerIdle(worker: WarmWorkerState): void {
+  if (!worker.idleTimer) return;
+  clearTimeout(worker.idleTimer);
+  worker.idleTimer = undefined;
+}
+
+function touchWhisperWorkerIdle(worker: WarmWorkerState): void {
+  clearWhisperWorkerIdle(worker);
+  if (worker.disposed || activeWorker !== worker || worker.pending) return;
+  worker.idleTimer = setTimeout(() => {
+    worker.idleTimer = undefined;
+    if (activeWorker === worker && !worker.pending) disposeWhisperWarmServer();
+  }, WHISPER_IDLE_MS);
+  worker.idleTimer.unref?.();
+}
+
 /** 释放当前常驻 Whisper 热进程与临时编译文件。 */
 export function disposeWhisperWarmServer(): void {
   const worker = activeWorker;
   if (!worker) return;
   activeWorker = null;
   worker.disposed = true;
+  clearWhisperWorkerIdle(worker);
   if (worker.pending) {
     const job = worker.pending;
     worker.pending = null;
@@ -576,6 +595,7 @@ function spawnWhisperWarmWorker(spec: WhisperWarmSpec): WarmWorkerState {
       });
       child.once("close", (code) => {
         clearTimeout(startTimer);
+        clearWhisperWorkerIdle(worker);
         cleanupReadyTemp();
         const closeErr = new Error(`whisper-dll 进程退出 (code=${code ?? "null"})${worker.stderrTail.trim() ? `: ${worker.stderrTail.trim()}` : ""}`);
         if (!worker.readySettled) {
@@ -600,14 +620,18 @@ function spawnWhisperWarmWorker(spec: WhisperWarmSpec): WarmWorkerState {
 async function ensureWhisperWarmWorker(spec: WhisperWarmSpec): Promise<WarmWorkerState> {
   const sig = specSignature(spec);
   if (activeWorker && !activeWorker.disposed && activeWorker.signature === sig) {
+    clearWhisperWorkerIdle(activeWorker);
     await activeWorker.ready;
+    touchWhisperWorkerIdle(activeWorker);
     return activeWorker;
   }
   if (activeWorker && activeWorker.pending) {
     // 正在执行旧模型转写时，不强杀正在工作的实例，先等它结束。
     await activeWorker.queue.catch(() => undefined);
     if (activeWorker && !activeWorker.disposed && activeWorker.signature === sig) {
+      clearWhisperWorkerIdle(activeWorker);
       await activeWorker.ready;
+      touchWhisperWorkerIdle(activeWorker);
       return activeWorker;
     }
   }
@@ -616,6 +640,7 @@ async function ensureWhisperWarmWorker(spec: WhisperWarmSpec): Promise<WarmWorke
   activeWorker = worker;
   try {
     await worker.ready;
+    touchWhisperWorkerIdle(worker);
     return worker;
   } catch (err) {
     if (activeWorker === worker) disposeWhisperWarmServer();
@@ -650,6 +675,7 @@ function sendTranscribeJob(
   if (signal?.aborted) return Promise.reject(new Error("语音转写已取消"));
   const stdin = worker.child?.stdin;
   if (worker.disposed || !stdin) return Promise.reject(new Error("Whisper 热服务不可用"));
+  clearWhisperWorkerIdle(worker);
 
   const id = worker.nextId++;
   const pcmBuf = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
@@ -664,6 +690,8 @@ function sendTranscribeJob(
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      if (worker.pending?.id === id) worker.pending = null;
+      if (!err) touchWhisperWorkerIdle(worker);
       if (err) reject(err);
       else resolve(text ?? "");
     };
