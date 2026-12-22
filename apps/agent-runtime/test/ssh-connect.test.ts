@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { Server as SshServer, utils } from "ssh2";
 import type { ServerInfo } from "@qone/protocol";
-import { connect, openSocket, SshPool } from "../src/servers/ssh";
+import { connect, exec, openSocket, SshPool } from "../src/servers/ssh";
+import { ServerRegistry } from "../src/servers/server-registry";
 
 function listen(server: net.Server): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -105,6 +106,42 @@ test("connect recovers automatically when the first TCP flow stalls during SSH h
     for (const socket of sockets) socket.destroy();
     await closeServer(proxy);
     await closeServer(sshServer as unknown as net.Server);
+  }
+});
+
+test("testing a server makes a fresh SSH connection without disconnecting the pooled client", async () => {
+  let connections = 0;
+  let exitCode = 0;
+  const ssh = new SshServer({ hostKeys: [utils.generateKeyPairSync("ed25519").private] }, (client) => {
+    connections++;
+    client.on("error", () => {});
+    client.on("authentication", (ctx) => ctx.accept());
+    client.on("session", (accept) => accept().on("exec", (start) => {
+      const stream = start();
+      stream.write("test system");
+      stream.exit(exitCode);
+      stream.end();
+    }));
+  });
+  const port = await listen(ssh as unknown as net.Server);
+  const server: ServerInfo = { id: "test", host: "127.0.0.1", port, name: "local", username: "test", auth: { kind: "agent" }, status: "offline", createdAt: 0 };
+  let list = [server];
+  const pool = new SshPool(() => {});
+  const registry = new ServerRegistry({ get: () => list, set: (_key: string, value: ServerInfo[]) => { list = value; } } as never, pool);
+  try {
+    const active = await pool.get(server);
+    expect(await registry.test(server.id)).toMatchObject({ status: "ready", system: "test system" });
+    expect(connections).toBe(2);
+    exitCode = 1;
+    expect((await registry.test(server.id)).status).toBe("error");
+    registry.update(server.id, { hostKey: "different" });
+    expect((await registry.test(server.id)).status).toBe("host-key-changed");
+    expect(await pool.get(server)).toBe(active);
+    exitCode = 0;
+    expect((await exec(active, "echo ok")).exit_code).toBe(0);
+  } finally {
+    pool.dropAll();
+    await closeServer(ssh as unknown as net.Server);
   }
 });
 

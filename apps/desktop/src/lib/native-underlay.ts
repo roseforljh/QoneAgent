@@ -8,7 +8,7 @@ type BrowserInvoke = (command: string, args?: Record<string, unknown>) => Promis
 const FALLBACK_MODAL_SELECTOR = '[aria-modal="true"]';
 const MASK_PROPERTIES = ["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-composite"];
 let explicitOverlayLocks = 0;
-let domModalOpen = false;
+let domModal: "root" | "portal" | undefined;
 let modalObserver: MutationObserver | undefined;
 let attached = 0;
 let invoke: BrowserInvoke | undefined;
@@ -17,12 +17,13 @@ let underlaySeq = 0;
 const holes = new Map<object, BrowserBounds>();
 
 export function isOverlayBlocking(): boolean {
-  return explicitOverlayLocks > 0 || domModalOpen;
+  return explicitOverlayLocks > 0 || domModal !== undefined;
 }
 
 function paintHoles() {
   if (typeof document === "undefined") return;
-  const rects = underlay ? [...holes.values()] : [];
+  // #root 的遮罩会连同其子节点一起裁掉。设置页等根内弹窗只下沉网页，不挖洞。
+  const rects = underlay && domModal !== "root" ? [...holes.values()] : [];
   document.documentElement?.toggleAttribute("data-native-underlay", rects.length > 0);
   const root = document.getElementById?.("root");
   if (!root) return;
@@ -41,7 +42,11 @@ function paintHoles() {
 
 function syncUnderlay() {
   const on = isOverlayBlocking();
-  if (on === underlay) return;
+  if (on === underlay) {
+    // 嵌套弹窗切换了挂载层，原生层级不变，但遮罩可能需要重绘。
+    if (on) paintHoles();
+    return;
+  }
   underlay = on;
   const seq = ++underlaySeq;
   // 进入时先挖洞再下沉网页；退出时等网页回到顶层再补洞，两个方向都不露出空白帧。
@@ -54,9 +59,10 @@ function syncUnderlay() {
 }
 
 function checkModal() {
-  const open = document.querySelector(FALLBACK_MODAL_SELECTOR) !== null;
-  if (open === domModalOpen) return;
-  domModalOpen = open;
+  const open = document.querySelector(FALLBACK_MODAL_SELECTOR);
+  const next = !open ? undefined : document.querySelector(`#root ${FALLBACK_MODAL_SELECTOR}`) ? "root" : "portal";
+  if (next === domModal) return;
+  domModal = next;
   syncUnderlay();
 }
 
@@ -82,8 +88,7 @@ export function attachNativeUnderlay(nextInvoke: BrowserInvoke): () => void {
   if (typeof document !== "undefined" && typeof MutationObserver !== "undefined" && !modalObserver) {
     modalObserver = new MutationObserver(checkModal);
     modalObserver.observe(document.body, { childList: true, subtree: true });
-    domModalOpen = document.querySelector(FALLBACK_MODAL_SELECTOR) !== null;
-    syncUnderlay();
+    checkModal();
   }
   let detached = false;
   return () => {
@@ -93,7 +98,7 @@ export function attachNativeUnderlay(nextInvoke: BrowserInvoke): () => void {
     if (attached > 0) return;
     modalObserver?.disconnect();
     modalObserver = undefined;
-    domModalOpen = false;
+    domModal = undefined;
     syncUnderlay();
   };
 }

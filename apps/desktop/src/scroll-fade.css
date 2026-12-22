@@ -25,6 +25,18 @@
   initial-value: 0px;
 }
 
+@property --q-scroll-fade-active-y {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --q-scroll-fade-active-x {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
 @property --q-scroll-fade-size {
   syntax: "<length>";
   inherits: false;
@@ -53,6 +65,18 @@
 @keyframes q-scroll-fade-right {
   from { --q-scroll-fade-right: var(--q-scroll-fade-size, 28px); }
   to { --q-scroll-fade-right: 0px; }
+}
+
+/* Chromium 在边缘动画已 finished（滚过渐隐距离）后，若容器不再溢出、时间线变为 inactive，
+   会保留 holdTime，渐隐卡在满值（如长消息发送后清空的输入框顶部发灰；crbug 40947711）。
+   伴随动画的区间延伸到 100% 之后，溢出期间始终 running、不会 finished，
+   时间线一失活即回到 initial-value 0，把四边渐隐宽度乘成 0。 */
+@keyframes q-scroll-fade-active-y {
+  from, to { --q-scroll-fade-active-y: 1; }
+}
+
+@keyframes q-scroll-fade-active-x {
+  from, to { --q-scroll-fade-active-x: 1; }
 }
 
 @keyframes q-sticky-header-fade {
@@ -101,28 +125,28 @@
     mask-image: linear-gradient(
       to bottom,
       #0000,
-      #0000000b calc(var(--q-scroll-fade-top) * .125),
-      #00000028 calc(var(--q-scroll-fade-top) * .25),
-      #00000051 calc(var(--q-scroll-fade-top) * .375),
-      #00000080 calc(var(--q-scroll-fade-top) * .5),
-      #000000ae calc(var(--q-scroll-fade-top) * .625),
-      #000000d7 calc(var(--q-scroll-fade-top) * .75),
-      #000000f4 calc(var(--q-scroll-fade-top) * .875),
-      #000 var(--q-scroll-fade-top) calc(100% - var(--q-scroll-fade-bottom)),
-      #000000f4 calc(100% - var(--q-scroll-fade-bottom) * .875),
-      #000000d7 calc(100% - var(--q-scroll-fade-bottom) * .75),
-      #000000ae calc(100% - var(--q-scroll-fade-bottom) * .625),
-      #00000080 calc(100% - var(--q-scroll-fade-bottom) * .5),
-      #00000051 calc(100% - var(--q-scroll-fade-bottom) * .375),
-      #00000028 calc(100% - var(--q-scroll-fade-bottom) * .25),
-      #0000000b calc(100% - var(--q-scroll-fade-bottom) * .125),
+      #0000000b calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .125),
+      #00000028 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .25),
+      #00000051 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .375),
+      #00000080 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .5),
+      #000000ae calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .625),
+      #000000d7 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .75),
+      #000000f4 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .875),
+      #000 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y)) calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y)),
+      #000000f4 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .875),
+      #000000d7 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .75),
+      #000000ae calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .625),
+      #00000080 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .5),
+      #00000051 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .375),
+      #00000028 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .25),
+      #0000000b calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .125),
       #0000
     );
-    animation-name: q-scroll-fade-top, q-scroll-fade-bottom;
+    animation-name: q-scroll-fade-top, q-scroll-fade-bottom, q-scroll-fade-active-y;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self y);
-    animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
+    animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%, 0% calc(100% + 100000px);
   }
 
   /* 横向滚动渐隐：覆盖标签栏、表格、公式、差异视图等横向滚动容器 */
@@ -139,28 +163,28 @@
     mask-image: linear-gradient(
       to right,
       #0000,
-      #0000000b calc(var(--q-scroll-fade-left) * .125),
-      #00000028 calc(var(--q-scroll-fade-left) * .25),
-      #00000051 calc(var(--q-scroll-fade-left) * .375),
-      #00000080 calc(var(--q-scroll-fade-left) * .5),
-      #000000ae calc(var(--q-scroll-fade-left) * .625),
-      #000000d7 calc(var(--q-scroll-fade-left) * .75),
-      #000000f4 calc(var(--q-scroll-fade-left) * .875),
-      #000 var(--q-scroll-fade-left) calc(100% - var(--q-scroll-fade-right)),
-      #000000f4 calc(100% - var(--q-scroll-fade-right) * .875),
-      #000000d7 calc(100% - var(--q-scroll-fade-right) * .75),
-      #000000ae calc(100% - var(--q-scroll-fade-right) * .625),
-      #00000080 calc(100% - var(--q-scroll-fade-right) * .5),
-      #00000051 calc(100% - var(--q-scroll-fade-right) * .375),
-      #00000028 calc(100% - var(--q-scroll-fade-right) * .25),
-      #0000000b calc(100% - var(--q-scroll-fade-right) * .125),
+      #0000000b calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .125),
+      #00000028 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .25),
+      #00000051 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .375),
+      #00000080 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .5),
+      #000000ae calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .625),
+      #000000d7 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .75),
+      #000000f4 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .875),
+      #000 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x)) calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x)),
+      #000000f4 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .875),
+      #000000d7 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .75),
+      #000000ae calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .625),
+      #00000080 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .5),
+      #00000051 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .375),
+      #00000028 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .25),
+      #0000000b calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .125),
       #0000
     );
-    animation-name: q-scroll-fade-left, q-scroll-fade-right;
+    animation-name: q-scroll-fade-left, q-scroll-fade-right, q-scroll-fade-active-x;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self x);
-    animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
+    animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%, 0% calc(100% + 100000px);
   }
 
   /* 双向滚动渐隐：未溢出的轴时间线不激活，仅对实际溢出的方向施加渐隐 */
@@ -188,51 +212,52 @@
       linear-gradient(
         to bottom,
         #0000,
-        #0000000b calc(var(--q-scroll-fade-top) * .125),
-        #00000028 calc(var(--q-scroll-fade-top) * .25),
-        #00000051 calc(var(--q-scroll-fade-top) * .375),
-        #00000080 calc(var(--q-scroll-fade-top) * .5),
-        #000000ae calc(var(--q-scroll-fade-top) * .625),
-        #000000d7 calc(var(--q-scroll-fade-top) * .75),
-        #000000f4 calc(var(--q-scroll-fade-top) * .875),
-        #000 var(--q-scroll-fade-top) calc(100% - var(--q-scroll-fade-bottom)),
-        #000000f4 calc(100% - var(--q-scroll-fade-bottom) * .875),
-        #000000d7 calc(100% - var(--q-scroll-fade-bottom) * .75),
-        #000000ae calc(100% - var(--q-scroll-fade-bottom) * .625),
-        #00000080 calc(100% - var(--q-scroll-fade-bottom) * .5),
-        #00000051 calc(100% - var(--q-scroll-fade-bottom) * .375),
-        #00000028 calc(100% - var(--q-scroll-fade-bottom) * .25),
-        #0000000b calc(100% - var(--q-scroll-fade-bottom) * .125),
+        #0000000b calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .125),
+        #00000028 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .25),
+        #00000051 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .375),
+        #00000080 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .5),
+        #000000ae calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .625),
+        #000000d7 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .75),
+        #000000f4 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y) * .875),
+        #000 calc(var(--q-scroll-fade-top) * var(--q-scroll-fade-active-y)) calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y)),
+        #000000f4 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .875),
+        #000000d7 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .75),
+        #000000ae calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .625),
+        #00000080 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .5),
+        #00000051 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .375),
+        #00000028 calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .25),
+        #0000000b calc(100% - var(--q-scroll-fade-bottom) * var(--q-scroll-fade-active-y) * .125),
         #0000
       ),
       linear-gradient(
         to right,
         #0000,
-        #0000000b calc(var(--q-scroll-fade-left) * .125),
-        #00000028 calc(var(--q-scroll-fade-left) * .25),
-        #00000051 calc(var(--q-scroll-fade-left) * .375),
-        #00000080 calc(var(--q-scroll-fade-left) * .5),
-        #000000ae calc(var(--q-scroll-fade-left) * .625),
-        #000000d7 calc(var(--q-scroll-fade-left) * .75),
-        #000000f4 calc(var(--q-scroll-fade-left) * .875),
-        #000 var(--q-scroll-fade-left) calc(100% - var(--q-scroll-fade-right)),
-        #000000f4 calc(100% - var(--q-scroll-fade-right) * .875),
-        #000000d7 calc(100% - var(--q-scroll-fade-right) * .75),
-        #000000ae calc(100% - var(--q-scroll-fade-right) * .625),
-        #00000080 calc(100% - var(--q-scroll-fade-right) * .5),
-        #00000051 calc(100% - var(--q-scroll-fade-right) * .375),
-        #00000028 calc(100% - var(--q-scroll-fade-right) * .25),
-        #0000000b calc(100% - var(--q-scroll-fade-right) * .125),
+        #0000000b calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .125),
+        #00000028 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .25),
+        #00000051 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .375),
+        #00000080 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .5),
+        #000000ae calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .625),
+        #000000d7 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .75),
+        #000000f4 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x) * .875),
+        #000 calc(var(--q-scroll-fade-left) * var(--q-scroll-fade-active-x)) calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x)),
+        #000000f4 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .875),
+        #000000d7 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .75),
+        #000000ae calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .625),
+        #00000080 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .5),
+        #00000051 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .375),
+        #00000028 calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .25),
+        #0000000b calc(100% - var(--q-scroll-fade-right) * var(--q-scroll-fade-active-x) * .125),
         #0000
       );
     mask-composite: intersect;
-    animation-name: q-scroll-fade-top, q-scroll-fade-bottom, q-scroll-fade-left, q-scroll-fade-right;
+    animation-name: q-scroll-fade-top, q-scroll-fade-bottom, q-scroll-fade-left, q-scroll-fade-right, q-scroll-fade-active-y, q-scroll-fade-active-x;
     animation-timing-function: linear;
     animation-fill-mode: both;
-    animation-timeline: scroll(self y), scroll(self y), scroll(self x), scroll(self x);
+    animation-timeline: scroll(self y), scroll(self y), scroll(self x), scroll(self x), scroll(self y), scroll(self x);
     animation-range:
       0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%,
-      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
+      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%,
+      0% calc(100% + 100000px), 0% calc(100% + 100000px);
   }
 
   /* 紧凑型列表、弹层与标签栏使用较小的渐隐距离，避免遮挡首尾条目 */
@@ -253,21 +278,22 @@
 
   /* 存在吸顶头部的容器关闭顶部蒙版，避免吸顶标题被淡出；底部仍保持渐隐 */
   .settings-dialog-content:has(.settings-page-header) {
-    animation-name: q-scroll-fade-bottom, q-scroll-fade-left, q-scroll-fade-right;
-    animation-timeline: scroll(self y), scroll(self x), scroll(self x);
+    animation-name: q-scroll-fade-bottom, q-scroll-fade-left, q-scroll-fade-right, q-scroll-fade-active-y, q-scroll-fade-active-x;
+    animation-timeline: scroll(self y), scroll(self x), scroll(self x), scroll(self y), scroll(self x);
     animation-range:
       calc(100% - var(--q-scroll-fade-size, 28px)) 100%,
-      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
+      0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%,
+      0% calc(100% + 100000px), 0% calc(100% + 100000px);
   }
 
   /* 蒙版会连吸顶标题一起淡出，这类容器改用压在内容上、垫在标题下的背景渐隐。 */
   [data-slot="run-changes-panel"]:has([aria-expanded="true"]),
   [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky) {
-    animation-name: q-scroll-fade-bottom;
+    animation-name: q-scroll-fade-bottom, q-scroll-fade-active-y;
     animation-timing-function: linear;
     animation-fill-mode: both;
     animation-timeline: scroll(self y);
-    animation-range: calc(100% - var(--q-scroll-fade-size, 28px)) 100%;
+    animation-range: calc(100% - var(--q-scroll-fade-size, 28px)) 100%, 0% calc(100% + 100000px);
   }
   /* 区域顶边渐隐：未滚动时透明，滚动后淡化滚上去的内容；层级低于吸顶标题。 */
   [data-scroll-region]:has([data-state="open"] > .q-disclosure-sticky)::before {

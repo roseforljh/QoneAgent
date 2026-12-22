@@ -15,6 +15,9 @@ for (const [key, value] of Object.entries({
   Node: dom.window.Node,
   NodeFilter: dom.window.NodeFilter,
   Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: dom.window.PointerEvent,
+  FocusEvent: dom.window.FocusEvent,
   CustomEvent: dom.window.CustomEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
   MutationObserver: dom.window.MutationObserver,
@@ -30,13 +33,124 @@ for (const [key, value] of Object.entries({
 
 const { createRoot } = await import("react-dom/client");
 const { SettingsDialog } = await import("../src/components/settings/SettingsDialog");
+const { createDockBrowserSession, acquireNativeOverlayLock } = await import("../src/lib/dock-browser-session");
 const { translateCurrent } = await import("../src/localization");
+const { useStore } = await import("../src/store");
+const { useServerStore, dispatchServerEvent } = await import("../src/lib/server-state");
+const { getConfirmationRequest, resolveConfirmation } = await import("../src/lib/confirm-action");
 
 afterAll(() => {
   dom.window.close();
   for (const [key, descriptor] of saved) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+test("全屏设置在根节点内不被浏览器遮罩裁掉，外层弹窗仍能显示实时网页", async () => {
+  const host = document.createElement("div");
+  host.id = "root";
+  document.body.append(host);
+  const root = createRoot(host);
+  const underlay: unknown[] = [];
+  const session = createDockBrowserSession(async (command, args) => {
+    if (command === "browser_underlay") underlay.push(args?.on);
+  }, "settings-tab", "https://example.com", () => {});
+  let release: (() => void) | undefined;
+  try {
+    session.update({ x: 300, y: 60, w: 600, h: 400 }, true);
+    await act(async () => root.render(<div className="q-app-content" />));
+    expect(underlay).toEqual([]);
+    await act(async () => root.render(<div className="q-app-content"><SettingsDialog open onClose={() => {}} initialSection="servers" /></div>));
+    expect(host.querySelector("[data-settings-fullscreen]")).not.toBeNull();
+    expect(underlay).toEqual([true]);
+    expect(host.style.maskImage).toBe("");
+    release = acquireNativeOverlayLock();
+    session.update({ x: 320, y: 60, w: 580, h: 400 }, true);
+    await act(async () => {});
+    expect(host.style.maskImage).toBe("");
+    await act(async () => root.render(<div className="q-app-content" />));
+    expect(host.style.maskPosition).toContain("320px 60px");
+    expect(underlay).toEqual([true]);
+    release();
+    await Promise.resolve();
+    expect(underlay).toEqual([true, false]);
+    expect(host.style.maskImage).toBe("");
+  } finally {
+    release?.();
+    session.dispose();
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("服务器菜单在设置层上方，不锁页面，检测、编辑、删除确认互不串联", async () => {
+  const host = document.createElement("div");
+  host.className = "q-app-content";
+  document.body.append(host);
+  const root = createRoot(host);
+  const style = document.createElement("style");
+  // 共享菜单样式最后加载也不能覆盖设置专用层级。
+  for (const file of ["settings/servers/servers.css", "settings/settings-fullscreen.css", "assistant-ui/sidebar-menu.css"]) {
+    style.textContent += await Bun.file(new URL(`../src/components/${file}`, import.meta.url)).text();
+  }
+  // JSDOM 不运行 CSS 动画，避免 Radix 等待不会触发的 animationend。
+  style.textContent += ".q-sidebar-menu { animation: none; animation-name: none; }";
+  document.head.append(style);
+  const server = { id: "srv", name: "Test", host: "203.0.113.10", port: 22, username: "root", auth: { kind: "agent" }, status: "offline", createdAt: 0 } as const;
+  const previous = useServerStore.getState();
+  const { send, connected } = useStore.getState();
+  let requestId = "", closed = false;
+  useStore.setState({ connected: false, send: async (cmd) => {
+    if (cmd.type === "servers.test" && cmd.id === server.id) requestId = cmd.requestId;
+    return true;
+  } });
+  useServerStore.setState({ loaded: true, servers: [server], groups: [] });
+  const menu = () => document.querySelector<HTMLElement>('[role="menu"][data-state="open"]')!;
+  const item = (label: string) => [...menu().querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent === label)!;
+  const openMenu = async () => {
+    // Radix 在菜单卸载的下一个任务恢复按钮焦点，再模拟下一次单击。
+    await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+    const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="${translateCurrent("servers.more")}"]`)!;
+    await act(async () => {
+      trigger.dispatchEvent(new dom.window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      trigger.click();
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.style.pointerEvents).not.toBe("none");
+  };
+  try {
+    await act(async () => root.render(<SettingsDialog open initialSection="servers" onClose={() => { closed = true; }} />));
+    await openMenu();
+    const layer = host.querySelector("[data-settings-fullscreen]")!;
+    expect(Number(getComputedStyle(menu()).zIndex)).toBeGreaterThan(Number(getComputedStyle(layer).zIndex));
+    for (const key of ["servers.openTerminal", "servers.copyAddress", "servers.moveTo"] as const) expect(item(translateCurrent(key))).toBeDefined();
+    await act(async () => item(translateCurrent("servers.test")).click());
+    expect(requestId).not.toBe("");
+    expect(document.querySelector('[role="menu"]')?.getAttribute("data-state")).not.toBe("open");
+    expect(host.querySelector(".server-card-system")?.textContent).toBe(translateCurrent("general.checking"));
+    await openMenu();
+    expect(item(translateCurrent("general.checking")).hasAttribute("data-disabled")).toBe(true);
+    await act(async () => { menu().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(Boolean(menu())).toBe(false);
+    expect(closed).toBe(false);
+    await act(async () => dispatchServerEvent({ type: "servers.state", requestId, servers: [{ ...server, status: "ready" }], groups: [], tunnels: [] }));
+    expect(host.querySelector(".server-card-system")?.textContent).toContain(translateCurrent("servers.status.ready"));
+    await openMenu();
+    await act(async () => item(translateCurrent("servers.delete")).click());
+    expect(getConfirmationRequest()?.message).toContain(server.name);
+    resolveConfirmation(false);
+    expect(document.querySelector(".servers-form")).toBeNull();
+    await openMenu();
+    await act(async () => item(translateCurrent("common.edit")).click());
+    expect(document.querySelector<HTMLInputElement>(".servers-form input")?.value).toBe(server.host);
+  } finally {
+    resolveConfirmation(false);
+    await act(async () => root.unmount());
+    useServerStore.setState(previous, true);
+    useStore.setState({ send, connected });
+    host.remove();
+    style.remove();
   }
 });
 

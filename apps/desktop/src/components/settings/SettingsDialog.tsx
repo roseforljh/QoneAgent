@@ -190,12 +190,13 @@ export function SettingsDialog({ open, onClose, initialSection }: { open: boolea
     if (!open) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const focusTimer = window.setTimeout(() => {
-      if (!document.activeElement || !document.activeElement.closest("[data-settings-fullscreen]")) {
+      // A menu opened in a body portal may already have taken focus. Don't dismiss it.
+      if (document.activeElement === previouslyFocused || document.activeElement === document.body) {
         backButtonRef.current?.focus();
       }
     }, 0);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       if (getConfirmationRequest() || document.querySelector(SUBDIALOG_SELECTOR)) return;
       if (searchInputRef.current?.value) {
         event.preventDefault();

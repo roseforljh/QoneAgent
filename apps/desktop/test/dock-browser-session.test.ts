@@ -452,7 +452,7 @@ function fakeDocument(modal: () => boolean) {
   const attributes = new Set<string>();
   const root = { style: { setProperty: (name: string, value: string) => style.set(name, value), removeProperty: (name: string) => style.delete(name) } };
   const documentElement = { toggleAttribute: (name: string, on: boolean) => (on ? attributes.add(name) : attributes.delete(name)) };
-  return { style, attributes, document: { body: {}, documentElement, getElementById: () => root, querySelector: () => (modal() ? {} : null) } };
+  return { style, attributes, document: { body: {}, documentElement, getElementById: () => root, querySelector: (selector: string) => (selector === '[aria-modal="true"]' && modal() ? {} : null) } };
 }
 
 test("an open modal sinks the live page below the UI and closing it brings the page back on top", async () => {

@@ -142,15 +142,25 @@ export class ServerRegistry {
   async test(id: string): Promise<ServerInfo> {
     const server = this.get(id);
     if (!server) throw runtimeError("servers.not_found");
-    this.pool.drop(id);
+    // Test a fresh sign-in without closing the connection used by terminals and tunnels.
+    let result: Partial<ServerInfo>;
     try {
-      const probe = await exec(await this.pool.get(server), PROBE, { timeoutMs: 20_000 });
-      return this.update(id, { status: "ready", statusDetail: undefined, system: probe.stdout.trim().slice(0, 160) || server.system, lastConnectedAt: Date.now() });
+      const client = await connect(server, credentialsFor(server), server.hostKey);
+      const probe = await exec(client, PROBE, { timeoutMs: 20_000 }).finally(() => client.end());
+      result = probe.exit_code === 0 && !probe.timed_out && !probe.signal
+        ? { status: "ready", statusDetail: undefined, system: probe.stdout.trim().slice(0, 160) || server.system, lastConnectedAt: Date.now() }
+        : { status: "error", statusDetail: probe.stderr.trim() || probe.signal || undefined };
     } catch (error) {
-      const current = this.get(id)!;
-      // A host-key mismatch was already recorded by the pool; keep that state.
-      return current.status === "host-key-changed" ? current : this.update(id, { status: signInFailed(error) ? "auth-failed" : "offline", statusDetail: error instanceof Error ? error.message : String(error) });
+      result = error instanceof HostKeyChangedError
+        ? { status: "host-key-changed", statusDetail: error.presented }
+        : { status: signInFailed(error) ? "auth-failed" : "offline", statusDetail: error instanceof Error ? error.message : String(error) };
     }
+    const current = this.get(id);
+    if (!current) throw runtimeError("servers.not_found");
+    // A slow check must not overwrite a newer edit or clear a host-key warning on a network failure.
+    if (current.host !== server.host || current.port !== server.port || current.username !== server.username || current.hostKey !== server.hostKey || current.lastConnectedAt !== server.lastConnectedAt) return current;
+    if (current.status === "host-key-changed" && result.status !== "ready" && result.status !== "host-key-changed") return current;
+    return this.update(id, result);
   }
 
   /**

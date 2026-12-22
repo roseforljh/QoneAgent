@@ -70,8 +70,8 @@
 .servers-ungrouped h3 { margin: 0; padding: 0 8px; color: var(--muted-foreground); font-size: 11.5px; font-weight: var(--q-weight-medium); }
 .servers-drop-hint { margin: 0; padding: 14px 8px; color: var(--muted-foreground); font-size: var(--q-text-xs); }
 
-/* Menus inside the settings layer (z-index 100) */
-.servers-menu { z-index: 130; }
+/* 设置层内菜单：提升特异性，防止懒加载的 .q-sidebar-menu (z-index: 80) 覆盖后被设置层 (90/100) 遮挡 */
+.q-sidebar-menu.servers-menu { z-index: 130; }
 .servers-menu-danger { color: var(--destructive); }
 .servers-menu-separator { height: 1px; margin: 4px 6px; background: var(--border); }
 

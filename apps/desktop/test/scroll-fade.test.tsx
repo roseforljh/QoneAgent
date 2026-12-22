@@ -22,7 +22,12 @@ test("index.css loads unified scroll-fade.css with vertical, horizontal, bidirec
   }
   expect(fadeCss).toContain("@supports (animation-timeline: scroll(self y)) {");
   // 渐隐宽度按距边缘的实际滚动像素计算，贴顶/贴底时为 0。
-  expect(fadeCss).toContain("animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%;");
+  expect(fadeCss).toContain("animation-range: 0 var(--q-scroll-fade-size, 28px), calc(100% - var(--q-scroll-fade-size, 28px)) 100%, 0% calc(100% + 100000px);");
+  // 滚过渐隐距离后内容缩到不溢出时，Chromium 会把 finished 的边缘动画卡在满值；
+  // 永不 finished 的伴随动画在时间线失活时回到 0，把渐隐宽度清零。
+  expect(fadeCss).toContain("@property --q-scroll-fade-active-y");
+  expect(fadeCss).toContain("@property --q-scroll-fade-active-x");
+  expect(fadeCss).not.toMatch(/var\(--q-scroll-fade-(top|bottom|left|right)\)(?! \* var\(--q-scroll-fade-active-[xy]\))/);
   expect(fadeCss).not.toMatch(/1%,\s*99%/);
   expect(fadeCss).toContain("animation-timeline: scroll(self y);");
   expect(fadeCss).toContain("animation-timeline: scroll(self x);");

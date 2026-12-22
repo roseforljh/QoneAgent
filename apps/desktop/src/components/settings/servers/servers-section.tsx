@@ -42,7 +42,7 @@ export function ServersSection({ onClose }: { onClose: () => void }) {
   const actions: ServerActions = {
     open: (server) => setAdding({ server }),
     terminal: (server) => { openServerTerminal(server.id); onClose(); },
-    test: (server) => void run({ type: "servers.test", id: server.id }),
+    test: (server) => run({ type: "servers.test", id: server.id }),
     move: (server, groupId) => { if (server.groupId !== groupId) void run({ type: "servers.move", id: server.id, groupId }); },
     moveToNewGroup: async (server) => { const groupId = await createGroup(); if (groupId) void run({ type: "servers.move", id: server.id, groupId }); },
     remove: async (server) => {
