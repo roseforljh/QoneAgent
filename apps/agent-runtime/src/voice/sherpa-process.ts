@@ -68,7 +68,7 @@ function launch(signature: string, addon: string, exeDir: string, env: NodeJS.Pr
         const { value, done } = await replies.next();
         if (done) throw new Error("本地语音识别进程已退出");
         if (value.startsWith("qone-asr:")) return { json: value.slice("qone-asr:".length), diagnostics };
-        if (/qwen3-asr|Result is truncated/.test(value)) diagnostics += value + "\n";
+        if (/qwen3-asr|Result is truncated|exceeds? (?:KV )?capacity/.test(value)) diagnostics += value + "\n";
       }
     } finally {
       clearTimeout(timer);
@@ -80,7 +80,7 @@ function launch(signature: string, addon: string, exeDir: string, env: NodeJS.Pr
 
 /** Serialize whole recordings, not just chunks. A dictation arriving during warmup joins that load. */
 export function runSherpaProcess(exeDir: string, env: NodeJS.ProcessEnv, version: string, modelConfig: object,
-  chunks: Buffer[], signal?: AbortSignal, idleMs = SHERPA_IDLE_MS) {
+  chunks: Buffer[], signal?: AbortSignal, { idleMs = SHERPA_IDLE_MS, withPrompt = true } = {}) {
   const epoch = generation;
   const config = JSON.stringify({ version, modelConfig });
   const signature = exeDir + config;
@@ -110,9 +110,9 @@ export function runSherpaProcess(exeDir: string, env: NodeJS.ProcessEnv, version
       }
       const results = [];
       for (const chunk of chunks) {
-        results.push(await resident.request(chunk.toString("base64"), voiceTranscriptionTimeoutMs(chunk.length), signal));
+        results.push(await resident.request((withPrompt ? "" : "plain:") + chunk.toString("base64"), voiceTranscriptionTimeoutMs(chunk.length), signal));
       }
-      return { stdout: results.map(r => r.json).join("\n"), stderr: results.map(r => r.diagnostics).join("\n") };
+      return results;
     } finally {
       inFlight--;
       if (inFlight === 0 && resident && !resident.child.killed) scheduleIdle(idleMs);

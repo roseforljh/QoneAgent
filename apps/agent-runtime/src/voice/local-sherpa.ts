@@ -17,6 +17,7 @@ import {
 } from "@qone/protocol";
 import { qoneDataDir, qoneTemporaryDir } from "@qone/shared";
 import { runSherpaProcess, stopSherpaProcess } from "./sherpa-process.js";
+import { joinTranscript, readMonoWav, splitQwenAsrWav, transcribeSegments, type SherpaSegment } from "./sherpa-recovery.js";
 import {
   cleanWhisperOutput,
   directorySizeBytes,
@@ -473,28 +474,21 @@ export async function installLocalSherpa(options: InstallLocalSherpaOptions): Pr
 }
 
 /** CLI 每个输入文件输出一行 JSON；诊断信息不是转写。 */
-export function parseSherpaOfflineOutput(stdout: string, stderr: string, expected = 1, qwen = false): string {
-  const results: string[] = [];
+export function parseSherpaOfflineOutput(stdout: string, stderr: string, expected = 1): SherpaSegment[] {
+  // 超出 KV 上限或陷入重复时 sherpa 仍以 0 退出，不能把残缺文本当成成功。
+  const truncated = /exceeds max_total_len|leaves no room|exceeds? (?:KV )?capacity|Result is truncated\. max_new_tokens|collapsed into a repetition loop/.test(stderr);
+  const results: SherpaSegment[] = [];
   for (const line of `${stdout}\n${stderr}`.split(/\r?\n/)) {
     if (!line.trimStart().startsWith("{") || !line.includes('"text"')) continue;
     try {
       const parsed = JSON.parse(line) as { text?: unknown };
       if (typeof parsed.text === "string") {
-        results.push(cleanWhisperOutput(parsed.text.replace(/<\|[^|]+\|>/g, " ")));
+        results.push({ text: cleanWhisperOutput(parsed.text.replace(/<\|[^|]+\|>/g, " ")), truncated });
       }
     } catch { /* 非结果行 */ }
   }
-  // 超出 KV 上限时 sherpa 仍以 0 退出，不能把残缺文本当成成功。
-  const truncated = /qwen3-asr.*(?:exceeds max_total_len|leaves no room)|Result is truncated\. max_new_tokens/.test(stderr);
-  if (results.length !== expected || (qwen && truncated)) {
-    throw new Error("本地语音识别结果不完整，请重试或更换模型");
-  }
-  // 解码只生成了语言前缀，没有正文。交给听写框保留录音重试，禁止插入或发送残片。
-  if (qwen && results.some(text => text === "language")) return "";
-  return results.filter(Boolean).reduce((text, part) => {
-    const space = text && !/[\p{Script=Han}，。！？；：、]$/u.test(text) && !/^\p{Script=Han}/u.test(part);
-    return text + (space ? " " : "") + part;
-  }, "");
+  if (results.length !== expected) throw new Error("本地语音识别结果不完整，请重试或更换模型");
+  return results;
 }
 
 function mapSenseVoiceLanguage(language?: string): string {
@@ -570,66 +564,6 @@ async function waitLoopbackReady(port: number, child: ChildProcess, timeoutMs = 
     await new Promise((r) => setTimeout(r, 70));
   }
   throw new Error("sherpa-onnx 热服务启动超时");
-}
-
-function readMonoWav(wavBuffer: Buffer) {
-  if (wavBuffer.byteLength < 44) return undefined;
-  if (wavBuffer.toString("ascii", 0, 4) !== "RIFF" || wavBuffer.toString("ascii", 8, 12) !== "WAVE") return undefined;
-  const sampleRate = wavBuffer.readUInt32LE(24);
-  const bitsPerSample = wavBuffer.readUInt16LE(34);
-  if (sampleRate < 8000 || bitsPerSample !== 16 || wavBuffer.readUInt16LE(20) !== 1 || wavBuffer.readUInt16LE(22) !== 1) return undefined;
-
-  let offset = 12;
-  let dataStart = -1;
-  let dataLen = 0;
-  while (offset + 8 <= wavBuffer.byteLength) {
-    const chunkId = wavBuffer.toString("ascii", offset, offset + 4);
-    const chunkSize = wavBuffer.readUInt32LE(offset + 4);
-    if (chunkId === "data") {
-      dataStart = offset + 8;
-      dataLen = Math.min(chunkSize, wavBuffer.byteLength - dataStart);
-      break;
-    }
-    offset += 8 + chunkSize + (chunkSize % 2);
-  }
-  if (dataStart < 0 || dataLen < 2) return undefined;
-  return { sampleRate, dataStart, sampleCount: Math.floor(dataLen / 2) };
-}
-
-/** Qwen3-ASR int8 的 KV 上限是 1024。30 秒约占 390 个音频 token，留出生成和提示词空间。 */
-export function splitQwenAsrWav(wav: Buffer): Buffer[] {
-  const info = readMonoWav(wav);
-  if (!info) throw new Error("本地语音识别需要单声道 16 位 PCM WAV 录音");
-  const { sampleRate, dataStart, sampleCount } = info;
-  const limit = 30 * sampleRate;
-  if (sampleCount <= limit) return [wav];
-
-  // 在后半段找能量最低的 100ms 窗口，从停顿中间切开；给尾段留足上下文。
-  const frame = Math.round(sampleRate / 10);
-  const chunks: Buffer[] = [];
-  let start = 0;
-  while (start < sampleCount) {
-    let end = sampleCount;
-    if (sampleCount - start > limit) {
-      const last = Math.min(start + limit, sampleCount - limit / 2);
-      let minEnergy = Infinity;
-      for (let mid = last; mid >= start + limit / 2; mid -= frame) {
-        let energy = 0;
-        const from = mid - Math.floor(frame / 2);
-        for (let i = from; i < from + frame; i++) energy += wav.readInt16LE(dataStart + 2 * i) ** 2;
-        if (energy < minEnergy) {
-          minEnergy = energy;
-          end = mid;
-        }
-      }
-    }
-    const chunk = Buffer.concat([wav.subarray(0, dataStart), wav.subarray(dataStart + start * 2, dataStart + end * 2)]);
-    chunk.writeUInt32LE(chunk.length - 8, 4);
-    chunk.writeUInt32LE(chunk.length - dataStart, dataStart - 4);
-    chunks.push(chunk);
-    start = end;
-  }
-  return chunks;
 }
 
 /** 从 16-bit PCM WAV 中提取采样率并打包为 sherpa-onnx-offline-websocket-server 二进制帧。 */
@@ -829,7 +763,7 @@ async function prepareSherpa(options: Omit<LocalSherpaTranscribeOptions, "audioB
 
   const managed = process.platform === "win32" && process.arch === "x64" && !options.config.binaryPath
     && path.basename(path.dirname(exeDir)).startsWith(`sherpa-onnx-${FALLBACK_SHERPA_TAG}-`);
-  const native = managed ? (chunks: Buffer[]) => runSherpaProcess(exeDir, env, FALLBACK_SHERPA_TAG.slice(1), modelConfig, chunks, options.signal) : undefined;
+  const native = managed ? (chunks: Buffer[], withPrompt = true) => runSherpaProcess(exeDir, env, FALLBACK_SHERPA_TAG.slice(1), modelConfig, chunks, options.signal, { withPrompt }) : undefined;
   // Both LLM decoders share a small KV budget: split long dictation at pauses.
   return { backend, binaryPath, exeDir, env, modelArgs, native, qwen: spec.sherpaKind === "qwen3-asr" || spec.sherpaKind === "funasr-nano" };
 }
@@ -858,16 +792,28 @@ export async function prewarmLocalSherpa(options: Omit<LocalSherpaTranscribeOpti
 
 /** Windows 的官方 WebSocket 服务监听所有网卡，改走私有管道。自定义引擎仍走 CLI。 */
 export async function transcribeWithLocalSherpa(options: LocalSherpaTranscribeOptions): Promise<string> {
-  const { backend, binaryPath, exeDir, env, modelArgs, native, qwen } = await prepareSherpa(options);
+  const prepared = await prepareSherpa(options);
+  const decode = (chunks: Buffer[], withPrompt: boolean) => decodeSherpa(options, prepared, chunks, withPrompt);
+  if (prepared.qwen) return transcribeSegments(splitQwenAsrWav(options.audioBuffer), decode, options.prompt);
+  return joinTranscript((await decode([options.audioBuffer], true)).map((segment) => segment.text));
+}
+
+async function decodeSherpa(
+  options: LocalSherpaTranscribeOptions,
+  prepared: Awaited<ReturnType<typeof prepareSherpa>>,
+  chunks: Buffer[],
+  withPrompt: boolean,
+): Promise<SherpaSegment[]> {
+  const { backend, binaryPath, exeDir, env, native, qwen } = prepared;
+  const modelArgs = withPrompt ? prepared.modelArgs : prepared.modelArgs.filter((arg) => !/^--(?:qwen3-asr|funasr-nano)-hotwords=/.test(arg));
   const wsBin = path.join(exeDir, "sherpa-onnx-offline-websocket-server");
-  const chunks = qwen ? splitQwenAsrWav(options.audioBuffer) : [options.audioBuffer];
   options.signal?.throwIfAborted();
   if (native) {
-    const result = await native(chunks).catch(() => {
+    const result = await native(chunks, withPrompt).catch(() => {
       if (options.signal?.aborted) throw new Error("语音转写已取消");
       return undefined; // DLL 不兼容或子进程异常时沿用 CLI；不吞掉缺段错误。
     });
-    if (result) return parseSherpaOfflineOutput(result.stdout, result.stderr, chunks.length, qwen);
+    if (result) return result.flatMap(({ json, diagnostics }) => parseSherpaOfflineOutput(json, diagnostics));
   }
   if (process.platform !== "win32" && await isExecutableFile(wsBin)) {
     try {
@@ -878,7 +824,7 @@ export async function transcribeWithLocalSherpa(options: LocalSherpaTranscribeOp
         if (!payload) throw new Error("无效的 WAV 录音");
         results.push(await transcribeViaWarmServer(server, payload, options.signal));
       }
-      return parseSherpaOfflineOutput(results.join("\n"), "", chunks.length, qwen);
+      return parseSherpaOfflineOutput(results.join("\n"), "", chunks.length);
     } catch (error) {
       if (options.signal?.aborted) throw error;
       disposeSherpaWarmServer();
@@ -943,7 +889,7 @@ export async function transcribeWithLocalSherpa(options: LocalSherpaTranscribeOp
         resolve({ stdout: stdoutText, stderr: stderrText });
       });
     });
-    return parseSherpaOfflineOutput(stdout, stderr, chunks.length, qwen);
+    return parseSherpaOfflineOutput(stdout, stderr, chunks.length);
   } finally {
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }

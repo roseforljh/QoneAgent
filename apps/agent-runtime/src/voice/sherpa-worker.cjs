@@ -20,7 +20,10 @@ createInterface({ input: process.stdin }).on("line", line => {
     return;
   }
   const stream = addon.createOfflineStream(recognizer);
-  addon.acceptWaveformOffline(stream, addon.readWaveFromBinary(Buffer.from(line, "base64"), false));
+  // A context prompt can make the decoder stop at once; retries drop it without reloading the model.
+  const plain = line.startsWith("plain:");
+  if (plain) addon.offlineStreamSetOption(stream, "hotwords", "");
+  addon.acceptWaveformOffline(stream, addon.readWaveFromBinary(Buffer.from(plain ? line.slice(6) : line, "base64"), false));
   addon.decodeOfflineStream(recognizer, stream);
   const { text } = JSON.parse(addon.getOfflineStreamResultAsJson(stream));
   reply({ text });

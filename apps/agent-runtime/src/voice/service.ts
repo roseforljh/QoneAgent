@@ -46,7 +46,10 @@ import {
   transcribeWithLocalWhisper,
 } from "./local-whisper.js";
 import { transcribeWithCloudProvider } from "./providers.js";
+import { saveRecording } from "./recordings.js";
 import { dictationModelReady, dictationRefineTimeoutMs, formatModelSizes, refineDictation } from "./refine.js";
+
+export { voiceRecordingsDir } from "./recordings.js";
 
 const VOICE_CONFIG_PREF_KEY = "voice.config";
 const log = createLogger("voice");
@@ -68,6 +71,8 @@ export interface VoiceServiceDeps {
   requestStoredSecrets: (keys: string[]) => Promise<Record<string, string>>;
   send: (event: RuntimeEvent) => void;
   fetchImpl?: typeof fetch;
+  /** Where recent dictations are kept; omitted means they are not saved. */
+  recordingsDir?: string;
   prepareRefinement?: () => void;
   context?: (sessionId?: string) => string;
   complete?: (modelId: string, system: string, prompt: string, signal: AbortSignal) => Promise<{ text: string }>;
@@ -486,7 +491,13 @@ export class VoiceService {
         const controller = new AbortController();
         this.activeTranscriptions.set(cmd.requestId, controller);
         const startedAt = Date.now();
+        const { recordingsDir } = this.deps;
+        const recording = recordingsDir ? await saveRecording(recordingsDir, audioBuffer).catch((error) => {
+          log.warn("voice recording not saved", { err: String(error) });
+          return undefined;
+        }) : undefined;
         try {
+          controller.signal.throwIfAborted();
           // Release the shared inference slot while ASR runs, before the proofreading deadline starts.
           if (config.refine) this.deps.prepareRefinement?.();
           let text: string;
@@ -574,6 +585,7 @@ export class VoiceService {
             refineModel,
             refinement,
             audioSec,
+            recording,
             textLength: text.length,
           });
           this.deps.send({
@@ -595,6 +607,7 @@ export class VoiceService {
             model: useLocal ? config.local.modelId : (cmd.profileId ?? config.activeProfileId),
             backend: useLocal ? (config.local.computeBackend ?? "cpu") : "cloud",
             durationMs: Date.now() - startedAt,
+            recording,
             err: error instanceof Error ? error.message : String(error),
           });
           throw error;

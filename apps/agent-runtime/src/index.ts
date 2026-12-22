@@ -62,7 +62,7 @@ import { AppMediaService } from "./app-media-service.js";
 import { AppOpenCliBridge } from "./app-opencli-bridge.js";
 import { createRuntimeMemory } from "./memory/runtime-memory.js";
 import { ServerService } from "./servers/server-service.js";
-import { VoiceService } from "./voice/service.js";
+import { VoiceService, voiceRecordingsDir } from "./voice/service.js";
 import { dictationContext } from "./voice/dictation-context.js";
 import { RunCheckpoints } from "./run-checkpoints.js";
 import { recoverInterruptedRuns, restoreModelKeys, resumeInterruptedRuns } from "./run-recovery.js";
@@ -141,7 +141,7 @@ const queueRepo = new QueueRepo(settingsRepo);
 const sideConversations = new SideConversationService(db);
 // Late-bound adapter: server changes rebuild idle agent sessions so tool lists stay current.
 const servers: ServerService = new ServerService(preferencesRepo, (event) => send(event), () => adapter.invalidateSessions());
-const voice = new VoiceService({ prefs: preferencesRepo, runtimeSecrets, requestStoredSecrets: (keys) => requestStoredSecrets(send, "voice", keys), send,
+const voice = new VoiceService({ prefs: preferencesRepo, runtimeSecrets, requestStoredSecrets: (keys) => requestStoredSecrets(send, "voice", keys), send, recordingsDir: voiceRecordingsDir(),
   prepareRefinement: () => memory.yieldLocal(), context: id => dictationContext(id, { sessions: sessionRepo, workspaces: workspaceRepo, messages: messageRepo }),
   complete: (modelId, system, prompt, signal) => adapter.completeText(modelId, undefined, system, prompt, 2048, signal, { task: "dictation" }) });
 // Execution statistics record locally; only the global memory grant permits analysis.

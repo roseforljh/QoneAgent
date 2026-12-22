@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -23,11 +23,12 @@ import {
 import {
   encodeWavForSherpaWebSocket,
   parseSherpaOfflineOutput,
-  splitQwenAsrWav,
   sherpaAssetPattern,
   supportedSherpaBackends,
 } from "../src/voice/local-sherpa";
+import { echoesContext, joinTranscript, splitQwenAsrWav, transcribeSegments, voicedSeconds } from "../src/voice/sherpa-recovery";
 import { transcribeWithCloudProvider } from "../src/voice/providers";
+import { saveRecording } from "../src/voice/recordings";
 import { normalizeVoiceConfig, VoiceService } from "../src/voice/service";
 
 const SAMPLE_WAV = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(128, 1)]);
@@ -56,7 +57,7 @@ describe("voice protocol & providers", () => {
     expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-model", requestId: "r5", modelId: "sense-voice-small" }))?.type).toBe("voice.local.delete-model");
     expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-engine", requestId: "r5b", engineId: "whisper:cuda-12" }))?.type).toBe("voice.local.delete-engine");
     expect(decodeCommand(JSON.stringify({ type: "voice.local.delete-engine", requestId: "r5c", engineId: "sherpa:cuda-12" }))?.type).toBe("voice.local.delete-engine");
-    expect(parseSherpaOfflineOutput("", '{"text": "<|zh|><|NEUTRAL|>你好, 世界!"}')).toBe("你好，世界！");
+    expect(parseSherpaOfflineOutput("", '{"text": "<|zh|><|NEUTRAL|>你好, 世界!"}')).toEqual([{ text: "你好，世界！", truncated: false }]);
     expect(sherpaAssetPattern("win32", "x64", "cpu")?.suffix).toContain("win-x64");
     expect(sherpaAssetPattern("win32", "x64", "cuda-12")?.suffix).toContain("cuda-12.x-cudnn-9.x");
     expect(supportedSherpaBackends("win32", "x64")).toEqual(["cpu", "cuda-12"]);
@@ -118,15 +119,93 @@ describe("voice protocol & providers", () => {
     }
   });
 
-  test("Sherpa batches preserve order, reject missing chunks and never send Qwen's bare control prefix", () => {
+  test("Sherpa batches preserve order, reject missing chunks and flag truncated decodes", () => {
     const output = ['第一段，', '第二段。', 'Hello', 'world.'].map(text => JSON.stringify({ text })).join('\r\n');
-    expect(parseSherpaOfflineOutput(output, 'Done!', 4, true)).toBe('第一段，第二段。Hello world.');
-    expect(() => parseSherpaOfflineOutput(output, '', 5, true)).toThrow();
-    expect(() => parseSherpaOfflineOutput('{"text":"language"}', 'qwen3-asr: context_len (1135) exceeds max_total_len (1024).', 1, true)).toThrow();
-    expect(() => parseSherpaOfflineOutput('{"text":"部分内容"}', 'Result is truncated. max_new_tokens 512 is too small', 1, true)).toThrow();
-    expect(parseSherpaOfflineOutput('{"text":"你好"}\n{"text":"language"}', '', 2, true)).toBe('');
-    expect(parseSherpaOfflineOutput('{"text":"language models"}', '', 1, true)).toBe('language models');
-    expect(parseSherpaOfflineOutput('{"text":"language"}', '')).toBe('language');
+    expect(joinTranscript(parseSherpaOfflineOutput(output, 'Done!', 4).map(s => s.text))).toBe('第一段，第二段。Hello world.');
+    expect(() => parseSherpaOfflineOutput(output, '', 5)).toThrow();
+    for (const warning of ['qwen3-asr: context_len (1135) exceeds max_total_len (1024).', 'Result is truncated. max_new_tokens 512 is too small',
+      'qwen3-asr: decode collapsed into a repetition loop after 64 tokens', 'Context_len (1135) exceeds KV capacity (1024).']) {
+      expect(parseSherpaOfflineOutput('{"text":"部分内容"}', warning)[0]!.truncated).toBe(true);
+    }
+    expect(parseSherpaOfflineOutput('{"text":"正常"}', 'qwen3-asr: hotwords add 60 tokenizer tokens')[0]!.truncated).toBe(false);
+  });
+
+  test("LLM dictation never drops a collapsed segment", async () => {
+    // Alternating loud and quiet 200 ms frames stand in for speech.
+    const speech = (seconds: number, level = 8000) => {
+      const wav = Buffer.alloc(44 + seconds * 32_000);
+      wav.write("RIFF", 0);
+      wav.writeUInt32LE(wav.length - 8, 4);
+      wav.write("WAVEfmt ", 8);
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(16000, 24);
+      wav.writeUInt32LE(32000, 28);
+      wav.writeUInt16LE(2, 32);
+      wav.writeUInt16LE(16, 34);
+      wav.write("data", 36);
+      wav.writeUInt32LE(wav.length - 44, 40);
+      for (let i = 0; i < seconds * 16_000; i++) {
+        if (Math.floor(i / 3200) % 4 !== 3) wav.writeInt16LE(i % 2 ? level : -level, 44 + i * 2);
+      }
+      return wav;
+    };
+    expect(voicedSeconds(speech(20))).toBeCloseTo(15, 0);
+    expect(voicedSeconds(speech(20, 0))).toBe(0);
+    const ok = { text: "正常识别的句子".repeat(18), truncated: false };
+    const run = async (audio: Buffer[], reply: (seconds: number, prompt: boolean, index: number) => { text: string; truncated: boolean }) => {
+      const calls: string[] = [];
+      const text = await transcribeSegments(audio, async (chunks, prompt) => {
+        calls.push(`${prompt ? "prompt" : "plain"}:${chunks.length}`);
+        return chunks.map((chunk, i) => reply((chunk.length - 44) / 32_000, prompt, i));
+      });
+      return { text, calls };
+    };
+
+    expect((await run([speech(20), speech(20)], () => ok)).calls).toEqual(["prompt:2"]);
+    // The reported bug: the first segment came back as half a character, or as nothing at all.
+    for (const text of ["\ufffd", "", "language"]) {
+      const result = await run([speech(20), speech(20)], (_, prompt, i) => prompt && i === 0 ? { text, truncated: false } : ok);
+      expect(result.text).toBe(ok.text + ok.text);
+      expect(result.calls).toEqual(["prompt:2", "plain:1"]);
+    }
+    // Reciting the context prompt is not a transcript, in any language.
+    const context = "在讨论 QoneAgent 聊天软件里的会话、侧边栏、项目、记忆系统、后台模型和子代理";
+    expect(echoesContext(context + "。", context)).toBe(true);
+    expect(echoesContext("In QoneAgent, we talk about the conversation, the side bar and the project", context)).toBe(true);
+    expect(echoesContext("QoneAgent 的侧边栏和后台模型都要优化", context)).toBe(false);
+    expect(await transcribeSegments([speech(20)], async (chunks, prompt) => chunks.map(() => prompt ? { text: context, truncated: false } : ok), context)).toBe(ok.text);
+    // Half a segment skipped: enough text on its own, too little for this speaker.
+    const half = { text: "后半段的内容".repeat(12), truncated: false };
+    expect((await run([speech(20), speech(20), speech(20)], (_, prompt, i) => prompt && i === 0 ? half : ok)).text).toBe(ok.text.repeat(3));
+    // Only shorter pieces decode.
+    const split = await run([speech(24)], (seconds) => seconds > 16 ? { text: "", truncated: false } : ok);
+    expect(split.text).toBe(ok.text + ok.text);
+    expect(split.calls).toEqual(["prompt:1", "plain:1", "plain:2"]);
+    // Unrecoverable speech is an error; a silent pause is not.
+    await expect(run([speech(20), speech(20)], (_, __, i) => i === 0 ? { text: "\ufffd", truncated: false } : ok)).rejects.toThrow("不完整");
+    await expect(run([speech(20)], () => ({ ...ok, truncated: true }))).rejects.toThrow("不完整");
+    expect((await run([speech(20), speech(20, 0)], (_, __, i) => i === 1 ? { text: "", truncated: false } : ok)).text).toBe(ok.text);
+    // A slow speaker is checked once in shorter pieces, not cut ever finer.
+    const slow = await run([speech(28)], (seconds) => ({ text: "慢".repeat(Math.round(seconds * 2)), truncated: false }));
+    expect(slow.text).toBe("慢".repeat(56));
+    expect(slow.calls).toEqual(["prompt:1", "plain:1", "plain:2"]);
+    // Slow but valid speech keeps its prompted wording.
+    expect((await run([speech(20)], (seconds, prompt) => ({ text: prompt ? "打开侧边栏里的会话" : seconds === 20 ? "打开侧边蓝里的绘画" : "打开", truncated: false }))).text).toBe("打开侧边栏里的会话");
+  });
+
+  test("keeps only the most recent dictations and leaves other files alone", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "qone-recordings-"));
+    try {
+      await writeFile(path.join(dir, "notes.txt"), "mine");
+      const names: string[] = [];
+      for (let i = 0; i < 13; i++) names.push(await saveRecording(dir, Buffer.from([i])));
+      expect((await readdir(dir)).sort()).toEqual([...names.slice(-10), "notes.txt"].sort());
+      expect([...await readFile(path.join(dir, names.at(-1)!))]).toEqual([12]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("adapts OpenAI gpt-4o-transcribe response_format and SiliconFlow minimal fields", async () => {
@@ -476,15 +555,15 @@ describe("voice protocol & providers", () => {
         }));
         const mod = await import(${JSON.stringify(path.resolve(import.meta.dir, "../src/voice/sherpa-process.ts"))});
         assert.equal(mod.SHERPA_IDLE_MS, 3 * 60_000);
-        await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [], undefined, 50);
+        await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [], undefined, { idleMs: 50 });
         assert.equal(spawns.length, 1);
         assert.equal(spawns[0].killed, false);
-        const res = await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [Buffer.from("wav")], undefined, 50);
+        const res = await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [Buffer.from("wav")], undefined, { idleMs: 50 });
         assert.equal(spawns.length, 1);
-        assert.ok(res.stdout.includes('"ok"'));
+        assert.ok(res[0].json.includes('"ok"'));
         await Bun.sleep(90);
         assert.equal(spawns[0].killed, true);
-        await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [], undefined, 50);
+        await mod.runSherpaProcess("C:/fake/bin", {}, "2.0.4", { provider: "cpu" }, [], undefined, { idleMs: 50 });
         assert.equal(spawns.length, 2);
         mod.stopSherpaProcess();
         assert.equal(spawns[1].killed, true);
