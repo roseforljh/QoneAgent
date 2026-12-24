@@ -49,7 +49,7 @@ import { registerSubagentDispatcher, subagentInfo } from "./subagent-runner.js";
 import { createSubagentPublisher } from "./subagent-publisher.js";
 import { SubagentNotificationCoordinator } from "./subagent-notifications.js";
 import { BackgroundShellJobs, type BackgroundNotice } from "./background-shell.js";
-import { PeerSessions } from "./peer-sessions.js";
+import { PeerSessions, restartedRunOptions } from "./peer-sessions.js";
 import { ExecutionStats } from "./execution-stats.js";
 import { ExecutionRecorder } from "./execution-recorder.js";
 
@@ -639,10 +639,10 @@ const peerSessions: PeerSessions = new PeerSessions({
   busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId),
   liveParts: (runId) => assistantPartsByRun.get(runId),
   queueLive: (sessionId, prompt, runId) => adapter.queueSubagentUpdateNow(sessionId, prompt, runId),
-  // A conversation not run since startup continues with the sender's model and permissions.
+  // A conversation not run since startup continues with its own last model and the sender's permissions.
   wake: (sessionId, fromSessionId, message, content, communication) => runInternal({
     type: "agent.run", requestId: crypto.randomUUID(), sessionId, message, continuation: true,
-    ...backgroundShell.lastRunOptions(sessionId) ?? { ...backgroundShell.lastRunOptions(fromSessionId), serverIds: undefined },
+    ...backgroundShell.lastRunOptions(sessionId) ?? restartedRunOptions(backgroundShell.lastRunOptions(fromSessionId), runRepo.listBySession(sessionId).find((run) => run.model && !subagentRunRepo.get(run.id))?.model),
     notice: { content, communication },
   }),
   publish: (sessionId) => sendMessages(sessionId),

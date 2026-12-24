@@ -59,11 +59,17 @@ function isRetainedBackgroundSession(session: SessionExecutionState): boolean {
   return false;
 }
 
-function pruneIdleBackgroundSessions(backgroundSessions: Record<string, SessionExecutionState>): void {
+function pruneIdleBackgroundSessions(
+  backgroundSessions: Record<string, SessionExecutionState>,
+  sideChats?: AgentState["sideChats"],
+  activeParentSessionId?: string,
+): void {
   const idleIds: string[] = [];
   for (const key in backgroundSessions) {
     const entry = backgroundSessions[key];
-    if (entry && !isRetainedBackgroundSession(entry)) idleIds.push(key);
+    // 保留当前主会话下的侧边聊天状态，避免侧边栏悬停预取把正在查看的侧边聊天挤出缓存。
+    const isActiveSideChat = Boolean(activeParentSessionId && sideChats?.[key]?.sideChat?.parentSessionId === activeParentSessionId);
+    if (entry && !isActiveSideChat && !isRetainedBackgroundSession(entry)) idleIds.push(key);
   }
   const excess = idleIds.length - MAX_IDLE_BACKGROUND_SESSIONS;
   for (let i = 0; i < excess; i++) delete backgroundSessions[idleIds[i]!];
@@ -79,7 +85,7 @@ export function switchSessionState(state: AgentState, sessionId?: string): Parti
   const selected = sessionId ? backgroundSessions[sessionId] : undefined;
   if (sessionId) delete backgroundSessions[sessionId];
   // 限制空闲历史会话缓存数，防止反复切会话后渲染进程堆内存无界膨胀。
-  pruneIdleBackgroundSessions(backgroundSessions);
+  pruneIdleBackgroundSessions(backgroundSessions, state.sideChats, sessionId);
   return { ...emptySessionState(), ...selected, backgroundSessions };
 }
 
@@ -131,7 +137,7 @@ export function sessionStore(store: Store, sessionId?: string): Store {
       const backgroundSessions = { ...state.backgroundSessions };
       delete backgroundSessions[sessionId];
       backgroundSessions[sessionId] = { ...emptySessionState(), ...state.backgroundSessions[sessionId], ...local };
-      pruneIdleBackgroundSessions(backgroundSessions);
+      pruneIdleBackgroundSessions(backgroundSessions, state.sideChats, state.currentSessionId);
       return { ...global, backgroundSessions };
     });
   };

@@ -1,7 +1,7 @@
 import { runtimeText } from "./runtime-localization";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isRuntimeMessageKey, builtinSubagentId, builtinSubagentLogo, CAPABILITY_IDS, DEFAULT_SUBAGENT_RUNTIME, DELEGATION_LEVELS, isBuiltinSubagentId, REMOVED_BUILTIN_SUBAGENT_IDS, SUBAGENT_LOGO_IDS, type CapabilityId, type CapabilityRouting, type SubagentConfigInfo, type SubagentProfileInfo, type SubagentRuntimeConfig } from "@qone/protocol";
+import { ECC_BUILTIN_SUBAGENTS, isRuntimeMessageKey, builtinSubagentId, builtinSubagentLogo, CAPABILITY_IDS, DEFAULT_SUBAGENT_RUNTIME, DELEGATION_LEVELS, isBuiltinSubagentId, REMOVED_BUILTIN_SUBAGENT_IDS, SUBAGENT_LOGO_IDS, type CapabilityId, type CapabilityRouting, type SubagentConfigInfo, type SubagentProfileInfo, type SubagentRuntimeConfig } from "@qone/protocol";
 
 export interface ResolvedSubagent {
   id: string;
@@ -135,6 +135,13 @@ export function resolveSubagent(config: SubagentConfigInfo, capability: Capabili
   };
 }
 
+/** What a saved profile is for. Bundled prompts all open with the same boilerplate, so their catalog summary is used instead. */
+function profileDescription(profile: SubagentProfileInfo): string {
+  const bundled = ECC_BUILTIN_SUBAGENTS.find((agent) => agent.id === profile.id);
+  const text = bundled?.description ?? (profile.instructionsKey ? runtimeText(profile.instructionsKey) : profile.instructions);
+  return text.replace(/\s+/g, " ").trim().slice(0, 500);
+}
+
 /** What the main model can delegate to right now; read at call time so settings changes apply without a new session. */
 export function subagentCatalog(config: SubagentConfigInfo) {
   return {
@@ -150,8 +157,26 @@ export function subagentCatalog(config: SubagentConfigInfo) {
       return agent ? [{ capability, selection: { capability }, name: agent.name, description: agent.instructions, model: agent.modelId || "follow-parent-model", route: agent.route }] : [];
     }),
     unconfiguredCapabilities: CAPABILITY_IDS.filter((capability) => !resolveSubagent(config, capability)),
-    profiles: config.profiles.filter((profile) => profile.enabled).map((profile) => ({ id: profile.id, selection: { subagentId: profile.id, capability: null }, name: profile.nameKey ? runtimeText(profile.nameKey) : profile.name, instructions: (profile.instructionsKey ? runtimeText(profile.instructionsKey) : profile.instructions).slice(0, 500), model: profile.modelId || "follow-parent-model" })),
+    profiles: config.profiles.filter((profile) => profile.enabled).map((profile) => ({ id: profile.id, selection: { subagentId: profile.id, capability: null }, name: profile.nameKey ? runtimeText(profile.nameKey) : profile.name, description: profileDescription(profile), model: profile.modelId || "follow-parent-model" })),
   };
+}
+
+/** Characters shared by all roster descriptions, so enabling the whole bundled catalog stays affordable. */
+const ROSTER_BUDGET = 6_000;
+
+/**
+ * Enabled targets as declared in the dispatch tool. It is part of the cached prompt prefix: keep it
+ * deterministic and free of models or run state, so only enabling or editing an agent changes it.
+ */
+export function subagentRoster(catalog?: Pick<ReturnType<typeof subagentCatalog>, "capabilities" | "profiles">): string {
+  const saved = catalog?.profiles.filter((profile) => !isCapabilityBuiltinSubagentId(profile.id)) ?? [];
+  const limit = Math.max(80, Math.min(240, Math.floor(ROSTER_BUDGET / Math.max(1, saved.length))));
+  const clip = (text: string) => chars(text) > limit ? `${Array.from(text).slice(0, limit).join("")}…` : text;
+  return [
+    saved.length ? `Saved specialists (subagentId: when to use):\n${saved.map((profile) =>
+      `- ${profile.id}${profile.id.endsWith(`:${profile.name}`) ? "" : ` (${profile.name})`}: ${clip(profile.description)}`).join("\n")}` : "",
+    catalog?.capabilities.length ? `Configured media capabilities: ${catalog.capabilities.map((item) => item.capability).join(", ")}.` : "",
+  ].filter(Boolean).join("\n");
 }
 
 export function buildSubagentPrompt(subagent: ResolvedSubagent, message: string, context = ""): string {

@@ -83,6 +83,33 @@ export function chunkSpillContent(text: string, maxChunkChars = MAX_CHUNK_CHARS)
     }
 
     if (buf.length === 0) startLine = lineNo;
+    // 处理压缩单行 JSON/bundle 等超长单行：按语义边界或预算切片，确保 FTS5 仍能精细检索
+    if (line.length > maxChunkChars) {
+      if (buf.length > 0) flush(lineNo - 1);
+      let cursor = 0;
+      while (cursor < line.length) {
+        let end = Math.min(line.length, cursor + maxChunkChars);
+        if (end < line.length) {
+          const searchStart = Math.max(cursor + Math.floor(maxChunkChars * 0.6), cursor);
+          const slice = line.slice(searchStart, end);
+          const boundary = Math.max(slice.lastIndexOf("},"), slice.lastIndexOf("]"), slice.lastIndexOf(" "));
+          if (boundary > 0) end = searchStart + boundary + 1;
+        }
+        const piece = line.slice(cursor, end).trim();
+        if (piece) {
+          chunks.push({
+            index: chunks.length,
+            heading,
+            startLine: lineNo,
+            endLine: lineNo,
+            text: piece,
+          });
+        }
+        cursor = end;
+      }
+      startLine = lineNo + 1;
+      continue;
+    }
     // 在代码块外且超出块字符预算时，优先在空行或当前行切分
     if (!inFence && buf.length > 0 && bufChars + line.length + 1 > maxChunkChars) {
       flush(lineNo - 1);

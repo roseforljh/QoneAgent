@@ -145,6 +145,37 @@ describe("startup & session switching optimizations", () => {
     ]);
   });
 
+  test("sessionStore retains active parent's idle side chats during LRU pruning", () => {
+    let state = {
+      ...emptySessionState(),
+      currentSessionId: "active",
+      backgroundSessions: {
+        "active-side": { ...emptySessionState(), queueLoadedSessionId: "active-side", messages: [{ id: "m-side", role: "user", content: "keep" }] },
+        "other-side": { ...emptySessionState(), queueLoadedSessionId: "other-side", messages: [{ id: "m-other", role: "user", content: "evict" }] },
+      },
+      sessions: [],
+      sideChats: {
+        "active-side": { id: "active-side", title: "Side", workspaceId: "w", createdAt: 1, updatedAt: 1, sideChat: { parentSessionId: "active", boundaryMessageId: "b1" } },
+        "other-side": { id: "other-side", title: "Other", workspaceId: "w", createdAt: 1, updatedAt: 1, sideChat: { parentSessionId: "inactive", boundaryMessageId: "b2" } },
+      },
+      runOptionsBySession: {},
+    } as unknown as AgentState;
+    const store = {
+      getState: () => state,
+      setState: (update: AgentState | Partial<AgentState> | ((prev: AgentState) => AgentState | Partial<AgentState>)) => {
+        const patch = typeof update === "function" ? update(state) : update;
+        state = { ...state, ...patch };
+      },
+    };
+    for (let i = 0; i < 6; i++) {
+      sessionStore(store as never, `prefetch-${i}`).setState({
+        messages: [{ id: `m-${i}`, role: "assistant", content: "hello" }],
+      });
+    }
+    expect(state.backgroundSessions["active-side"]?.queueLoadedSessionId).toBe("active-side");
+    expect(state.backgroundSessions["other-side"]).toBeUndefined();
+  });
+
   test("bootstrap defers both reads and writes, and reads the next page after yielding", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "qone-boot-proj-"));
     const db = openDb(":memory:");

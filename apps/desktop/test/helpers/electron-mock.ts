@@ -16,7 +16,21 @@ export function installElectronMock() {
   if (installed) return;
   installed = true;
   mock.module("electron", () => ({
-    app: { isPackaged: false },
+    app: { isPackaged: false, isReady: () => true, whenReady: async () => undefined },
+    BaseWindow: class {
+      static instances: unknown[] = [];
+      destroyed = false;
+      contentView = {
+        children: [] as unknown[],
+        addChildView(view: unknown) { this.children.push(view); },
+        removeChildView(view: unknown) { this.children = this.children.filter((item) => item !== view); },
+      };
+      constructor() { (this.constructor as unknown as { instances: unknown[] }).instances.push(this); }
+      setIgnoreMouseEvents() {}
+      showInactive() {}
+      isDestroyed() { return this.destroyed; }
+      destroy() { this.destroyed = true; }
+    },
     session: { defaultSession: { resolveProxy: async () => "DIRECT" } },
     ipcMain: {
       handle: (channel: string, handler: (...args: unknown[]) => unknown) => { ipcHandlers.set(channel, handler); },
@@ -67,6 +81,7 @@ export function installElectronMock() {
         executeJavaScript: async () => this.pageOverflow,
         getZoomFactor: () => this.zoom,
         setAudioMuted: (muted: boolean) => { this.muted = muted; },
+        setBackgroundThrottling: (allowed: boolean) => { this.throttling.push(allowed); },
         setZoomFactor: (zoom: number) => { this.zoom = zoom; },
         isDestroyed: () => this.closed,
         close: () => { this.closed = true; },
@@ -74,6 +89,7 @@ export function installElectronMock() {
       pageOverflow: unknown = 0;
       calls: unknown[][] = [];
       muted = false;
+      throttling: boolean[] = [];
       constructor() { (this.constructor as unknown as { instances: unknown[] }).instances.push(this); }
     },
   }));

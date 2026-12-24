@@ -4,6 +4,7 @@ import type { MessageRepo, SessionRepo } from "@qone/database";
 import type { AgentCommunicationInfo, AssistantMessagePart } from "@qone/protocol";
 import { SUBAGENT_AGENT_MESSAGE_MARKER } from "./subagent-notifications.js";
 import { compactionPartIndex } from "./compaction-position.js";
+import type { BackgroundRunOptions } from "./background-shell.js";
 
 export const PEER_SESSIONS_TOOL = "project_sessions";
 export const PEER_MESSAGE_TOOL = "message_session";
@@ -32,6 +33,15 @@ export interface PeerSessionHost {
   /** Start a turn of an idle conversation that handles the message; the error when it could not start. */
   wake(sessionId: string, fromSessionId: string, prompt: string, content: string, communication: AgentCommunicationInfo): Promise<string | undefined>;
   publish(sessionId: string): void;
+}
+
+/**
+ * Options for waking a conversation that has not run since startup: permissions come from the
+ * sender, the model stays the conversation's own. The sender's model would replay the whole
+ * history to another provider, and its thinking level belongs to that model.
+ */
+export function restartedRunOptions(sender: BackgroundRunOptions | undefined, ownModel: string | null | undefined): BackgroundRunOptions {
+  return { ...sender, serverIds: undefined, ...(ownModel && ownModel !== sender?.model ? { model: ownModel, thinking: undefined } : {}) };
 }
 
 const clip = (text: string, max: number) => {

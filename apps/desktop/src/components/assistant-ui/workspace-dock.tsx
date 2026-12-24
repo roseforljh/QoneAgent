@@ -91,6 +91,7 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
   const { t } = useLocale();
   const workspaces = useStore((state) => state.workspaces);
   const sideChats = useStore((state) => state.sideChats);
+  const sessionsLoaded = useStore((state) => state.sessionsLoaded);
   const servers = useServerStore((state) => state.servers);
   const serversLoaded = useServerStore((state) => state.loaded);
   const storedScope = useDockState((state) => state.scopes[scopeKey]);
@@ -128,6 +129,7 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
   useEffect(() => (scopeActive && launcherOpen ? acquireNativeOverlayLock() : undefined), [scopeActive, launcherOpen]);
   useSelectedTextSideChat(sessionId, openTabs, activeTabId, (id) => { setActiveTabId(id); setLauncherOpen(false); setCollapsed(false); });
   useEffect(() => {
+    if (!sessionsLoaded) return;
     const sessions = Object.values(sideChats).filter((session) => session.sideChat?.parentSessionId === sessionId);
     const known = new Set(openTabsRef.current.filter((tab) => tab.view === "sideChat").map((tab) => tab.id));
     const added = sessions.filter((session) => !known.has(session.id));
@@ -145,7 +147,7 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
         return remaining[Math.max(0, index - 1)]?.id;
       });
     }
-  }, [sideChats, sessionId]);
+  }, [sideChats, sessionId, sessionsLoaded]);
   useEffect(() => { if (!scopeActive) setLauncherOpen(false); }, [scopeActive]);
   useEffect(() => setSelectedSubagentId(undefined), [sessionId]);
   const [terminalStatus, setTerminalStatus] = useState<Record<string, { status: "starting" | "ready" | "exited" | "error"; detail?: string }>>({});

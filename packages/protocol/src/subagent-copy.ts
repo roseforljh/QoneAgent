@@ -30,8 +30,8 @@ export const subagentCopy = {
   },
   "subagent.temporaryName": { en: "Temporary general agent", "zh-CN": "临时通用代理" },
   "subagent.temporaryDescription": {
-    en: 'Handle independent tasks such as code review, file analysis, and research that do not require specialized media capabilities. Set capability="temporary" explicitly in dispatch_subagent or workflow steps, and leave subagentId empty.',
-    "zh-CN": '处理普通代码审查、文件分析、研究和其他不需要专门媒体能力的独立任务。调用 dispatch_subagent 或工作流步骤时明确设置 capability="temporary"，subagentId 留空。',
+    en: 'Fallback for independent tasks that no saved specialist or media capability fits. Set capability="temporary" explicitly in dispatch_subagent or workflow steps, and leave subagentId empty.',
+    "zh-CN": '仅用于没有合适的已保存子代理或媒体能力的独立任务。调用 dispatch_subagent 或工作流步骤时明确设置 capability="temporary"，subagentId 留空。',
   },
   "subagent.mcpPriority": { en: "Prefer tools provided by MCP {p0} for this task.", "zh-CN": "本次任务优先使用 MCP {p0} 提供的工具。" },
   "subagent.status.completed": { en: "completed", "zh-CN": "已完成" },

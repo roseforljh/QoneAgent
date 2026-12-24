@@ -188,7 +188,7 @@ describe("Pi model tool compatibility", () => {
     } as ModelConfigInfo];
     adapter.setSubagentDispatcher(async () => "unused");
     adapter.setSubagentController({ catalog: () => ({ capabilities: [], unconfiguredCapabilities: [],
-      profiles: [{ id: "vision", name: "视频代理", instructions: "识别用户视频画面" }] }) } as never);
+      profiles: [{ id: "vision", name: "视频代理", description: "识别用户视频画面" }] }) } as never);
     const video: MessageAttachmentInfo = { type: "file", name: "clip.mp4", mimeType: "video/mp4", data: "", localPath: "C:\\media\\clip.mp4" };
     try {
       await adapter.run("routing", "分析这个视频", { cwd: process.cwd(), model: "qone-routing/text-model", permissionMode: "full", attachments: [video] }, () => {});

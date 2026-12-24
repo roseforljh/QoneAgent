@@ -18,6 +18,7 @@ import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
 import { createSubagentFinalizationCheck, installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
 import { delegationPolicy, type DelegationTurn } from "./subagent-delegation.js";
+import { subagentRoster } from "./subagents.js";
 import { contextTokens, subscribeContextUsage } from "./context-usage.js";
 import { SessionInputQueue } from "./session-input-queue.js";
 import { SIDE_CHAT_INSTRUCTIONS } from "./side-conversation.js";
@@ -339,6 +340,10 @@ export class PiAdapter {
   private delegationTurn(sessionId: string) {
     const runId = this.activeRunIds.get(sessionId);
     return runId ? this.delegationTurns.get(runId) : undefined;
+  }
+
+  private rosterFor(policy: DelegationTurn["policy"]): string {
+    return policy.level === "off" ? "" : subagentRoster(this.subagentController?.catalog?.());
   }
 
   private subagentContext(sessionId: string, eventSessionId: string) {
@@ -735,7 +740,8 @@ export class PiAdapter {
   private async createSession(sessionId: string, cwd?: string, modelName?: string, thinkingOverride?: RunThinkingLevel, eventSessionId = sessionId, mcpServerId?: string, subagentDepth = 0, subagentRunId?: string, goalId?: string, goalEpoch?: number, goalRunId?: string, serverIds?: string[], freshContext = false): Promise<AgentSession> {
     const scope = [...new Set(serverIds ?? [])].sort();
     const policy = this.delegationTurn(sessionId)?.policy ?? delegationPolicy(this.subagentPolicy?.(), { subagentRunId, subagentDepth });
-    const scopeKey = JSON.stringify([scope, policy]);
+    const roster = this.rosterFor(policy);
+    const scopeKey = JSON.stringify([scope, policy, roster]);
     const modelKey = modelName ? splitModelName(modelName).join("/") : undefined;
     const apiType = modelKey ? this.modelApiTypes.get(modelKey) : undefined;
     const override = thinkingOverride ? normalizeThinkingLevelForApi(thinkingOverride, apiType) : undefined;
@@ -822,7 +828,7 @@ export class PiAdapter {
       : this.customTools;
     const subagentContext = this.subagentContext(sessionId, eventSessionId);
     const subagentTools = sideConversation || isolated ? [] : createSubagentTools({
-      ...subagentContext, policy, subagentRunId, subagentDepth, modelName, serverIds: scope,
+      ...subagentContext, policy, roster, subagentRunId, subagentDepth, modelName, serverIds: scope,
     });
     const mediaTools = createMediaTools(mediaToolHostFor({
       activeRunIds: this.activeRunIds,
@@ -1060,9 +1066,10 @@ export class PiAdapter {
     const customTools = opts.mcpServerId
       ? this.customTools.filter((tool) => (tool as ToolDefinition & { qoneToolName?: string }).qoneToolName?.startsWith(`mcp:${opts.mcpServerId}:`))
       : this.customTools;
+    const policy = this.delegationTurn(sessionId)?.policy ?? delegationPolicy(this.subagentPolicy?.(), opts);
     const subagentTools = sideConversation || isolated ? [] : createSubagentTools({
       ...this.subagentContext(sessionId, eventSessionId), modelName, subagentDepth, subagentRunId: opts.subagentRunId, serverIds: scope,
-      policy: this.delegationTurn(sessionId)?.policy ?? delegationPolicy(this.subagentPolicy?.(), opts),
+      policy, roster: this.rosterFor(policy),
     });
     const [agyProvider, agyModelId] = splitModelName(modelName);
     const baseMediaHost = mediaToolHostFor({

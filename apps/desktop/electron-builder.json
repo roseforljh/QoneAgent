@@ -8,13 +8,15 @@
   },
   "files": [
     "dist/**/*",
+    "!dist/**/*.map",
     "dist-electron/**/*",
     "resources/**/*",
     "package.json"
   ],
   "npmRebuild": false,
   "asarUnpack": [
-    "node_modules/node-pty/**"
+    "node_modules/node-pty/**",
+    "resources/icon.png"
   ],
   "extraResources": [
     {

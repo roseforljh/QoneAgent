@@ -27,6 +27,7 @@ import { administratorLaunchEnabled, tryAdministratorTerminal } from "./windows-
 import { DockCdp } from "./dock-cdp";
 import { installApplicationMenu, installContextMenu, nativeCopy } from "./native-menus";
 import { isAuthorizedAsset } from "./file-dialogs";
+import { logCrash } from "./crash-log";
 import { ensureWindowsNotificationIdentity } from "./desktop-notifications";
 
 const windows = process.platform === "win32";
@@ -277,7 +278,7 @@ function createMainWindow(): AppWindow {
   };
   win.webContents.on("render-process-gone", (_event, details) => {
     clearUnresponsiveTimer();
-    console.error("[window] renderer gone:", details.reason, details.exitCode);
+    if (details.reason !== "clean-exit") logCrash(`renderer gone: ${details.reason} ${details.exitCode}`);
     if (details.reason === "clean-exit" || win.isDestroyed() || Date.now() - lastLoadAt < 10_000) return;
     lastLoadAt = Date.now();
     win.webContents.reload();
@@ -288,7 +289,7 @@ function createMainWindow(): AppWindow {
     unresponsiveTimer = setTimeout(() => {
       unresponsiveTimer = undefined;
       if (win.isDestroyed() || Date.now() - lastLoadAt < 15_000) return;
-      console.error("[window] renderer stayed unresponsive for 15s, reloading");
+      logCrash("renderer stayed unresponsive for 15s, reloading");
       lastLoadAt = Date.now();
       win.webContents.reload();
     }, 15_000);

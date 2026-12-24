@@ -24,6 +24,7 @@ import { bindComposerDrafts, composerDrafts } from "./composer-drafts";
 import { queueMessageComposerDraft } from "./queue-composer-edit";
 import { useSteeringMessages } from "./use-steering-messages";
 import { useMessageQueueAdapter } from "./use-message-queue-adapter";
+import { loadSideConversation } from "./side-conversation";
 
 const attachmentAdapter = new QoneAttachmentAdapter();
 
@@ -48,6 +49,10 @@ export function useSideConversationRuntime(sessionId: string) {
     return Boolean(workspaceId && workspaceById(global.workspaces, workspaceId));
   });
   const ready = connected && workspaceReady && state.queueLoadedSessionId === sessionId;
+  // 重启恢复或后台缓存淘汰后，侧边聊天挂载时按需拉取快照，避免长期停留在禁用空态。
+  useEffect(() => {
+    if (connected && state.queueLoadedSessionId !== sessionId) loadSideConversation(sessionId);
+  }, [sessionId, connected, state.queueLoadedSessionId]);
   const owner = useMemo(() => sessionStore(useStore, sessionId), [sessionId]);
   const submit = (message: AppendMessage, queueItemId: string | undefined, attachments: Awaited<ReturnType<typeof serializeMessageAttachments>>, fromComposer = false) => {
     const goalMode = fromComposer ? getComposerGoalMode(sessionId) : false;

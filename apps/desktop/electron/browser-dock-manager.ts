@@ -1,5 +1,5 @@
 import type { AppWindow } from "./app-window";
-import { WebContentsView, shell, type Session, type WebContents } from "electron";
+import { BaseWindow, WebContentsView, shell, type Session, type WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { getRuntimeDir } from "./data-paths";
@@ -7,12 +7,18 @@ import type { DockCdp } from "./dock-cdp";
 import { installContextMenu } from "./native-menus";
 
 const EVAL_RESULT_TIMEOUT_MS = 10_000;
+/** AI 每次操作后页面保持运行的时长；长于单条浏览器命令 90 秒的上限，命令执行中不会休眠。 */
+const AWAKE_MS = 120_000;
 
 interface BrowserSession {
   id: string;
   view: WebContentsView;
   url: string;
   hidden?: boolean;
+  /** 渲染层给的位置在主窗口之外：AI 后台页，或切走后保留的页面。 */
+  parked?: boolean;
+  /** 存在即表示 AI 正在使用该页面，看不见时也照常渲染；见 keepAwake。 */
+  awakeTimer?: ReturnType<typeof setTimeout>;
   /** 页面发起过通行密钥登录，等 AI 下一次操作时取走并告诉它需要用户登录。 */
   passkeyRequested?: boolean;
   /** 当前页面不出现横向滚动所需的 CSS 宽度；与缩放无关，换页后重测。 */
@@ -47,6 +53,8 @@ export class BrowserDockManager {
   private guardedSessions = new WeakSet<Session>();
   /** 弹窗打开期间内置浏览器位于主界面之下。 */
   private underlay = false;
+  /** 承载后台页的隐形窗口，见 ensureParkingWindow。 */
+  private parkingWindow?: BaseWindow;
 
   constructor(getMainWindow: () => AppWindow | null, cdpPort: (() => Promise<number>) | null, private readonly dockCdp?: DockCdp) {
     this.getMainWindow = getMainWindow;
@@ -85,8 +93,7 @@ export class BrowserDockManager {
     const session: BrowserSession = { id: browserId, view, url, layoutSeq: 0 };
     this.sessions.set(browserId, session);
 
-    this.place(mainWindow, view);
-    view.setBounds({
+    this.layout(mainWindow, session, {
       x: Math.round(x),
       y: Math.round(y),
       width: Math.max(0, Math.round(w)),
@@ -98,6 +105,8 @@ export class BrowserDockManager {
       session.url = navigatedUrl;
       session.minWidth = undefined;
       this.applyZoom(session);
+      // 跨站导航会换渲染进程，唤醒状态不会带过去。
+      if (session.awakeTimer) this.wake(session);
       mainWindow.webContents.send("browser:navigated", { browserId, url: navigatedUrl });
     });
 
@@ -184,7 +193,9 @@ export class BrowserDockManager {
       const snapshot = isOnScreen(next) ? undefined : await this.snapshot(session);
       // 截图期间收到更新的布局调用时，本次已过时，不能再把视图移走。
       if (this.sessions.get(browserId) !== session || seq !== session.layoutSeq) return undefined;
-      session.view.setBounds(next);
+      const mainWindow = this.getMainWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) return undefined;
+      this.layout(mainWindow, session, next);
       this.syncAudio(session);
       this.applyZoom(session);
       void this.fitWidth(session);
@@ -199,7 +210,7 @@ export class BrowserDockManager {
    */
   private async snapshot(session: BrowserSession): Promise<string | undefined> {
     const contents = session.view.webContents;
-    if (contents.isDestroyed() || session.hidden || !isOnScreen(session.view.getBounds())) return undefined;
+    if (contents.isDestroyed() || session.hidden || session.parked) return undefined;
     try {
       const image = await contents.capturePage();
       return image.isEmpty() ? undefined : `data:image/jpeg;base64,${image.toJPEG(85).toString("base64")}`;
@@ -215,7 +226,7 @@ export class BrowserDockManager {
   private syncAudio(session: BrowserSession): void {
     const contents = session.view.webContents;
     if (contents.isDestroyed()) return;
-    contents.setAudioMuted(Boolean(session.hidden) || !isOnScreen(session.view.getBounds()));
+    contents.setAudioMuted(Boolean(session.hidden || session.parked));
   }
 
   /**
@@ -269,7 +280,6 @@ export class BrowserDockManager {
     return false;
   }
 
-  /** Returns a snapshot of the page when this call hides a shown view. */
   /**
    * 弹窗打开时把内置浏览器沉到主界面之下并让主界面透明：渲染层在网页区域挖出透明洞，
    * 弹窗与半透明遮罩盖在实时网页上；关闭后网页回到顶层、主界面恢复不透明。
@@ -280,11 +290,78 @@ export class BrowserDockManager {
     const mainWindow = this.getMainWindow();
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (on) mainWindow.setHubTransparent(true);
-    for (const session of this.sessions.values()) this.place(mainWindow, session.view);
+    for (const session of this.sessions.values()) this.place(mainWindow, session);
     if (!on) mainWindow.setHubTransparent(false);
   }
 
-  private place(mainWindow: AppWindow, view: WebContentsView): void {
+  /**
+   * Chromium 不给完全落在窗口外的视图布局：视口是 0×0，点击落空、截图超时；主窗口最小化时同样截不了图。
+   * 看不见的页面因此放进这个始终「显示」、但位于屏幕外且全透明的窗口，保持真实尺寸。
+   * 不能设 parent：从属窗口会随主窗口一起最小化。
+   */
+  private ensureParkingWindow(mainWindow: AppWindow): BaseWindow {
+    if (this.parkingWindow && !this.parkingWindow.isDestroyed()) return this.parkingWindow;
+    const parking = new BaseWindow({
+      x: -32000, y: -32000, width: 1280, height: 720,
+      type: process.platform === "win32" ? "toolbar" : undefined, // 不出现在 Alt+Tab
+      frame: false, show: false, skipTaskbar: true, focusable: false, opacity: 0,
+    });
+    parking.setIgnoreMouseEvents(true);
+    parking.showInactive();
+    this.parkingWindow = parking;
+    const placeAll = () => {
+      if (mainWindow.isDestroyed()) return;
+      for (const session of this.sessions.values()) this.place(mainWindow, session);
+    };
+    mainWindow.on("minimize", placeAll);
+    mainWindow.on("restore", placeAll);
+    // 从最小化直接回到最大化时不保证触发 restore。
+    mainWindow.on("maximize", placeAll);
+    // 留着它，主窗口关闭后应用不会退出。
+    mainWindow.on("closed", () => parking.destroy());
+    return parking;
+  }
+
+  private layout(mainWindow: AppWindow, session: BrowserSession, bounds: { x: number; y: number; width: number; height: number }): void {
+    const parked = !isOnScreen(bounds);
+    if (session.parked !== parked) {
+      session.parked = parked;
+      this.place(mainWindow, session);
+    }
+    session.view.setBounds(parked ? { ...bounds, x: 0, y: 0 } : bounds);
+  }
+
+  /**
+   * 看不见的页面会被 Chromium 停掉渲染：动画不走，IntersectionObserver 不触发，懒加载内容一直不出现。
+   * AI 操作期间让它照常运行，闲置后恢复休眠，避免后台动画页一直占 CPU。
+   */
+  private keepAwake(session: BrowserSession): void {
+    if (session.awakeTimer) clearTimeout(session.awakeTimer);
+    else this.wake(session);
+    session.awakeTimer = setTimeout(() => {
+      session.awakeTimer = undefined;
+      const contents = session.view.webContents;
+      if (!contents.isDestroyed()) contents.setBackgroundThrottling(true);
+    }, AWAKE_MS);
+  }
+
+  private wake({ view: { webContents } }: BrowserSession): void {
+    if (webContents.isDestroyed()) return;
+    // 只有从 true 切到 false 才会恢复渲染，重复设 false 无效。
+    webContents.setBackgroundThrottling(true);
+    webContents.setBackgroundThrottling(false);
+  }
+
+  private place(mainWindow: AppWindow, session: BrowserSession): void {
+    const { view, parked } = session;
+    const parking = this.ensureParkingWindow(mainWindow);
+    if (parked || mainWindow.isMinimized()) {
+      if (parking.contentView.children.includes(view)) return;
+      parking.contentView.addChildView(view);
+      // 换窗口后已唤醒的页面会停帧。
+      if (session.awakeTimer) this.wake(session);
+      return;
+    }
     const root = mainWindow.contentView;
     if (!this.underlay) {
       // 已在子视图里时 addChildView 会把它移到最顶层。
@@ -337,14 +414,15 @@ export class BrowserDockManager {
   public close(browserId: string): void {
     const session = this.sessions.get(browserId);
     if (session) {
-      const mainWindow = this.getMainWindow();
-      if (mainWindow && !mainWindow.isDestroyed()) {
+      for (const window of [this.getMainWindow(), this.parkingWindow]) {
+        if (!window || window.isDestroyed()) continue;
         try {
-          mainWindow.contentView.removeChildView(session.view);
+          window.contentView.removeChildView(session.view);
         } catch {
           // 忽略
         }
       }
+      clearTimeout(session.awakeTimer);
       this.sessions.delete(browserId);
       this.dockCdp?.close(session.view.webContents);
       // removeChildView only detaches the view; its renderer process and
@@ -366,6 +444,7 @@ export class BrowserDockManager {
     if (!this.cdpPort && !this.dockCdp) throw new Error("Browser remote debugging is disabled in administrator mode");
     const session = this.sessions.get(browserId);
     if (!session) throw new Error("browser session not found");
+    this.keepAwake(session);
     if (this.dockCdp) return this.dockCdp.endpoint(session.view.webContents);
     if (!this.cdpPort) throw new Error("Browser remote debugging port is unavailable");
 
@@ -399,6 +478,7 @@ export class BrowserDockManager {
       try { fs.rmSync(file, { force: true }); } catch { /* already gone */ }
     }
     this.previewFiles.clear();
+    if (this.parkingWindow && !this.parkingWindow.isDestroyed()) this.parkingWindow.destroy();
     this.dockCdp?.stop();
   }
 }

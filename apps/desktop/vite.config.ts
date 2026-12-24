@@ -39,6 +39,8 @@ export default defineConfig({
     alias: {},
   },
   clearScreen: false,
+  // 只留在本地 dist，用来还原 ui-crash.log 里的压缩堆栈；electron-builder 会排除 .map。
+  build: { sourcemap: "hidden" },
   server: {
     host: "127.0.0.1",
     port: 1480,

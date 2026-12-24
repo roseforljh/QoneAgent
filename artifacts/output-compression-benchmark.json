@@ -1,0 +1,157 @@
+{
+  "generatedAt": "2026-12-23T06:55:09.612Z",
+  "promptCacheDeltaBytes": 0,
+  "scenarios": [
+    {
+      "id": "toon_dns_json",
+      "label": "API JSON 表格 (TOON无损)",
+      "source": "TOON",
+      "beforeBytes": 21531,
+      "afterBytes": 8232,
+      "savingPct": 61.8,
+      "latencyMs": 1.22,
+      "signalPreserved": "100% 无损 (120/120 条)"
+    },
+    {
+      "id": "headroom_base64_mcp",
+      "label": "网页抓取 MCP (去Base64+TOON)",
+      "source": "Headroom + TOON",
+      "beforeBytes": 64461,
+      "afterBytes": 1630,
+      "savingPct": 97.5,
+      "latencyMs": 1.71,
+      "signalPreserved": "100% 正文保留 + 原文落盘"
+    },
+    {
+      "id": "smart_crusher_json",
+      "label": "超大日志 JSON (SmartCrusher+FTS5)",
+      "source": "Headroom + Context Mode",
+      "beforeBytes": 185058,
+      "afterBytes": 1527,
+      "savingPct": 99.2,
+      "latencyMs": 8.29,
+      "signalPreserved": "100% 异常/离群保留 + FTS5可搜全量"
+    },
+    {
+      "id": "rtk_grep_group",
+      "label": "grep/rg 检索 (按文件分组+防压缩行)",
+      "source": "RTK",
+      "beforeBytes": 30915,
+      "afterBytes": 5696,
+      "savingPct": 81.6,
+      "latencyMs": 1.29,
+      "signalPreserved": "100% 匹配行号保留 + 原文落盘"
+    },
+    {
+      "id": "rtk_bun_test",
+      "label": "Set-Location + bun test 折叠",
+      "source": "RTK",
+      "beforeBytes": 10078,
+      "afterBytes": 358,
+      "savingPct": 96.4,
+      "latencyMs": 1.34,
+      "signalPreserved": "100% 摘要保留 + 全量落盘"
+    },
+    {
+      "id": "rtk_server_exec",
+      "label": "SSH server_exec (解包+RTK分组)",
+      "source": "RTK + TOON",
+      "beforeBytes": 5627,
+      "afterBytes": 3543,
+      "savingPct": 37,
+      "latencyMs": 0.33,
+      "signalPreserved": "100% 无损 + structuredContent不变"
+    },
+    {
+      "id": "browser_dom_compact",
+      "label": "浏览器 DOM 快照 (去空壳无损)",
+      "source": "RTK 风格扩展",
+      "beforeBytes": 7902,
+      "afterBytes": 1302,
+      "savingPct": 83.5,
+      "latencyMs": 0.21,
+      "signalPreserved": "100% 文本与交互元素保留"
+    }
+  ],
+  "realDb": {
+    "replayedCalls": 30597,
+    "optimizedCalls": 7951,
+    "elapsedMs": 1319.4,
+    "avgOverheadMs": 0.043,
+    "beforeBytes": 106215264,
+    "afterBytes": 95454846,
+    "beforeTokens": 31239784,
+    "afterTokens": 28074955,
+    "savedBytes": 10760418,
+    "savedTokens": 3164829,
+    "savingPct": 10.1,
+    "categories": [
+      {
+        "category": "browser_tools",
+        "calls": 1413,
+        "optimizedCalls": 993,
+        "beforeBytes": 14695822,
+        "afterBytes": 9860015,
+        "beforeTokens": 4322301,
+        "afterTokens": 2900004,
+        "savedBytes": 4835807,
+        "savingPct": 32.9
+      },
+      {
+        "category": "mcp_tools",
+        "calls": 2799,
+        "optimizedCalls": 127,
+        "beforeBytes": 19610216,
+        "afterBytes": 16909863,
+        "beforeTokens": 5767711,
+        "afterTokens": 4973489,
+        "savedBytes": 2700353,
+        "savingPct": 13.8
+      },
+      {
+        "category": "powershell",
+        "calls": 14693,
+        "optimizedCalls": 1060,
+        "beforeBytes": 49009376,
+        "afterBytes": 47433433,
+        "beforeTokens": 14414522,
+        "afterTokens": 13951010,
+        "savedBytes": 1575943,
+        "savingPct": 3.2
+      },
+      {
+        "category": "grep",
+        "calls": 4110,
+        "optimizedCalls": 1346,
+        "beforeBytes": 9624050,
+        "afterBytes": 8591428,
+        "beforeTokens": 2830603,
+        "afterTokens": 2526891,
+        "savedBytes": 1032622,
+        "savingPct": 10.7
+      },
+      {
+        "category": "server_exec",
+        "calls": 7183,
+        "optimizedCalls": 4425,
+        "beforeBytes": 11930937,
+        "afterBytes": 11315244,
+        "beforeTokens": 3509099,
+        "afterTokens": 3328013,
+        "savedBytes": 615693,
+        "savingPct": 5.2
+      },
+      {
+        "category": "runtime_json",
+        "calls": 391,
+        "optimizedCalls": 0,
+        "beforeBytes": 1344863,
+        "afterBytes": 1344863,
+        "beforeTokens": 395548,
+        "afterTokens": 395548,
+        "savedBytes": 0,
+        "savingPct": 0
+      }
+    ]
+  }
+}

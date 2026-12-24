@@ -17,6 +17,8 @@ interface SubagentToolOptions {
   subagentDepth: number;
   modelName?: string;
   policy: DelegationTurn["policy"];
+  /** Enabled specialists and media capabilities, from subagentRoster(). */
+  roster?: string;
   turn: () => DelegationTurn | undefined;
   runId: () => string | undefined;
   permissionMode: () => RunPermissionMode;
@@ -81,7 +83,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const workflowTool: ToolDefinition[] = canDelegate && controller && policy.backgroundEnabled ? [{
     name: "run_subagent_workflow",
     label: "Run subagent workflow",
-    description: 'Run independent steps in parallel; dependsOn waits for prerequisites. Choose capability="temporary" for ordinary work, a matching media capability, or subagentId for a saved profile.',
+    description: 'Run independent steps in parallel; dependsOn waits for prerequisites. Pick each step\'s target as in dispatch_subagent: the saved specialist that fits (subagentId), a matching media capability, or capability="temporary" only when no specialist fits.',
     parameters: Type.Object({
       steps: Type.Array(Type.Object({
         id: Type.String({ minLength: 1, maxLength: 64 }),
@@ -142,7 +144,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const listTool: ToolDefinition[] = canDelegate && controller ? [{
     name: "list_subagents",
     label: "List subagents",
-    description: "List existing sessions and delegation targets. The temporary target is the default for ordinary work; media targets only handle their named capability.",
+    description: "List existing sessions and delegation targets. The temporary target is only for work no saved specialist fits; media targets only handle their named capability.",
     parameters: Type.Object({}),
     execute: async () => {
       const result = { ...controller.catalog(), existing: controller.list(eventSessionId, subagentRunId) };
@@ -152,7 +154,7 @@ export function createSubagentTools(options: SubagentToolOptions): ToolDefinitio
   const delegateTool: ToolDefinition[] = canDelegate ? [{
     name: "dispatch_subagent",
     label: "Delegate to subagent",
-    description: `${delegationGuidance[policy.level]} Respect this turn's user instructions. Assign distinct work with a reason and compact deliverable. For review, analysis, research or other ordinary tasks choose capability="temporary" (temporary general agent). Choose a media capability only for its named task. For a saved profile use subagentId with capability omitted/null. ${policy.backgroundEnabled ? "Ordinary tasks default to background." : "Use background=false."} Temporary media attachments require foreground. Originals are forwarded by reference; don't download first. Reuse runId for follow-ups and recoverable failures. Background results arrive after the current turn's tool batch; the ledger survives compaction and later turns. List or inspect children and process every result or failure before finalizing. Limit: ${policy.maxConcurrent} concurrent.`,
+    description: `${delegationGuidance[policy.level]} Respect this turn's user instructions. Assign distinct work with a reason and compact deliverable. Match every task to a target before dispatching: when a saved specialist's description covers it, you must use that subagentId with capability omitted/null. Choose a media capability only for its named task. Use capability="temporary" (temporary general agent) only when no specialist fits. ${policy.backgroundEnabled ? "Ordinary tasks default to background." : "Use background=false."} Temporary media attachments require foreground. Originals are forwarded by reference; don't download first. Reuse runId for follow-ups and recoverable failures. Background results arrive after the current turn's tool batch; the ledger survives compaction and later turns. List or inspect children and process every result or failure before finalizing. Limit: ${policy.maxConcurrent} concurrent.${options.roster ? `\n\n${options.roster}` : ""}`,
     parameters: Type.Object({
       title: Type.String({ minLength: 1, maxLength: 120 }),
       task: Type.String({ minLength: 1, maxLength: 32_000 }),

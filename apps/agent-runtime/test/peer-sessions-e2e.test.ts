@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { closeDb, ConfigFile, MessageRepo, ModelConfigRepo, openDb, SessionRepo, WorkspaceRepo } from "@qone/database";
+import { closeDb, ConfigFile, MessageRepo, ModelConfigRepo, openDb, RunRepo, SessionRepo, WorkspaceRepo } from "@qone/database";
 import type { RuntimeCommand, RuntimeEvent } from "@qone/protocol";
 
 test("two conversations of one project see each other and negotiate through live and idle messages", async () => {
@@ -23,10 +23,12 @@ test("two conversations of one project see each other and negotiate through live
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (!new URL(request.url).pathname.endsWith("/chat/completions")) return Response.json({ data: [] });
     try {
-      const body = await request.json() as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+      const body = await request.json() as { model: string; messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
       const users = body.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content)).join("\n");
       const transcript = JSON.stringify(body.messages);
       if (users.includes("PEER_PING")) {
+        // B last ran before this startup: it keeps its own model, not the sender's.
+        expect(body.model).toBe("model-b");
         switch (bStep++) {
           case 0:
             expect(users).toContain(`sessionId=${ids.a}`);
@@ -70,7 +72,12 @@ test("two conversations of one project see each other and negotiate through live
   ids.b = sessions.create("改测试", workspace.id).id;
   sessions.create("别的项目", new WorkspaceRepo(db).upsert("Other", os.tmpdir()).id);
   new MessageRepo(db).add(ids.b, "user", "重构 auth.ts");
-  new ModelConfigRepo(new ConfigFile(path.join(directory, "settings.json"))).upsert({ provider: "peer-e2e", model: "model", enabled: true, config: {
+  const runs = new RunRepo(db);
+  const previous = runs.create(ids.b);
+  runs.setModel(previous.id, "peer-e2e/model-b");
+  runs.finish(previous.id, "completed");
+  const models = new ModelConfigRepo(new ConfigFile(path.join(directory, "settings.json")));
+  for (const model of ["model", "model-b"]) models.upsert({ provider: "peer-e2e", model, enabled: true, config: {
     apiType: "openai-compatible", baseUrl: `http://127.0.0.1:${server.port}/v1`, thinking: "none",
     contextWindow: 128000, maxTokens: 8192, input: ["text"], output: ["text"],
   } });

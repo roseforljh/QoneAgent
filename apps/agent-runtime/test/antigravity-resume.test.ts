@@ -65,6 +65,51 @@ test("disposing a session forgets its resume record so the next turn starts a ne
   expect(log.some((call) => call.method === "session/resume")).toBe(false);
 });
 
+test("a turn withdrawn while agy starts is never sent, and the next turn still reaches the bridged tools", async () => {
+  const { launcher, calls } = await mockAgy();
+  const store = memoryStore();
+  let spawning = () => {};
+  const runtime = new AntigravityAcpRuntime({
+    resolveBinary: async () => { spawning(); return launcher; }, getSandbox: () => false, store, hooks: { push: () => {} },
+  });
+  const tools = [{ name: "message_session", label: "m", description: "m", parameters: Type.Object({}), execute: async () => ({ content: [] }) }] as unknown as ToolDefinition[];
+  const base = { model: "antigravity/m", cwd: os.tmpdir(), eventSessionId: "s4", permissionMode: "full" as const, tools };
+  // The process is spawned right after its path resolves and needs far longer than this to answer.
+  const midStart = () => new Promise<void>((resolve) => { spawning = () => { spawning = () => {}; setTimeout(resolve, 10); }; });
+  try {
+    // Editing a just-sent message aborts its run and disposes the session before agy finished starting.
+    const stop = new AbortController();
+    const firstStart = midStart();
+    const withdrawn = runtime.run("s4", "withdrawn", { ...base, runId: "r1", signal: stop.signal }).then(() => "sent", () => "stopped");
+    await firstStart;
+    stop.abort();
+    await runtime.disposeSession("s4");
+    await runtime.run("s4", "edited", { ...base, runId: "r2" });
+    expect(await withdrawn).toBe("stopped");
+
+    // A plain stop during startup keeps the process but must not send the stopped message either.
+    await runtime.releaseIdle();
+    const plain = new AbortController();
+    const secondStart = midStart();
+    const stopped = runtime.run("s4", "stopped", { ...base, runId: "r3", signal: plain.signal }).then(() => "sent", () => "stopped");
+    await secondStart;
+    plain.abort();
+    expect(await stopped).toBe("stopped");
+    await runtime.run("s4", "after", { ...base, runId: "r4" });
+
+    const log = await calls();
+    expect(log.filter((call) => call.method === "session/prompt").map(promptText)).toEqual(["edited", "after"]);
+    const server = log.findLast((call) => call.method === "session/new" || call.method === "session/resume")?.params.mcpServers?.[0] as { url: string; headers: Array<{ name: string; value: string }> };
+    const listed = await fetch(server.url, {
+      method: "POST", headers: Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(listed.status).toBe(200);
+    expect(await listed.text()).toContain("message_session");
+    expect(store.records.get("s4")?.ownRunIds).toEqual(["r2", "r4"]);
+  } finally { await runtime.disposeAll(); }
+});
+
 test("after a restart the context meter shows agy's last reported usage, not a transcript estimate", async () => {
   const { launcher } = await mockAgy();
   const store = memoryStore();

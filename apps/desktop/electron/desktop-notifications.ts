@@ -13,12 +13,11 @@ export interface DesktopNotificationPayload {
 
 const APP_USER_MODEL_ID = "com.qone.agent";
 
+/** 通知左上角图标由 Windows 自己读取，读不了 asar 包内的文件，必须指向解包后的真实路径。 */
 function resolveIconPath(): string | undefined {
-  const candidates = [
-    path.join(__dirname, "../resources/icon.png"),
-    path.join(__dirname, "../resources/icon.ico"),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate));
+  const iconPath = path.join(__dirname, "../resources/icon.png")
+    .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+  return fs.existsSync(iconPath) ? iconPath : undefined;
 }
 
 function runRegAdd(args: string[]): Promise<void> {
@@ -73,7 +72,6 @@ export function showDesktopNotification(
   const title = payload.title.trim() || "QoneAgent";
   const body = payload.body.trim();
   const sessionId = payload.sessionId?.trim() || undefined;
-  const iconPath = resolveIconPath();
 
   if (win && !win.isDestroyed() && !isWindowFocused) {
     try { win.flashFrame(true); } catch { /* 忽略不支持闪烁的平台 */ }
@@ -88,8 +86,7 @@ export function showDesktopNotification(
       tray.displayBalloon({
         title,
         content: body || title,
-        iconType: "info",
-        ...(iconPath ? { icon: iconPath } : {}),
+        iconType: "none",
       });
       return true;
     } catch {
@@ -100,11 +97,7 @@ export function showDesktopNotification(
   if (!Notification.isSupported()) return fallbackBalloon();
 
   try {
-    const note = new Notification({
-      title,
-      body,
-      ...(iconPath ? { icon: iconPath } : {}),
-    });
+    const note = new Notification({ title, body });
     note.on("click", () => focusMainWindow(getMainWindow, sessionId));
     note.on("failed", () => { fallbackBalloon(); });
     note.show();

@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "@tanstack/react-router";
 import { router } from "./router";
@@ -6,7 +6,7 @@ import { initLocale, translateCurrent as t } from "./localization";
 import { initAppearance } from "./lib/appearance";
 import "./index.css";
 import "./desktop-overrides.css";
-import { reportStartup } from "./lib/startup-diagnostic";
+import { reportCrash, reportStartup } from "./lib/startup-diagnostic";
 
 reportStartup("Loading application modules");
 
@@ -18,11 +18,6 @@ class StartupErrorBoundary extends Component<StartupErrorBoundaryProps, StartupE
 
   static getDerivedStateFromError(error: Error): StartupErrorBoundaryState {
     return { error };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("Qone failed to render", error, info.componentStack);
-    reportStartup(error.stack || error.message);
   }
 
   componentDidMount() {
@@ -54,7 +49,8 @@ try {
 
   // A recovered module load replaces the early diagnostic page completely.
   rootElement.style.cssText = "";
-  createRoot(rootElement).render(
+  // 所有错误边界拦下的渲染错误都从这里落盘。
+  createRoot(rootElement, { onCaughtError: (error, info) => reportCrash(error, info.componentStack) }).render(
     <StartupErrorBoundary>
       <RouterProvider router={router} />
     </StartupErrorBoundary>,

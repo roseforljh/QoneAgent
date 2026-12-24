@@ -8,13 +8,19 @@ import { installElectronMock, permissionHandlers } from "./helpers/electron-mock
 installElectronMock();
 
 const { BrowserDockManager } = await import("../electron/browser-dock-manager");
+const parkingWindows = ((await import("electron")).BaseWindow as unknown as { instances: Array<{ destroyed: boolean; contentView: { children: unknown[] } }> }).instances;
 
 type View = { closed: boolean; webContents: { isDestroyed(): boolean } };
 
 function windowStub() {
   const children = new Set<unknown>();
+  const listeners = new Map<string, () => void>();
   return {
     children,
+    minimized: false,
+    isMinimized() { return this.minimized; },
+    on: (event: string, listener: () => void) => { listeners.set(event, listener); },
+    emit: (event: string) => listeners.get(event)?.(),
     isDestroyed: () => false,
     contentView: {
       addChildView: (view: unknown) => { children.add(view); },
@@ -178,10 +184,10 @@ test("a browser the user cannot see stays silent and gets its sound back when sh
   const dock = new BrowserDockManager(() => win as never, async () => 9222);
   // Background bridge pages open offscreen and must never be audible.
   void dock.open("bg", "https://www.douyin.com/video/1", -32000, -32000, 1280, 720);
-  const background = [...win.children][0] as FitView & { muted: boolean };
+  const background = parkingWindows.at(-1)!.contentView.children[0] as FitView & { muted: boolean };
   expect(background.muted).toBe(true);
   void dock.open("tab", "https://www.douyin.com", 0, 0, 600, 800);
-  const tab = [...win.children][1] as FitView & { muted: boolean };
+  const tab = [...win.children][0] as FitView & { muted: boolean };
   expect(tab.muted).toBe(false);
   // Switching conversations parks the AI's browser offscreen; it keeps playing but must not be heard.
   await dock.bounds("tab", -32000, -32000, 1280, 720);
@@ -195,6 +201,74 @@ test("a browser the user cannot see stays silent and gets its sound back when sh
   dock.closeAll();
 });
 
+test("pages out of sight live in the parking window at full size, where Chromium still lays them out", async () => {
+  type Placed = { bounds: { x: number; y: number; width: number; height: number } };
+  const win = windowStub();
+  const dock = new BrowserDockManager(() => win as never, async () => 9222);
+  void dock.open("agent", "https://example.com", -32000, -32000, 1280, 720);
+  const parking = parkingWindows.at(-1)!;
+  const agent = parking.contentView.children[0] as Placed;
+  // A view entirely outside its window gets a 0x0 viewport: clicks miss and screenshots hang.
+  expect(agent.bounds).toEqual({ x: 0, y: 0, width: 1280, height: 720 });
+  expect(win.children.size).toBe(0);
+
+  await dock.bounds("agent", 100, 50, 600, 800);
+  expect(win.children.has(agent)).toBe(true);
+  expect(agent.bounds).toEqual({ x: 100, y: 50, width: 600, height: 800 });
+  await dock.bounds("agent", -32000, -32000, 1280, 720);
+  expect(parking.contentView.children).toContain(agent);
+
+  // A shown page cannot be captured while the main window is minimized either.
+  void dock.open("shown", "https://example.com", 0, 0, 600, 800);
+  const shown = [...win.children].at(-1) as Placed;
+  win.minimized = true;
+  win.emit("minimize");
+  expect(parking.contentView.children).toContain(shown);
+  expect(shown.bounds).toEqual({ x: 0, y: 0, width: 600, height: 800 });
+  win.children.clear();
+  win.minimized = false;
+  win.emit("restore");
+  expect([...win.children]).toEqual([shown]);
+
+  // A leftover parking window would keep the app running after the main window closes.
+  win.emit("closed");
+  expect(parking.destroyed).toBe(true);
+  dock.closeAll();
+});
+
+test("a page keeps rendering out of sight while the agent uses it and sleeps once idle", async () => {
+  const { jest } = await import("bun:test");
+  const win = windowStub();
+  const dock = new BrowserDockManager(() => win as never, null, { endpoint: async () => "ws://dock", close() {}, stop() {} } as never);
+  jest.useFakeTimers();
+  try {
+    void dock.open("agent", "https://example.com", 0, 0, 600, 800);
+    const view = [...win.children][0] as FitView & { throttling: boolean[] };
+    expect(view.throttling).toEqual([]);
+    await dock.getCdpEndpoint("agent");
+    expect(view.throttling.splice(0)).toEqual([true, false]);
+    // Chromium only resumes frames on a true -> false switch, and loses it on a window move or cross-site navigation.
+    win.minimized = true;
+    win.emit("minimize");
+    expect(view.throttling.splice(0)).toEqual([true, false]);
+    view.listeners.get("did-navigate")?.({}, "https://other.example");
+    expect(view.throttling.splice(0)).toEqual([true, false]);
+
+    // Another command extends the window without making the page flicker hidden.
+    jest.advanceTimersByTime(100_000);
+    await dock.getCdpEndpoint("agent");
+    jest.advanceTimersByTime(100_000);
+    expect(view.throttling).toEqual([]);
+    jest.advanceTimersByTime(20_000);
+    expect(view.throttling.splice(0)).toEqual([true]);
+    view.listeners.get("did-navigate")?.({}, "https://example.com");
+    expect(view.throttling).toEqual([]);
+  } finally {
+    jest.useRealTimers();
+    dock.closeAll();
+  }
+});
+
 test("dialogs sink dock views below a transparent UI and lift them back on close", () => {
   const children: unknown[] = [];
   const hub = { id: "hub" };
@@ -202,6 +276,8 @@ test("dialogs sink dock views below a transparent UI and lift them back on close
   const transparency: boolean[] = [];
   const win = {
     isDestroyed: () => false,
+    isMinimized: () => false,
+    on: () => {},
     setHubTransparent: (on: boolean) => transparency.push(on),
     contentView: {
       children,

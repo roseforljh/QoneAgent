@@ -167,6 +167,8 @@ export type { AcpSessionRecord, AcpSessionStore } from "./session-resume.js";
  */
 export class AntigravityAcpRuntime {
   private readonly sessions = new Map<string, AcpSessionSlot>();
+  /** agy processes still starting, not in `sessions` yet; releasing the session must close these too. */
+  private readonly starting = new Map<string, AntigravityAcpClient>();
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly closingClients = new Set<Promise<void>>();
   private readonly activeTurnsByRun = new Map<string, { sessionId: string; slot: AcpSessionSlot; turn: ActiveTurnState }>();
@@ -298,17 +300,19 @@ export class AntigravityAcpRuntime {
   /** Stop the agy process but keep the resume record, e.g. when only its tools or environment changed. */
   private async releaseSession(sessionId: string): Promise<void> {
     this.clearIdleTimer(sessionId);
-    const slot = this.sessions.get(sessionId);
+    const clients = [this.sessions.get(sessionId)?.client, this.starting.get(sessionId)];
     this.sessions.delete(sessionId);
+    this.starting.delete(sessionId);
     this.mcpBridge.unregisterSession(sessionId);
     const pending = this.pendingApprovalsBySession.get(sessionId);
     if (pending) {
       for (const approvalId of pending) this.approvals.reject(approvalId);
       this.pendingApprovalsBySession.delete(sessionId);
     }
-    if (slot) {
+    for (const client of clients) {
+      if (!client) continue;
       // 旧 ACP 进程与新会话完全隔离，后台异步关闭以避免阻塞编辑撤回等交互路径。
-      const closing = slot.client.close()
+      const closing = client.close()
         .catch(() => undefined)
         .finally(() => { this.closingClients.delete(closing); });
       this.closingClients.add(closing);
@@ -317,8 +321,8 @@ export class AntigravityAcpRuntime {
 
   /** Runtime shutdown: stop every agy process but keep resume records so the next launch continues each session. */
   async disposeAll(): Promise<void> {
-    const ids = [...this.sessions.keys()];
-    await Promise.all(ids.map((id) => this.releaseSession(id)));
+    const ids = new Set([...this.sessions.keys(), ...this.starting.keys()]);
+    await Promise.all([...ids].map((id) => this.releaseSession(id)));
     if (this.closingClients.size > 0) {
       await Promise.all([...this.closingClients]);
     }
@@ -334,7 +338,9 @@ export class AntigravityAcpRuntime {
     const modelId = opts.model.startsWith(`${ANTIGRAVITY_PROVIDER_ID}/`)
       ? opts.model.slice(ANTIGRAVITY_PROVIDER_ID.length + 1)
       : opts.model;
-    const { slot, isNew } = await this.ensureSession(sessionId, opts.cwd, Boolean(opts.freshContext), opts.tools);
+    const { slot, isNew } = await this.ensureSession(sessionId, opts.cwd, Boolean(opts.freshContext), opts.tools, opts.signal);
+    if (opts.signal?.aborted) this.scheduleIdleRelease(sessionId); // Stopped while agy was starting: never send the message.
+    opts.signal?.throwIfAborted();
     const input = buildTurnInput(slot, {
       message,
       history: opts.history,
@@ -492,12 +498,7 @@ export class AntigravityAcpRuntime {
     };
   }
 
-  private async ensureSession(
-    sessionId: string,
-    cwd: string,
-    freshContext: boolean,
-    tools?: readonly ToolDefinition[],
-  ): Promise<{ slot: AcpSessionSlot; isNew: boolean }> {
+  private async ensureSession(sessionId: string, cwd: string, freshContext: boolean, tools?: readonly ToolDefinition[], signal?: AbortSignal): Promise<{ slot: AcpSessionSlot; isNew: boolean }> {
     const sandbox = this.getSandbox();
     const [{ env, proxyKey }, accountKey] = await Promise.all([resolveAntigravityChildEnv(), readAntigravityAccountKey()]);
     const bridgedTools = tools?.length ? fitBridgeToolNames(tools) : [];
@@ -513,10 +514,11 @@ export class AntigravityAcpRuntime {
       if (bridgedTools.length) this.mcpBridge.updateSession(sessionId, bridgedTools, resolver);
       return { slot: existing, isNew: false };
     }
-    if (freshContext) await this.disposeSession(sessionId);
-    else if (existing) await this.releaseSession(sessionId);
-
     const binaryPath = await this.resolveBinary();
+    signal?.throwIfAborted();
+    if (freshContext) await this.disposeSession(sessionId);
+    else await this.releaseSession(sessionId);
+
     const mcpServers: AcpMcpServerSpec[] = bridgedTools.length
       ? [await this.mcpBridge.registerSession(sessionId, bridgedTools, resolver)]
       : [];
@@ -542,13 +544,17 @@ export class AntigravityAcpRuntime {
         }
       },
     });
+    this.starting.set(sessionId, client);
     const { created, record } = await client.start()
       .then(() => openAcpSession(client, this.store, sessionId, cwd, freshContext, mcpServers, systemPrompt))
       .catch(async (error: unknown) => {
-        this.mcpBridge.unregisterSession(sessionId);
+        // Once released, the bridge registration may already belong to a newer start.
+        if (this.starting.get(sessionId) === client) await this.releaseSession(sessionId);
         await client.close().catch(() => undefined);
         throw error;
       });
+    if (this.starting.get(sessionId) !== client) throw new Error("run aborted");
+    this.starting.delete(sessionId);
     const slot: AcpSessionSlot = {
       client, acpSessionId: created.sessionId, cwd, sandbox, proxyKey, accountKey, toolsSignature, systemPrompt, toolDisplayNames,
       parsedConfig: parseAcpConfigOptions(created.configOptions),

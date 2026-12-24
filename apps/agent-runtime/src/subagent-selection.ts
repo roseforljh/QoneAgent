@@ -20,12 +20,12 @@ export const subagentTargetSchema = Type.Optional(Type.Union([
   ...CAPABILITY_IDS.map((id) => Type.Literal(id)),
   Type.Null(),
 ], {
-  description: 'Choose "temporary" for ordinary code review, file analysis or research. Choose a media capability only for that media task. Omitted/null keeps legacy default routing or selects the saved subagentId.',
+  description: 'Omit or use null when subagentId names a saved specialist. Choose a media capability only for that media task. Choose "temporary" only when no saved specialist fits.',
 }));
 export const subagentProfileSchema = Type.Optional(Type.Union([
   Type.String({ maxLength: 128 }), Type.Null(),
 ], {
-  description: 'Saved profile ID from list_subagents. Leave omitted/null/empty when capability is "temporary" or a media capability.',
+  description: 'Exact ID of the saved specialist that fits this task, as listed in dispatch_subagent. Leave omitted/null/empty when capability is "temporary" or a media capability.',
 }));
 
 /** Resolve selection before creating a run. Never guess task intent or silently override a conflicting target. */
@@ -36,11 +36,14 @@ export function resolveSubagentSelection(config: SubagentConfigInfo, selection: 
     throw new Error(`Unknown subagent target: ${target}`);
   }
   if (profileId && target != null) {
-    throw new Error('Choose exactly one subagent target: capability="temporary", a media capability, or subagentId (with capability omitted/null).');
+    throw new Error('Choose exactly one subagent target: capability="temporary", a media capability, or subagentId (with capability omitted/null). To use the saved specialist, resend with capability null.');
   }
   if (profileId) {
     const profile = config.profiles.find(item => item.id === profileId && item.enabled);
-    if (!profile) throw new Error(`Subagent profile unavailable: ${profileId}`);
+    if (!profile) {
+      const available = config.profiles.filter(item => item.enabled).map(item => item.id).join(", ");
+      throw new Error(`Subagent profile unavailable: ${profileId}. Enabled profiles: ${available || "none"}`);
+    }
     return { ...profile, modelId: profile.modelId || undefined };
   }
   if (target == null || target === "temporary") return undefined;

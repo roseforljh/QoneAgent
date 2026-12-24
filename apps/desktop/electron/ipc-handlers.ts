@@ -11,6 +11,7 @@ import * as fileDialogs from "./file-dialogs";
 import { administratorLaunchEnabled, setAdministratorLaunchEnabled } from "./windows-administrator";
 import { updateNativeCopy } from "./native-menus";
 import { showDesktopNotification } from "./desktop-notifications";
+import { logCrash } from "./crash-log";
 
 export function registerIpcHandlers(
   getMainWindow: () => AppWindow | null,
@@ -43,7 +44,8 @@ export function registerIpcHandlers(
         return;
       }
       case "frontend_diagnostic": {
-        console.log("[qone:frontend]", args.message);
+        if (args.crash) logCrash(String(args.message));
+        else console.log("[qone:frontend]", args.message);
         return;
       }
       case "runtime_send": {

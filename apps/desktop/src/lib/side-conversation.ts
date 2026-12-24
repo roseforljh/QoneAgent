@@ -1,7 +1,7 @@
 import { composerRuntimePrompt, mcpAvailable, parseMcpCommand, type QueueItemInfo, type RuntimeCommand, type RuntimeEvent, type SessionInfo } from "@qone/protocol";
 import { requestSessionMessages, useStore } from "../store";
 import { DEFAULT_RUN_PERMISSION_MODE, saveRunOptions, type SessionRunOptions } from "./run-options";
-import { emptySessionState } from "./session-execution-state";
+import { emptySessionState, sessionStore } from "./session-execution-state";
 import { getQoneMessageQueue } from "./qone-message-queue";
 import { bindSessionQueue } from "./session-queue-lifecycle";
 import { composerDrafts, type ComposerDraft } from "./composer-drafts";
@@ -68,6 +68,25 @@ function createSideConversation(command: Pending["command"], item?: QueueItemInf
   });
 }
 
+/** 重启恢复或后台缓存被淘汰后，按需拉取侧边聊天的历史消息与队列状态。 */
+export function loadSideConversation(sessionId: string, force = false): void {
+  const state = useStore.getState();
+  if (!state.connected || !state.sideChats[sessionId]) return;
+  const owner = sessionStore(useStore, sessionId);
+  const current = owner.getState();
+  if (!force && (current.queueLoadedSessionId === sessionId || current.messagesLoadingSessionId === sessionId)) return;
+  owner.setState({ messagesLoadingSessionId: sessionId });
+  requestSessionMessages(sessionId, true);
+  if (!state.runtimeCapabilities.includes("session.snapshot")) {
+    const send = state.send;
+    void send({ type: "goal.get", requestId: crypto.randomUUID(), sessionId });
+    void send({ type: "session.queue.list", requestId: crypto.randomUUID(), sessionId });
+    void send({ type: "session.toolCalls", requestId: crypto.randomUUID(), sessionId });
+    void send({ type: "session.runs", requestId: crypto.randomUUID(), sessionId });
+    void send({ type: "artifact.list", requestId: crypto.randomUUID(), sessionId });
+  }
+}
+
 export function retrySideConversationTransfers() {
   for (const { command } of requests.values()) {
     void useStore.getState().send(command);
@@ -75,10 +94,7 @@ export function retrySideConversationTransfers() {
     if (queue) bindSessionQueue(command.sessionId, queue);
   }
   for (const session of Object.values(useStore.getState().sideChats)) {
-    const send = useStore.getState().send;
-    requestSessionMessages(session.id);
-    void send({ type: "session.queue.list", requestId: crypto.randomUUID(), sessionId: session.id });
-    if (!useStore.getState().runtimeCapabilities.includes("session.pages")) void send({ type: "session.runs", requestId: crypto.randomUUID(), sessionId: session.id });
+    loadSideConversation(session.id, true);
   }
   for (const [requestId, { session }] of closes) void useStore.getState().send({ type: "session.delete", requestId, sessionId: session.id });
 }

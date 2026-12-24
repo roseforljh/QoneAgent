@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import App from "./App";
+import { CrashRecovery } from "./components/CrashRecovery";
 
 const rootRoute = createRootRoute();
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: App });
@@ -24,7 +25,7 @@ const routeTree = rootRoute.addChildren([
   workspaceRoute,
 ]);
 
-export const router = createRouter({ routeTree });
+export const router = createRouter({ routeTree, defaultErrorComponent: CrashRecovery });
 
 declare module "@tanstack/react-router" {
   interface Register {

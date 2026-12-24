@@ -16,7 +16,7 @@ Object.defineProperty(globalThis, "window", { configurable: true, value: { elect
 afterAll(() => { if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow); else Reflect.deleteProperty(globalThis, "window"); });
 
 const { useStore, initBridge } = await import("../src/store");
-const { openSideConversation, openQueuedSideConversation, closeSideConversation, retrySideConversationTransfers } = await import("../src/lib/side-conversation");
+const { openSideConversation, openQueuedSideConversation, closeSideConversation, loadSideConversation, retrySideConversationTransfers } = await import("../src/lib/side-conversation");
 const { emptySessionState, switchSessionState } = await import("../src/lib/session-execution-state");
 const { composerDrafts } = await import("../src/lib/composer-drafts");
 const { createConversationStore } = await import("../src/lib/conversation-store");
@@ -246,5 +246,51 @@ test("concurrent standalone requests keep independent configuration when acknowl
     expect(useStore.getState().backgroundSessions[secondSide.id]).toBeDefined();
     expect(useStore.getState().runOptionsBySession[secondSide.id]).toEqual(secondOptions);
     expect(useStore.getState().activeRunId).toBe("parent-run");
+  } finally { useStore.setState(previous, true); }
+});
+
+test("cold-start restored side chat loads snapshot messages and queue once and clears disabled state", () => {
+  const previous = useStore.getState();
+  try {
+    seed();
+    useStore.setState({ runtimeCapabilities: ["session.snapshot", "session.pages"] });
+    emit({ type: "session.list", sessions: [parent, other], sideChats: [side] });
+    commands.length = 0;
+
+    // 模拟冷启动后侧边聊天挂载：backgroundSessions 尚未加载，应拉取一次 session.snapshot。
+    loadSideConversation(side.id);
+    loadSideConversation(side.id);
+    const snapshotCommands = commands.filter((item) => item.type === "session.snapshot" && item.sessionId === side.id);
+    expect(snapshotCommands).toHaveLength(1);
+    expect(useStore.getState().backgroundSessions[side.id]?.messagesLoadingSessionId).toBe(side.id);
+
+    const requestId = snapshotCommands[0]!.requestId;
+    emit({
+      type: "session.messages",
+      requestId,
+      sessionId: side.id,
+      messages: [
+        { id: "m-1", sessionId: side.id, role: "user", content: "inherited", createdAt: 1 },
+        { id: "boundary", sessionId: side.id, role: "user", content: "Side conversation boundary.", createdAt: 2 },
+      ],
+    });
+    emit({ type: "session.queue", sessionId: side.id, items: [] });
+
+    const loaded = useStore.getState().backgroundSessions[side.id];
+    expect(loaded?.messagesLoadingSessionId).toBeUndefined();
+    expect(loaded?.queueLoadedSessionId).toBe(side.id);
+    expect(loaded?.messages).toHaveLength(2);
+
+    // 已完成加载后重复调用不再发请求。
+    commands.length = 0;
+    loadSideConversation(side.id);
+    expect(commands).toHaveLength(0);
+
+    // 旧运行时无 session.snapshot 时回退到 session.messages + session.queue.list 等独立命令。
+    useStore.setState({ runtimeCapabilities: [], backgroundSessions: {} });
+    loadSideConversation(side.id);
+    expect(commands.some((item) => item.type === "session.messages" && item.sessionId === side.id)).toBe(true);
+    expect(commands.some((item) => item.type === "session.queue.list" && item.sessionId === side.id)).toBe(true);
+    expect(commands.some((item) => item.type === "session.runs" && item.sessionId === side.id)).toBe(true);
   } finally { useStore.setState(previous, true); }
 });

@@ -34,6 +34,8 @@ export async function proxyForUrl(url: URL, signal?: AbortSignal | null): Promis
 export function installSystemProxy(resolveProxy: ResolveProxy) {
   // Snapshot launcher overrides before supplying the system defaults to subprocesses.
   resolveSystemProxy = hasExplicitProxy(process.env) ? undefined : resolveProxy;
+  // Bun replaces undici with a shim without dispatcher support, and its fetch ignores global dispatchers anyway.
+  if (process.versions.bun) return;
   const direct = new undici.Agent();
   const agents = new Map<string, Dispatcher>();
   const router = direct.compose(() => (options, handler) => {
