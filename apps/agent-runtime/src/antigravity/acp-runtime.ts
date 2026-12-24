@@ -2,13 +2,11 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ANTIGRAVITY_PROVIDER_ID,
   antigravityContextWindow,
-  googleVerificationUrl,
   normalizeThinkingLevelForApi,
   type MessageAttachmentInfo,
   type RunPermissionMode,
   type RunThinkingLevel,
 } from "@qone/protocol";
-import { createLogger } from "@qone/shared";
 import { ApprovalQueue } from "../permissions.js";
 import type { PersistedPiMessage } from "../pi-attachments.js";
 import type { ProviderUsageReport } from "../usage-capture.js";
@@ -17,6 +15,7 @@ import { estimateHistoryTokens } from "./history.js";
 export { buildAntigravityHistoryContext } from "./history.js";
 import { buildPromptBlocks, buildTurnInput, type TurnDeliveryState, type TurnInputOptions } from "./turn-input.js";
 import { BRIDGE_CALL_TOOL } from "./deferred-tools.js";
+import { TurnPrompts } from "./turn-prompts.js";
 import {
   AntigravityAcpClient,
   parseAcpConfigOptions,
@@ -58,8 +57,6 @@ import { readAntigravityAccountKey } from "./account.js";
 import { collectEvictableIdleSessions, MAX_IDLE_ACP_SESSIONS, touchSessionLru } from "../session-lru.js";
 
 const DEFAULT_IDLE_ACP_TIMEOUT_MS = 10 * 60_000;
-
-const log = createLogger("antigravity-runtime");
 
 export interface AntigravityRuntimeHooks {
   push(type: string, payload: unknown, sessionId: string, runId?: string): void;
@@ -146,6 +143,7 @@ interface ActiveTurnState {
   permissionMode: RunPermissionMode;
   isolated: boolean;
   abortController: AbortController;
+  prompts: TurnPrompts;
   messageStarted: boolean;
   contentIndex: number;
   activeBlock: "text" | "reasoning" | null;
@@ -277,18 +275,12 @@ export class AntigravityAcpRuntime {
     return true;
   }
 
-  /** 在活动会话运行期间直接向 ACP 发送补充提示（ACP 原生支持 steering）。 */
+  /** 在活动会话运行期间直接向 ACP 发送补充提示（ACP 原生支持 steering），回合会等它处理完才结束。 */
   async steer(sessionId: string, message: string): Promise<boolean> {
     const slot = this.sessions.get(sessionId);
     if (!slot?.activeTurn || !slot.client.isAlive) return false;
-    try {
-      void slot.client.prompt(slot.acpSessionId, [{ type: "text", text: message }]).catch((error) => {
-        log.warn("antigravity steer prompt failed", { sessionId, error: googleVerificationUrl(String(error)) ? "Google verification required" : String(error) });
-      });
-      return true;
-    } catch {
-      return false;
-    }
+    slot.activeTurn.prompts.steer(message, Boolean(this.pendingApprovalsBySession.get(sessionId)?.size));
+    return true;
   }
 
   /** End the ACP session and forget it: the next turn starts a new ACP session from the persisted history. */
@@ -372,6 +364,7 @@ export class AntigravityAcpRuntime {
       permissionMode: opts.permissionMode,
       isolated: Boolean(opts.isolated),
       abortController,
+      prompts: new TurnPrompts((blocks) => slot.client.prompt(slot.acpSessionId, blocks)),
       messageStarted: false,
       contentIndex: 0,
       activeBlock: null,
@@ -396,17 +389,19 @@ export class AntigravityAcpRuntime {
       if (input.userMessage) this.hooks.push("message.completed", { message: input.userMessage }, opts.eventSessionId, opts.runId);
       this.hooks.push("model.request.started", {}, opts.eventSessionId, opts.runId);
 
-      let promptBlocks = await buildPromptBlocks(effectiveMessage, opts.attachments, Boolean(slot.client.capabilities?.promptCapabilities?.image));
+      let promptBlocks: Array<Record<string, unknown>> | undefined = await buildPromptBlocks(effectiveMessage, opts.attachments, Boolean(slot.client.capabilities?.promptCapabilities?.image));
       while (!abortController.signal.aborted) {
-        const result = await slot.client.prompt(slot.acpSessionId, promptBlocks);
+        if (promptBlocks) turn.prompts.send(promptBlocks);
+        const result = await turn.prompts.settle();
         if (result.usage) this.recordUsage(slot, turn, result.usage, false);
         this.finishOpenTools(turn, abortController.signal.aborted);
         const cancelled = result.stopReason === "cancelled" || abortController.signal.aborted;
         this.flushAssistantMessage(turn, cancelled ? "aborted" : "stop");
         if (cancelled || (result.stopReason && result.stopReason !== "end_turn")) break;
-        const reminder = await opts.checkSubagents?.(abortController.signal);
-        if (!reminder) break;
-        promptBlocks = [{ type: "text", text: reminder }];
+        promptBlocks = turn.prompts.takeHeld();
+        const reminder = promptBlocks ? undefined : await opts.checkSubagents?.(abortController.signal);
+        if (reminder) promptBlocks = [{ type: "text", text: reminder }];
+        if (!promptBlocks && !turn.prompts.pending) break;
         this.hooks.push("model.request.started", {}, opts.eventSessionId, opts.runId);
       }
 

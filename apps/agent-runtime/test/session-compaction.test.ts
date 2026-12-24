@@ -223,6 +223,30 @@ test("ACP handoff keeps parallel calls paired, snapshots older edits and freezes
   expect(handoff.length).toBeLessThan(JSON.stringify(stopped).length);
 });
 
+test("parallel ACP results follow their own call in saved rows, checkpoints and reused ids", () => {
+  const call = (...ids: string[]) => ({ role: "assistant", api: "antigravity-acp", provider: "antigravity", stopReason: "toolUse",
+    content: ids.map((id) => ({ type: "toolCall", name: "read", id, arguments: {} })) });
+  const result = (toolCallId: string, text = toolCallId) => ({ role: "toolResult", toolCallId, toolName: "read", content: [fauxText(text)] });
+  const order = (messages: Parameters<typeof createPiSessionEntries>[1]) => {
+    const entries = createPiSessionEntries(process.cwd(), messages).slice(1);
+    entries.forEach((entry, index) => {
+      if (entry.type !== "session") expect(entry.parentId).toBe(index ? (entries[index - 1] as { id: string }).id : null);
+    });
+    return buildSessionContext(entries as Parameters<typeof buildSessionContext>[0]).messages.map((message) => message.role === "assistant"
+      ? message.content.map((block) => block.type === "toolCall" ? `call ${block.id}` : block.type).join("+")
+      : message.role === "toolResult" ? `result ${(message.content[0] as { text: string }).text}` : message.role);
+  };
+  const raw = [call("a"), call("b"), result("b"), call("c"), result("a"), result("c"), call("a"), result("a", "a again")];
+  const paired = ["call a", "result a", "call b", "result b", "call c", "result c", "call a", "result a again"];
+  expect(order([{ role: "assistant", content: "", createdAt: 1, rawMessage: raw }])).toEqual(paired);
+  const history = [{ id: "old", role: "assistant", content: "", createdAt: 1 }];
+  const summary = { role: "compactionSummary", summary: "earlier", tokensBefore: 1, timestamp: 1 };
+  expect(order(restoreCompactedContext(history, { throughMessageId: "old", context: [summary, ...raw] }))).toEqual(["compactionSummary", ...paired]);
+  // Pi's own parallel calls share one message and keep the order their results arrived in.
+  expect(order([{ role: "assistant", content: "", createdAt: 1, rawMessage: [call("a", "b"), result("b"), result("a")] }]))
+    .toEqual(["call a+call b", "result b", "result a"]);
+});
+
 describe("manual session compaction", () => {
   test("validates the command independently of auto-compaction settings", () => {
     expect(decodeCommand(JSON.stringify({ type: "session.compact", requestId: "request", sessionId: "session", model: "provider/model" }))?.type).toBe("session.compact");

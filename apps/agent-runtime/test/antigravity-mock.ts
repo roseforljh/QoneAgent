@@ -8,6 +8,8 @@ export type AcpCall = { method: string; params: { sessionId?: string; prompt?: A
 /**
  * Minimal agy stand-in for tests: session/new and session/resume, every call logged to a file,
  * and each prompt echoed back as the agent's reply with agy's usage_update (used/size).
+ * A prompt containing "[long]" keeps working. As agy 1.5+ does, the next prompt then ends it with
+ * end_turn at once and carries the work on; with "[asking]" the next prompt is refused instead.
  */
 export async function mockAgy(eligibilityError?: string): Promise<{ launcher: string; calls: () => Promise<AcpCall[]>; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "qone-agy-mock-"));
@@ -24,6 +26,7 @@ if (process.argv[2] === "-p") {
 }
 const login = process.argv[2] === "login";
 let choosingPlan = false;
+let open;
 if (process.argv[2] === "--version") { console.log("1.6.0"); process.exit(0); }
 if (login) {
   if (process.argv[3] !== "--no-browser" || process.argv.length !== 4) process.exit(2);
@@ -66,6 +69,25 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.method === "session/resume") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } });
   if (msg.method === "session/prompt") {
     const text = msg.params.prompt.map((block) => block.text || "").join("");
+    const say = (value) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } } } });
+    const end = (id) => send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10 } } });
+    if (open?.asking) {
+      const id = open.id;
+      open = undefined;
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Can't add this prompt to session: waiting for a permission or question answer" } });
+      setTimeout(() => { say("first done;"); end(id); }, 50);
+      return;
+    }
+    if (open) {
+      end(open.id);
+      open = undefined;
+      setTimeout(() => { say("steered:" + text + ";"); end(msg.id); }, 50);
+      return;
+    }
+    if (text.includes("[long]") || text.includes("[asking]")) {
+      open = { id: msg.id, asking: text.includes("[asking]") };
+      return say("working;");
+    }
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", used: 20000 + text.length, size: 1048576 } } });
     return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });

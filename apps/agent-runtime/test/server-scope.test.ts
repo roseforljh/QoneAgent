@@ -133,7 +133,7 @@ test("Antigravity turns receive the server environment and are steered to bridge
   const contexts: Array<string | undefined> = [];
   adapter.setAntigravityRuntime({
     hasSession: () => false,
-    setPermissionMode: () => {},
+    setPermissionMode: () => {}, disposeSession: async () => {},
     run: async (_sessionId: string, _message: string, opts: { extraContext?: string }) => { contexts.push(opts.extraContext); },
   } as never);
   try {

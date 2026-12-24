@@ -197,7 +197,7 @@ test("ACP runtime evicts excess idle processes by LRU and releases idle processe
     resolveBinary: async () => launcher, getSandbox: () => false, store,
     hooks: { push: () => {} },
     maxIdleSessions: 1,
-    idleTimeoutMs: 60,
+    idleTimeoutMs: 1_000,
   });
   const base = { model: "antigravity/m", cwd: os.tmpdir(), permissionMode: "full" as const };
   try {
@@ -212,7 +212,7 @@ test("ACP runtime evicts excess idle processes by LRU and releases idle processe
 
     await runtime.run("s1", "resume 1", { ...base, runId: "r4", eventSessionId: "s1" });
     expect(runtime.hasSession("s1")).toBe(true);
-    await Bun.sleep(100);
+    await Bun.sleep(1_200);
     expect(runtime.hasSession("s1")).toBe(false);
     expect(store.get("s1")?.acpSessionId).toBeTruthy();
   } finally { await runtime.disposeAll(); }

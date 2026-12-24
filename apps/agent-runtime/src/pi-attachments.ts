@@ -248,6 +248,38 @@ function withoutEditedFileBodies(content: unknown[], details: unknown): unknown[
 }
 
 /**
+ * Antigravity saves parallel calls as separate assistant messages whose results arrive later
+ * (call A, call B, result A, result B). Pi closes A as unanswered when B starts, which leaves A's
+ * real result orphaned and Anthropic rejects the request. Put each result behind its own call;
+ * transcripts already in that order keep their exact order, and so their cached prefix.
+ */
+function pairToolResults(entries: FileEntry[]): FileEntry[] {
+  const groups: FileEntry[][] = [];
+  // Providers may reuse a call id in a later turn, so a result closes the latest open call.
+  const open = new Map<string, FileEntry[]>();
+  for (const entry of entries) {
+    const message = entry.type === "message" ? entry.message : undefined;
+    const owner = message?.role === "toolResult" ? open.get(message.toolCallId) : undefined;
+    if (message?.role === "toolResult" && owner) {
+      owner.push(entry);
+      open.delete(message.toolCallId);
+      continue;
+    }
+    const group = [entry];
+    groups.push(group);
+    if (message?.role !== "assistant") continue;
+    for (const block of message.content) if (block?.type === "toolCall") open.set(block.id, group);
+  }
+  let parentId: string | null = null;
+  return groups.flat().map((entry) => {
+    if (entry.type === "session") return entry;
+    const linked = { ...entry, parentId };
+    parentId = entry.id;
+    return linked;
+  });
+}
+
+/**
  * Rebuild the Pi transcript from the product database. Pi's own session files
  * are deliberately not the product source of truth, so a runtime restart must
  * recreate the in-memory SessionManager from the SQLite messages.
@@ -359,7 +391,7 @@ export function createPiSessionEntries(
     entries.push(value as FileEntry);
     parentId = id;
   }
-  return entries;
+  return pairToolResults(entries);
 }
 
 

@@ -6,7 +6,7 @@ The SSRF address classification and manual redirect validation in `apps/agent-ru
 
 ## Runtime dependencies
 
-`defuddle`, `linkedom`, `turndown`, `undici`, and `proxy-from-env` are used under their respective MIT licenses. Defuddle is used with `useAsync: false`, so its optional third-party extraction fallback is disabled.
+`undici` and `proxy-from-env` are used under their respective MIT licenses.
 
 ## Office previews
 
