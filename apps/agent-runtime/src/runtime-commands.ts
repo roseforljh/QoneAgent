@@ -747,7 +747,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       const backgroundDelivery = scheduledRun
         ? { jobIds: [] as string[], prompt: undefined }
         : services.backgroundShell?.pendingPrompt?.(cmd.sessionId) ?? { jobIds: [] as string[], prompt: undefined };
-      const modelMessage = [notificationDelivery.prompt, backgroundDelivery.prompt, routedMessage].filter(Boolean).join("\n\n");
+      const modelMessage = [notificationDelivery.prompt, backgroundDelivery.prompt, scheduledRun ? undefined : services.peerSessions?.takeHeld(cmd.sessionId), routedMessage].filter(Boolean).join("\n\n");
       if (cmd.notice) {
         // 定时任务独立执行不重放进会话上下文；其它系统通知保留原生消息供重启续跑。
         services.messageRepo.add(cmd.sessionId, "user", cmd.notice.content, run.id, scheduledRun ? cmd.model : undefined, undefined, undefined, undefined, undefined, undefined,

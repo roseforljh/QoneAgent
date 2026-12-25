@@ -15,40 +15,55 @@ import {
 } from "lexical";
 import { getCombinedComposerHistory } from "../../lib/composer-history";
 
-/** Screen box of a DOM caret position; a collapsed range in an empty line has none, so use its element. */
-function caretRect(node: Node, offset: number): DOMRect | undefined {
+const visibleRects = (target: Range | Element) => Array.from(target.getClientRects()).filter((rect) => rect.height > 0);
+
+/**
+ * Screen boxes of a DOM caret position. At a soft-wrap point one offset is both the end of a line and the
+ * start of the next, so there are two. Between elements (empty lines, chips) a collapsed range has none:
+ * use the nearest visible sibling, skipping Lexical's zero-size boundary anchors.
+ */
+function caretRects(node: Node, offset: number): DOMRect[] {
   const range = node.ownerDocument!.createRange();
   range.setStart(node, offset);
   range.collapse(true);
-  const rect = range.getClientRects()[0];
-  if (rect && rect.height > 0) return rect;
-  const element = node instanceof Element ? (node.childNodes[offset] ?? node) : node.parentElement;
-  const box = element instanceof Element ? element.getBoundingClientRect() : undefined;
-  return box && box.height > 0 ? box : undefined;
+  const rects = visibleRects(range);
+  if (rects.length > 0) return rects;
+  if (!(node instanceof Element)) return node.parentElement ? visibleRects(node.parentElement) : [];
+  const children = Array.from(node.childNodes);
+  for (const child of children.slice(offset)) {
+    const first = child instanceof Element ? visibleRects(child)[0] : undefined;
+    if (first) return [first];
+  }
+  for (const child of children.slice(0, offset).reverse()) {
+    const last = child instanceof Element ? visibleRects(child).at(-1) : undefined;
+    if (last) return [last];
+  }
+  return visibleRects(node);
 }
 
 /**
  * Whether the caret is on the first or last visual line of the input, soft-wrapped lines included.
- * Without layout (no measurable caret) it counts as on the edge, like a single-line input.
+ * A caret that may be on another line (soft-wrap point, not measurable) is not on the edge, so the key
+ * moves the caret instead of replacing the draft. Without layout it counts as on the edge.
  */
 export function caretOnEdgeLine(editor: Pick<LexicalEditor, "getRootElement">, edge: "first" | "last"): boolean {
   const root = editor.getRootElement();
   const selection = root?.ownerDocument.getSelection();
   if (!root || !selection?.rangeCount || !selection.focusNode || !root.contains(selection.focusNode)) return true;
-  const caret = caretRect(selection.focusNode, selection.focusOffset);
   const content = root.ownerDocument.createRange();
   content.selectNodeContents(root);
   const box = content.getBoundingClientRect();
-  if (!caret || box.height <= 0) return true;
-  const half = caret.height / 2;
-  return edge === "first" ? caret.top - box.top < half : box.bottom - caret.bottom < half;
+  if (box.height <= 0) return true;
+  const carets = caretRects(selection.focusNode, selection.focusOffset);
+  return carets.length > 0 && carets.every((caret) =>
+    (edge === "first" ? caret.top - box.top : box.bottom - caret.bottom) < caret.height / 2);
 }
 
 /**
  * 判断当前光标和内容状态是否可以触发向上回溯：空内容、全选，或光标在第一个视觉行。
  */
 function canTriggerHistoryUp(editor: LexicalEditor, currentText: string): boolean {
-  if (!currentText.trim()) return true;
+  if (!currentText) return true;
   let fullySelected = false;
   editor.getEditorState().read(() => {
     const selection = $getSelection();

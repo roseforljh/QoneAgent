@@ -15,7 +15,7 @@ for (const [key, value] of Object.entries({ window: dom.window, document: dom.wi
 const { createRoot } = await import("react-dom/client");
 const { useStore } = await import("../src/store");
 const { BackgroundJobPanel } = await import("../src/components/assistant-ui/background-job-view");
-const { OPEN_BACKGROUND_JOB_EVENT } = await import("../src/lib/background-job-links");
+const { OPEN_BACKGROUND_JOB_EVENT, backgroundJobLink } = await import("../src/lib/background-job-links");
 const { SessionTimeline } = await import("../src/components/assistant-ui/session-timeline");
 const { useConversationMessages } = await import("../src/lib/use-conversation-messages");
 const { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime } = await import("@assistant-ui/react");
@@ -95,6 +95,13 @@ test("direct and codemode launches put one link per job at the call, not in a me
     window.removeEventListener(OPEN_BACKGROUND_JOB_EVENT, onOpen);
     await act(async () => root.unmount()); host.remove(); useStore.setState(previous);
   }
+});
+
+test("commands and scripts moved to the background by themselves link to their job", () => {
+  const result = { details: { jobId: "moved", detached: true } };
+  expect(backgroundJobLink({ command: "build" }, result)).toEqual({ id: "moved", command: "build" });
+  expect(backgroundJobLink({ code: "await tools.ls({})" }, result)).toEqual({ id: "moved", command: "await tools.ls({})" });
+  expect(backgroundJobLink({ command: "build" }, { details: { jobId: "other" } })).toBeUndefined();
 });
 
 test("the panel lists this conversation's commands, shows live output and stops a running one", async () => {

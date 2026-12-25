@@ -3,6 +3,7 @@ import { anthropicMediaStreamSimple } from "./anthropic-media.js";
 import { googleStreamSimple } from "./google-media.js";
 import { openAICompletionsStreamSimple } from "./openai-audio.js";
 import { codexResponsesMediaStreamSimple, openAIResponsesMediaStreamSimple } from "./openai-responses-media.js";
+import { pairToolMessages } from "./tool-call-pairing.js";
 import { repairRejectedSchemas, sanitizeWireSchema, wireTools, type WireTool } from "./tool-schema-recovery.js";
 
 function streamFor(
@@ -25,8 +26,10 @@ type Repair = { original: string; schema: WireTool["schema"] };
 export function createConfiguredModelStream() {
   const learned = new Map<string, Map<string, Repair>>();
   return function streamConfiguredModel(
-    model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, input: readonly string[],
+    model: Model<Api>, transcript: TranscriptContext, options: SimpleStreamOptions | undefined, input: readonly string[],
   ): AssistantMessageEventStream {
+    // Every request of every protocol leaves through here, so this is where history becomes valid.
+    const context: TranscriptContext = { ...transcript, messages: pairToolMessages(transcript.messages, (message) => message, (_, message) => message) };
     const modelKey = JSON.stringify([model.provider, model.id, model.api, model.baseUrl]);
     const repairs = learned.get(modelKey) ?? new Map<string, Repair>();
     learned.set(modelKey, repairs);
@@ -77,9 +80,10 @@ export function createConfiguredModelStream() {
       }, input);
     }
 
+    // Started outside the pump: a request that cannot be built must fail the run, not leave it waiting.
+    let current = attempt();
     const output = createAssistantMessageEventStream();
     void (async () => {
-      let current = attempt();
       while (true) {
         let started = false;
         let retried = false;

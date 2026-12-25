@@ -10,6 +10,7 @@ import {
   type Skill,
   type ResourceLoader,
   type ExtensionFactory,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { readSystemPrompt } from "./system-prompt.js";
 import { qonePiStateDir, qoneSkillsDir, qoneBuiltinSkillsDir, qoneSkillCacheDir, qoneSettingsPath } from "@qone/shared";
@@ -368,9 +369,19 @@ function qoneConfigurationDetails(): string {
   ].join("\n");
 }
 
-function extensionFactories(enableCodemode: boolean | "stable") {
+// Pi runs two scripts at a time across all sessions. A script waiting on a long command in the
+// background keeps its slot, so two of them would block codemode everywhere.
+process.env.PI_CODEMODE_MAX_WORKERS ??= "16";
+
+type WrapTool = (tool: ToolDefinition) => ToolDefinition;
+
+function extensionFactories(enableCodemode: boolean | "stable", wrapCodemode?: WrapTool): ExtensionFactory[] {
   const search = enableCodemode === "stable" ? stableToolSearch : createToolSearchExtension();
-  return [toolPromptContextExtension, mcpOutputLimitExtension(), ...(enableCodemode ? [createCodemodeExtension({ models: false }), search] : [])];
+  const codemode = createCodemodeExtension({ models: false });
+  const wrapped: ExtensionFactory = !wrapCodemode ? codemode : (pi) => codemode(Object.create(pi, {
+    registerTool: { value: (tool: ToolDefinition) => pi.registerTool(wrapCodemode(tool)) },
+  }));
+  return [toolPromptContextExtension, mcpOutputLimitExtension(), ...(enableCodemode ? [wrapped, search] : [])];
 }
 
 /**
@@ -379,11 +390,11 @@ function extensionFactories(enableCodemode: boolean | "stable") {
  * and codemode act on another session's tools. Each session gets its own
  * extensions; skills, prompts and instructions stay shared.
  */
-export async function sessionResourceLoader(shared: ResourceLoader, cwd: string, enableCodemode: boolean | "stable" = true, extensions: ExtensionFactory[] = [], extraExtensions: ExtensionFactory[] = []): Promise<ResourceLoader> {
+export async function sessionResourceLoader(shared: ResourceLoader, cwd: string, enableCodemode: boolean | "stable" = true, extensions: ExtensionFactory[] = [], extraExtensions: ExtensionFactory[] = [], wrapCodemode?: WrapTool): Promise<ResourceLoader> {
   const own = new DefaultResourceLoader({
     cwd, agentDir: qoneAgentDir(), noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
     // The surface report runs last so it measures the sections every other extension added.
-    noExtensions: true, systemPrompt: "", appendSystemPrompt: [], extensionFactories: [...extensionFactories(enableCodemode), ...extensions, ...extraExtensions, harnessSurfaceExtension],
+    noExtensions: true, systemPrompt: "", appendSystemPrompt: [], extensionFactories: [...extensionFactories(enableCodemode, wrapCodemode), ...extensions, ...extraExtensions, harnessSurfaceExtension],
   });
   await own.reload();
   return {

@@ -7,6 +7,7 @@ import { safeToolName } from "@qone/mcp";
 import { googleMediaContent, isGoogleGeminiApi, localMediaMarker } from "./google-media.js";
 import type { MediaCapability } from "./media-capabilities.js";
 import { isAntigravitySource } from "./antigravity/history.js";
+import { pairToolMessages } from "./tool-call-pairing.js";
 
 export interface PersistedPiMessage {
   role: string;
@@ -152,16 +153,18 @@ function modelToolName(name: unknown): string {
 function normalizeAssistantContent(rawContent: unknown): unknown[] {
   if (typeof rawContent === "string") return rawContent ? [{ type: "text", text: rawContent }] : [];
   if (!Array.isArray(rawContent)) return [];
-  return rawContent.map((block) => {
-    if (!block || typeof block !== "object" || Array.isArray(block)) return block;
+  return rawContent.flatMap((block): unknown[] => {
+    if (!block || typeof block !== "object" || Array.isArray(block)) return [];
     const rec = block as Record<string, unknown>;
     if (rec.type === "toolCall") {
       const args = rec.arguments && typeof rec.arguments === "object" && !Array.isArray(rec.arguments)
         ? rec.arguments
         : {};
-      return { ...rec, name: modelToolName(rec.name), arguments: args };
+      return [{ ...rec, name: modelToolName(rec.name), arguments: args }];
     }
-    return rec;
+    if (rec.type === "text" || rec.type === "thinking") return [rec];
+    // Pi assistant messages hold nothing else; generated media stays visible to the model by name.
+    return typeof rec.filename === "string" ? [{ type: "text", text: `[${String(rec.type)}: ${rec.filename}]` }] : [];
   });
 }
 
@@ -247,33 +250,16 @@ function withoutEditedFileBodies(content: unknown[], details: unknown): unknown[
   });
 }
 
-/**
- * Antigravity saves parallel calls as separate assistant messages whose results arrive later
- * (call A, call B, result A, result B). Pi closes A as unanswered when B starts, which leaves A's
- * real result orphaned and Anthropic rejects the request. Put each result behind its own call;
- * transcripts already in that order keep their exact order, and so their cached prefix.
- */
-function pairToolResults(entries: FileEntry[]): FileEntry[] {
-  const groups: FileEntry[][] = [];
-  // Providers may reuse a call id in a later turn, so a result closes the latest open call.
-  const open = new Map<string, FileEntry[]>();
-  for (const entry of entries) {
-    const message = entry.type === "message" ? entry.message : undefined;
-    const owner = message?.role === "toolResult" ? open.get(message.toolCallId) : undefined;
-    if (message?.role === "toolResult" && owner) {
-      owner.push(entry);
-      open.delete(message.toolCallId);
-      continue;
-    }
-    const group = [entry];
-    groups.push(group);
-    if (message?.role !== "assistant") continue;
-    for (const block of message.content) if (block?.type === "toolCall") open.set(block.id, group);
-  }
+/** Pair before Pi picks compaction cut points, so a cut never separates a call from its result. */
+function pairSessionEntries(entries: FileEntry[]): FileEntry[] {
+  const paired = pairToolMessages(entries,
+    (entry) => entry.type === "message" ? entry.message : undefined,
+    (entry, message) => ({ ...entry, message }) as FileEntry);
+  const first = paired.find((entry) => entry.type !== "session");
   let parentId: string | null = null;
-  return groups.flat().map((entry) => {
+  return paired.map((entry) => {
     if (entry.type === "session") return entry;
-    const linked = { ...entry, parentId };
+    const linked = { ...entry, parentId, ...(entry.type === "compaction" && first ? { firstKeptEntryId: first.id } : {}) };
     parentId = entry.id;
     return linked;
   });
@@ -316,9 +302,7 @@ export function createPiSessionEntries(
   for (const message of messages) {
     if (message.compaction) {
       const id = crypto.randomUUID();
-      const firstKept = entries[1];
-      entries.push({ ...message.compaction, type: "compaction", id, parentId,
-        firstKeptEntryId: firstKept && firstKept.type !== "session" ? firstKept.id : id,
+      entries.push({ ...message.compaction, type: "compaction", id, parentId, firstKeptEntryId: id,
         timestamp: new Date(message.createdAt).toISOString() });
       parentId = id;
       continue;
@@ -391,7 +375,7 @@ export function createPiSessionEntries(
     entries.push(value as FileEntry);
     parentId = id;
   }
-  return pairToolResults(entries);
+  return pairSessionEntries(entries);
 }
 
 

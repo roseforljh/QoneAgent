@@ -64,7 +64,7 @@ export function createSubagentFinalizationCheck(ctx: FinalizationGuardContext) {
     if (!runId || !controller || signal?.aborted) return;
     let dependencies = controller.dependencyStatus?.(runId);
     const turn = ctx.turn?.();
-    if (turn?.policy.level === "required" && !turn.optedOut && !turn.reusedChild && !dependencies?.hasCurrentChild) {
+    if (turn?.policy.level === "required" && !turn.internal && !turn.optedOut && !turn.reusedChild && !dependencies?.hasCurrentChild) {
       turn.missedDelegations = (turn.missedDelegations ?? 0) + 1;
       if (turn.missedDelegations > MAX_FINALIZATION_REMINDERS) throw runtimeError("subagent.delegation.missing");
       return `[QONE_SUBAGENT_LEDGER]\nNo subagent ran for this task. ${delegationGuidance.required}`;

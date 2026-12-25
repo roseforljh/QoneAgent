@@ -147,6 +147,9 @@ export class PiAdapter {
   private activeRunIds = new Map<string, string>();
   private readonly sessionInputs = new SessionInputQueue();
   private runModes = new Map<string, RunPermissionMode>();
+  /** Mode of the ended turn whose script still runs in the background, and the sessions such scripts call tools through. */
+  private scriptModes = new Map<string, RunPermissionMode>();
+  private scriptSessions = new Map<string, AgentSession[]>();
   private sessionEpochs = new Map<string, object>();
   private stoppedRuns = new Set<string>();
   private forceRejects = new Map<string, (reason: Error) => void>();
@@ -326,8 +329,21 @@ export class PiAdapter {
     this.subagentController = controller;
   }
 
-  setBackgroundShell(jobs: BackgroundShellJobs) {
-    this.backgroundShell = jobs;
+  setBackgroundShell(jobs: BackgroundShellJobs) { this.backgroundShell = jobs; }
+
+  /** Only top-level chats: a background result is delivered as a new turn, and a subagent or side chat has none to wake. */
+  private backgroundFor(sessionId: string, eventSessionId: string, topLevel: boolean, unattended: boolean) {
+    return topLevel ? this.backgroundShell?.toolkit(eventSessionId, { auto: !unattended, blocked: () => Boolean(this.pendingApprovalIds.get(sessionId)?.size) }, (tool) => this.hooks.secrets?.wrap(tool) ?? tool) : undefined;
+  }
+  private toolMode(sessionId: string): RunPermissionMode { return this.runModes.get(sessionId) ?? this.scriptModes.get(sessionId) ?? "ask"; }
+  /** Ends the turn's permission state. A script left in the background keeps the mode it ran under. */
+  private clearRunPermissions(sessionId: string): void {
+    const mode = this.runModes.get(sessionId);
+    if (mode && this.backgroundShell?.hasScripts(sessionId)) this.scriptModes.set(sessionId, mode);
+    else this.scriptModes.delete(sessionId);
+    this.runModes.delete(sessionId);
+    for (const id of this.pendingApprovalIds.get(sessionId) ?? []) this.approvals.reject(id);
+    this.pendingApprovalIds.delete(sessionId);
   }
 
   setSubagentPolicy(policy: () => SubagentRuntimeConfig) { this.subagentPolicy = policy; }
@@ -530,7 +546,10 @@ export class PiAdapter {
       this.resourceLoaders.delete(key);
       this.resourceLoaderLoads.delete(key);
     }
-    if (session) await session.dispose();
+    // A background script still calls tools through its session; the end of a later turn disposes it.
+    const sessions = [...this.scriptSessions.get(sessionId) ?? [], ...(session ? [session] : [])], held = this.backgroundShell?.hasScripts(sessionId);
+    if (held) this.scriptSessions.set(sessionId, sessions); else this.scriptSessions.delete(sessionId);
+    if (!held) for (const item of sessions) await item.dispose();
     if (includeAntigravity && this.antigravityRuntime) await this.antigravityRuntime.disposeSession(sessionId);
   }
 
@@ -810,14 +829,12 @@ export class PiAdapter {
       ...((powershell as ToolDefinition).promptGuidelines ?? []),
       "Keep long-running tests and builds streaming: run commands directly rather than adding buffering pipelines such as Select-Object -Last or tail just to shorten output. The tool already truncates output and saves the full log. Preserve pipelines explicitly requested by the user.",
     ] });
-    // A background result is delivered as a new turn of this conversation, so only
-    // top-level chats can start one; a subagent or side chat has no turn to wake.
-    const backgroundShell = subagentDepth === 0 && !sideConversation && !mcpServerId && !isolated ? this.backgroundShell : undefined;
+    const background = this.backgroundFor(sessionId, eventSessionId, subagentDepth === 0 && !sideConversation && !mcpServerId && !isolated, freshContext || Boolean(goalId));
     const grep = codemodeGrep(workspacePath);
     const notices = new ReadNotices();
     const builtinTools = [
       createReadTool(workspacePath),
-      backgroundShell ? backgroundShell.wrap(this.hooks.secrets?.wrap(powershell as ToolDefinition) ?? powershell as ToolDefinition, eventSessionId) : powershell,
+      background ? background.shell(powershell as ToolDefinition) : powershell,
       ...createFileChangeTools(workspacePath, notices),
       grep.tool,
       createFindTool(workspacePath),
@@ -847,10 +864,10 @@ export class PiAdapter {
       ...this.hooks.deliveryTools?.(eventSessionId, workspacePath, () => this.activeRunIds.get(sessionId)) ?? [],
       ...this.hooks.secrets ? [this.hooks.secrets.tool(eventSessionId, workspacePath, scope)] : [],
     ];
-    const internalTools = [...createInternalTools(this.goalBridge, eventSessionId, goalId, goalEpoch, goalRunId), ...memoryTools, ...deliveryTools, createSpillSearchTool(), ...(backgroundShell ? [backgroundShell.tool(eventSessionId)] : []), ...(isolated?.tools ?? [])];
+    const internalTools = [...createInternalTools(this.goalBridge, eventSessionId, goalId, goalEpoch, goalRunId), ...memoryTools, ...deliveryTools, createSpillSearchTool(), ...(background ? [background.tool] : []), ...(isolated?.tools ?? [])];
     const internalToolNames = new Set(internalTools.map((tool) => tool.name));
     internalToolNames.add("finalize_response");
-    const serverTools = mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? [];
+    const serverTools = (mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? []).map((tool) => background?.server(tool) ?? tool);
     // 确保内置浏览器与 OpenCLI 工具在 codemode 等异步调用路径中始终携带当前会话 ID。
     const withBrowserSession = (tool: ToolDefinition): ToolDefinition => {
       const owner = eventSessionId ?? sessionId;
@@ -872,9 +889,10 @@ export class PiAdapter {
         queue: this.approvals,
         workspacePath,
         rules: this.permissionRules,
-        mode: () => this.runModes.get(sessionId) ?? "ask",
+        mode: () => this.toolMode(sessionId),
         internal: internalToolNames.has(t.name),
-        isActive: isCurrent,
+        isActive: (id) => isCurrent() || Boolean(this.backgroundShell?.ownsCall(eventSessionId, id)),
+        canAsk: isCurrent,
         emitApproval: (approvalId, toolName, args, toolCallId) => {
           if (!isCurrent()) { this.approvals.reject(approvalId); return; }
           const pending = this.pendingApprovalIds.get(sessionId) ?? new Set<string>();
@@ -965,7 +983,7 @@ export class PiAdapter {
           this.memoryDeliveries.delete(runId);
           return delivery?.();
         })] : []),
-      ]),
+      ], [], background?.script),
       modelRuntime,
       settingsManager: sessionSettings,
       model,
@@ -1033,7 +1051,7 @@ export class PiAdapter {
       if (model) this.push("context.usage", { model, ...usage }, sessionId, this.activeRunIds.get(sessionId));
     });
     this.sessionFinalizers.set(session, subscribeSessionEvents({
-      sessionId, eventSessionId, session, runs: this.runs, activeRunIds: this.activeRunIds, isCurrent,
+      sessionId, eventSessionId, session, runs: this.runs, activeRunIds: this.activeRunIds, isCurrent, hasScripts: () => Boolean(this.backgroundShell?.hasScripts(eventSessionId)),
       toolNameByModelName, hooks: isolated ? {} : this.hooks,
       push: (type, payload, fromSessionId, runId) => this.push(type, payload, fromSessionId, runId),
     }));
@@ -1095,9 +1113,10 @@ export class PiAdapter {
     ];
     const goalTools = createInternalTools(this.goalBridge, eventSessionId, opts.goalId, opts.goalEpoch, runId)
       .filter((tool) => tool.name !== "qone_set_activity_title");
-    const internalTools = [...goalTools, ...memoryTools, ...deliveryTools, createSpillSearchTool(), ...(isolated?.tools ?? [])];
+    const background = this.backgroundFor(sessionId, eventSessionId, subagentDepth === 0 && !sideConversation && !opts.mcpServerId && !isolated, Boolean(opts.freshContext || opts.goalId));
+    const internalTools = [...goalTools, ...memoryTools, ...deliveryTools, createSpillSearchTool(), ...(background ? [background.tool] : []), ...(isolated?.tools ?? [])];
     const internalToolNames = new Set(internalTools.map((tool) => tool.name));
-    const serverTools = opts.mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? [];
+    const serverTools = (opts.mcpServerId ? [] : this.hooks.serverTools?.(workspacePath, scope, eventSessionId) ?? []).map((tool) => background?.server(tool) ?? tool);
 
     const withBrowserSession = (tool: ToolDefinition): ToolDefinition => {
       return tool.name.startsWith("qone_browser_") || tool.name.startsWith("qone_opencli_") || tool.name.startsWith("qone_twitter_")
@@ -1119,9 +1138,10 @@ export class PiAdapter {
         queue: this.approvals,
         workspacePath,
         rules: this.permissionRules,
-        mode: () => this.runModes.get(sessionId) ?? "ask",
+        mode: () => this.toolMode(sessionId),
         internal: internalToolNames.has(t.name),
-        isActive,
+        isActive: (id) => isActive() || Boolean(this.backgroundShell?.ownsCall(eventSessionId, id)),
+        canAsk: isActive,
         emitApproval: (approvalId, toolName, args, toolCallId) => {
           if (!isActive()) { this.approvals.reject(approvalId); return; }
           const pending = this.pendingApprovalIds.get(sessionId) ?? new Set<string>();
@@ -1149,7 +1169,7 @@ export class PiAdapter {
       onCustomEntry: (entry) => this.hooks.onCustomEntry?.(sessionId, entry),
     });
     return {
-      tools: codemodeTool ? [...loadout.tools, codemodeTool] : loadout.tools,
+      tools: codemodeTool ? [...loadout.tools, background?.script(codemodeTool) ?? codemodeTool] : loadout.tools,
       serverToolNames,
       toolCatalog: formatDeferredToolCatalog(loadout.namespaces),
     };
@@ -1194,7 +1214,7 @@ export class PiAdapter {
     const runId = opts.runId ?? crypto.randomUUID();
     const policy = delegationPolicy(this.subagentPolicy?.(), opts);
     if (!this.delegateSubagent || this.isSideConversation(sessionId) || this.isolatedSession(sessionId)) policy.level = "off";
-    this.delegationTurns.set(runId, { policy, request: opts.memoryUserMessage ?? message });
+    this.delegationTurns.set(runId, { policy, request: opts.memoryUserMessage ?? message, internal: opts.internalTurn });
     this.activeRunIds.set(sessionId, runId);
     // A forced stop settles the run at once, even while a tool ignores its abort signal.
     let rejectForce!: (reason: Error) => void;
@@ -1368,8 +1388,7 @@ export class PiAdapter {
         if (directories) await Promise.all([...directories].map(directory => rm(directory, { recursive: true, force: true }).catch(error => log.warn("failed to clean downloaded video", { directory, error: String(error) }))));
         if (this.mediaRunControllers.get(runId) === mediaController && this.activeRunIds.get(sessionId) === runId) {
           this.runs.delete(runId);
-          this.runModes.delete(sessionId);
-          this.pendingApprovalIds.delete(sessionId);
+          this.clearRunPermissions(sessionId);
           try {
             if (configuredAntigravityModel) {
               if (opts.mcpServerId || isolated || opts.freshContext || opts.subagentRunId) await this.disposeSession(sessionId);
@@ -1442,9 +1461,7 @@ export class PiAdapter {
     if (sessionId) {
       this.activeRunIds.delete(sessionId);
       this.sessionInputs.clear(sessionId);
-      this.runModes.delete(sessionId);
-      for (const id of this.pendingApprovalIds.get(sessionId) ?? []) this.approvals.reject(id);
-      this.pendingApprovalIds.delete(sessionId);
+      this.clearRunPermissions(sessionId);
       void this.disposeSession(sessionId).catch((error) => log.warn("forced session disposal failed", { runId, error: String(error) }));
     }
     this.runs.delete(runId);
@@ -1463,6 +1480,9 @@ export class PiAdapter {
     }
     return ![...this.activeRunIds.values()].includes(runId);
   }
+
+  /** agy never reports when it reads a queued message; its turn stays open until it has. */
+  confirmsQueuedInput(runId: string): boolean { return !this.antigravityRuntime?.hasActiveRun(runId); }
 
   /** Queue a child update at the next turn without aborting generation or tools. */
   queueSubagentUpdateNow(sessionId: string, message: string, expectedRunId = this.activeRunIds.get(sessionId)): boolean {

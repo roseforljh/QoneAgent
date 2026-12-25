@@ -36,8 +36,7 @@ const { SettingsDialog } = await import("../src/components/settings/SettingsDial
 const { createDockBrowserSession, acquireNativeOverlayLock } = await import("../src/lib/dock-browser-session");
 const { translateCurrent } = await import("../src/localization");
 const { useStore } = await import("../src/store");
-const { useServerStore, dispatchServerEvent } = await import("../src/lib/server-state");
-const { getConfirmationRequest, resolveConfirmation } = await import("../src/lib/confirm-action");
+const { useServerStore, dispatchServerEvent, dispatchServerError } = await import("../src/lib/server-state");
 
 afterAll(() => {
   dom.window.close();
@@ -97,12 +96,14 @@ test("服务器菜单在设置层上方，不锁页面，检测、编辑、删�
   // JSDOM 不运行 CSS 动画，避免 Radix 等待不会触发的 animationend。
   style.textContent += ".q-sidebar-menu { animation: none; animation-name: none; }";
   document.head.append(style);
-  const server = { id: "srv", name: "Test", host: "203.0.113.10", port: 22, username: "root", auth: { kind: "agent" }, status: "offline", createdAt: 0 } as const;
+  const server = { id: "srv", name: "Test", host: "203.0.113.10", port: 22, username: "root", auth: { kind: "key", keyPath: "k", dedicated: true }, status: "offline", createdAt: 0 } as const;
   const previous = useServerStore.getState();
   const { send, connected } = useStore.getState();
   let requestId = "", closed = false;
+  const deletes: { requestId: string; force?: boolean }[] = [];
   useStore.setState({ connected: false, send: async (cmd) => {
     if (cmd.type === "servers.test" && cmd.id === server.id) requestId = cmd.requestId;
+    if (cmd.type === "servers.delete" && cmd.id === server.id) deletes.push(cmd);
     return true;
   } });
   useServerStore.setState({ loaded: true, servers: [server], groups: [] });
@@ -138,14 +139,30 @@ test("服务器菜单在设置层上方，不锁页面，检测、编辑、删�
     expect(host.querySelector(".server-card-system")?.textContent).toContain(translateCurrent("servers.status.ready"));
     await openMenu();
     await act(async () => item(translateCurrent("servers.delete")).click());
-    expect(getConfirmationRequest()?.message).toContain(server.name);
-    resolveConfirmation(false);
+    const dialog = () => document.querySelector<HTMLElement>(".nested-dialog");
+    const button = (label: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>("footer button")].find((node) => node.textContent === label)!;
+    const cancel = translateCurrent("common.cancel"), normal = translateCurrent("servers.deleteNormal"), direct = translateCurrent("servers.deleteDirect");
+    expect(dialog()?.textContent).toContain(server.name);
     expect(document.querySelector(".servers-form")).toBeNull();
+    // 正常删除：等待时有加载动画，失败后留在弹窗里由用户再选。
+    await act(async () => button(normal).click());
+    expect(deletes.map((cmd) => cmd.force)).toEqual([false]);
+    expect(dialog()!.querySelector('[role="status"] .animate-spin')).not.toBeNull();
+    expect([cancel, normal, direct].map((label) => button(label).disabled)).toEqual([true, true, false]);
+    await act(async () => { dispatchServerError(deletes[0]!.requestId, "SSH down"); });
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe("SSH down");
+    expect(dialog()!.querySelector(".animate-spin")).toBeNull();
+    expect(deletes).toHaveLength(1);
+    // 正常删除等待期间可以直接删除，成功后弹窗关闭。
+    await act(async () => button(normal).click());
+    await act(async () => button(direct).click());
+    expect(deletes.map((cmd) => cmd.force)).toEqual([false, false, true]);
+    await act(async () => dispatchServerEvent({ type: "servers.state", requestId: deletes[2]!.requestId, servers: [server], groups: [], tunnels: [] }));
+    expect(dialog()).toBeNull();
     await openMenu();
     await act(async () => item(translateCurrent("common.edit")).click());
     expect(document.querySelector<HTMLInputElement>(".servers-form input")?.value).toBe(server.host);
   } finally {
-    resolveConfirmation(false);
     await act(async () => root.unmount());
     useServerStore.setState(previous, true);
     useStore.setState({ send, connected });

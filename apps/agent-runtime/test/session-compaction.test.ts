@@ -237,7 +237,7 @@ test("parallel ACP results follow their own call in saved rows, checkpoints and 
       : message.role === "toolResult" ? `result ${(message.content[0] as { text: string }).text}` : message.role);
   };
   const raw = [call("a"), call("b"), result("b"), call("c"), result("a"), result("c"), call("a"), result("a", "a again")];
-  const paired = ["call a", "result a", "call b", "result b", "call c", "result c", "call a", "result a again"];
+  const paired = ["call a", "result a", "call b", "result b", "call c", "result c", "call r2_a", "result a again"];
   expect(order([{ role: "assistant", content: "", createdAt: 1, rawMessage: raw }])).toEqual(paired);
   const history = [{ id: "old", role: "assistant", content: "", createdAt: 1 }];
   const summary = { role: "compactionSummary", summary: "earlier", tokensBefore: 1, timestamp: 1 };

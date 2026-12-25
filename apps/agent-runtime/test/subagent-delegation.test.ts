@@ -19,9 +19,8 @@ test("the five delegation levels survive sync; missing or stale levels default t
   expect(normalizeSubagentConfig({ runtime: { delegationLevel: "unknown" } }).runtime.delegationLevel).toBe("balanced");
 });
 
-test("children, automatic continuations and disabled nesting do not inherit required delegation", () => {
+test("children and disabled nesting do not inherit required delegation", () => {
   const config = { ...DEFAULT_SUBAGENT_RUNTIME, delegationLevel: "required" as const };
-  expect(delegationPolicy(config, { internalTurn: true }).level).toBe("conservative");
   expect(delegationPolicy(config, { subagentDepth: 1 }).level).toBe("conservative");
   expect(delegationPolicy(config, { subagentDepth: config.maxDepth }).level).toBe("off");
   expect(delegationPolicy({ ...config, allowNested: false }, { subagentRunId: "child" }).level).toBe("off");
@@ -41,7 +40,7 @@ test("same-session switches, per-turn opt-out and bounded required retries use a
     catalog: () => subagentCatalog(config), list: () => [], finalize: () => ({ ok: true, missing: [] }),
     dependencyStatus: () => ({ blocking: [], unacknowledged: [], authorized: true, hasCurrentChild: false }),
   } as never);
-  const run = (request: string) => adapter.run("levels", request, { model: "delegation/test", cwd: process.cwd(), permissionMode: "full" }, () => {});
+  const run = (request: string, internalTurn = false) => adapter.run("levels", request, { model: "delegation/test", cwd: process.cwd(), permissionMode: "full", internalTurn }, () => {});
   const done = () => fauxAssistantMessage(fauxText("done"));
   try {
     for (const level of DELEGATION_LEVELS) {
@@ -61,6 +60,14 @@ test("same-session switches, per-turn opt-out and bounded required retries use a
     faux.setResponses(Array.from({ length: 5 }, () => () => { attempts++; return done(); }));
     await expect(run("检查下一项")).rejects.toThrow("仍未调用子代理");
     expect(attempts).toBe(4);
+    // 系统自动唤醒的轮次不强制委派，但工具声明不变，否则会击穿提示缓存。
+    let description = "";
+    faux.setResponses([context => {
+      description = getCurrentTools(context.messages).find(tool => tool.name === "dispatch_subagent")!.description;
+      return done();
+    }]);
+    await run("后台命令已完成", true);
+    expect(description).toContain(delegationGuidance.required);
     expect(dispatched).toEqual([]);
   } finally {
     await adapter.disposeSession("levels");

@@ -33,7 +33,7 @@ test("two conversations of one project see each other and negotiate through live
           case 0:
             expect(users).toContain(`sessionId=${ids.a}`);
             observations.push("idle-b-woken");
-            return tool("message_session", { sessionId: ids.a, message: "PEER_PONG: I will revert auth.ts" });
+            return tool("message_session", { sessionId: ids.a, message: "PEER_PONG: I will revert auth.ts", kind: "result" });
           case 1:
             pongSent();
             return sse({ role: "assistant", content: "B_DONE" });
@@ -52,7 +52,7 @@ test("two conversations of one project see each other and negotiate through live
         case 2:
           expect(transcript).toContain("重构 auth.ts");
           observations.push("a-read-b");
-          return tool("message_session", { sessionId: ids.b, message: "PEER_PING: your auth.ts change breaks login.test.ts" });
+          return tool("message_session", { sessionId: ids.b, message: "PEER_PING: your auth.ts change breaks login.test.ts", kind: "request" });
         case 3:
           await bReplied;
           return tool("read", { path: marker });

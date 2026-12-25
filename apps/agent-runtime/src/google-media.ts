@@ -313,9 +313,24 @@ export function googleMediaContent(attachments: readonly MessageAttachmentInfo[]
   });
 }
 
+/** Gemini needs one turn answering every call. Pi's image turns (Gemini before 3) split parallel results into several. */
+function joinFunctionResponses(contents: NonNullable<GooglePayload["contents"]>) {
+  let answers: GooglePart[] | undefined;
+  return contents.filter((content) => {
+    if (content.role !== "user") { answers = undefined; return true; }
+    const own = content.parts?.filter((part) => part.functionResponse) ?? [];
+    if (!own.length) return true;
+    if (!answers) { answers = content.parts; return true; }
+    answers.push(...own);
+    content.parts = content.parts!.filter((part) => !part.functionResponse);
+    return content.parts.length > 0;
+  });
+}
+
 export async function prepareGooglePayload(payload: unknown, model: Model<any>, apiKey: string | undefined, signal?: AbortSignal, allowYouTube = true, allowedInput?: readonly string[]): Promise<GooglePayload> {
   const next = payload as GooglePayload;
   if (!Array.isArray(next.contents)) return next;
+  next.contents = joinFunctionResponses(next.contents);
   const vertex = model.api === "google-vertex";
   const seenYouTube = new Set<string>();
   const mediaUploads: Array<{ part: GooglePart; data: string; name: string }> = [];

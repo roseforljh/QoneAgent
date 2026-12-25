@@ -175,6 +175,8 @@ export class ServerRegistry {
         const result = await exec(await this.pool.get(server), `sed -i ${shQuote(`/ ${dedicatedComment(id)}$/d`)} ~/.ssh/authorized_keys && ! grep -qF ${shQuote(dedicatedComment(id))} ~/.ssh/authorized_keys`, { timeoutMs: 10_000 });
         if (result.exit_code !== 0 || result.timed_out || result.signal) throw new Error(result.stderr.trim() || `exit ${result.exit_code}`);
       } catch (error) {
+        // The user deleted it directly while this attempt was still connecting.
+        if (!this.get(id)) return;
         throw runtimeError("servers.key_remove_failed", { p0: error instanceof Error ? error.message : String(error) });
       }
       rmSync(server.auth.keyPath, { force: true });

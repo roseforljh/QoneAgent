@@ -13,9 +13,11 @@ export interface BackgroundJobLink {
 
 export function backgroundJobLink(args: unknown, result: unknown): BackgroundJobLink | undefined {
   if (!args || typeof args !== "object" || !result || typeof result !== "object") return;
-  const { background, command } = args as { background?: unknown; command?: unknown };
-  const id = (result as { details?: { jobId?: unknown } }).details?.jobId;
-  if (background === true && typeof command === "string" && typeof id === "string" && id) return { id, command };
+  const { background, command, code } = args as { background?: unknown; command?: unknown; code?: unknown };
+  const { jobId: id, detached } = (result as { details?: { jobId?: unknown; detached?: unknown } }).details ?? {};
+  // Started in the background, or moved there after running long; a codemode script has `code`.
+  const label = command ?? code;
+  if ((background === true || detached === true) && typeof label === "string" && typeof id === "string" && id) return { id, command: label };
 }
 
 const indexes = new WeakMap<readonly ToolCall[], ReturnType<typeof indexLinks>>();

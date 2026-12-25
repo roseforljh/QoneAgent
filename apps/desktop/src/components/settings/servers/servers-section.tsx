@@ -14,6 +14,7 @@ import folderOpenIcon from "../../../assets/codex-icons/folder-open-light-16.svg
 import moreIcon from "../../../assets/codex-icons/ellipsis-horizontal-light-16.svg";
 import { SectionHeader, SettingsPageHeader } from "../settings-chrome";
 import { GroupMenu, SERVER_DRAG_TYPE, ServerCard, serverAddress, type ServerActions } from "./server-card";
+import { ServerDeleteDialog } from "./server-delete-dialog";
 import { ServerFormDialog } from "./server-dialogs";
 import "./servers.css";
 
@@ -27,6 +28,7 @@ export function ServersSection({ onClose }: { onClose: () => void }) {
   const { servers, groups, tunnels, candidates, loaded, error, editingGroupId } = useServerStore();
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState<{ prefill?: ServerCandidate; groupId?: string; server?: ServerInfo }>();
+  const [removing, setRemoving] = useState<ServerInfo>();
   const [dragId, setDragId] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
   const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
@@ -45,17 +47,9 @@ export function ServersSection({ onClose }: { onClose: () => void }) {
     test: (server) => run({ type: "servers.test", id: server.id }),
     move: (server, groupId) => { if (server.groupId !== groupId) void run({ type: "servers.move", id: server.id, groupId }); },
     moveToNewGroup: async (server) => { const groupId = await createGroup(); if (groupId) void run({ type: "servers.move", id: server.id, groupId }); },
-    remove: async (server) => {
-      // A changed host key can't be trusted for the revocation, so only local cleanup is possible.
-      const unreachable = server.status === "host-key-changed" && server.auth.kind === "key" && server.auth.dedicated;
-      if (!await confirmDestructiveAction(t(unreachable ? "servers.forceDeleteConfirm" : "servers.deleteConfirm", { name: server.name }))) return;
-      let ok = await run({ type: "servers.delete", id: server.id, force: unreachable });
-      if (!ok && !unreachable && server.auth.kind === "key" && server.auth.dedicated && await confirmDestructiveAction(t("servers.forceDeleteConfirm", { name: server.name }))) {
-        ok = await run({ type: "servers.delete", id: server.id, force: true });
-      }
-      if (ok) setAdding((current) => current?.server?.id === server.id ? undefined : current);
-    },
+    remove: setRemoving,
   };
+  const closeRemoving = () => { setRemoving(undefined); useServerStore.setState({ error: undefined }); };
   const quickAdd = async (candidate: ServerCandidate) => {
     const ok = await run({ type: "servers.add", host: candidate.host, port: candidate.port, username: candidate.username ?? "root", name: candidate.alias,
       ...(candidate.identityFile === "agent" ? { useAgent: true } : { keyPath: candidate.identityFile }) });
@@ -102,7 +96,7 @@ export function ServersSection({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </SettingsPageHeader>
-      {error && !adding && <p className="servers-error">{error}<button type="button" onClick={() => useServerStore.setState({ error: undefined })} aria-label={t("common.close")}><X size={13} /></button></p>}
+      {error && !adding && !removing && <p className="servers-error">{error}<button type="button" onClick={() => useServerStore.setState({ error: undefined })} aria-label={t("common.close")}><X size={13} /></button></p>}
 
       <div className="servers-page">
         <AnimatePresence initial={false}>
@@ -158,6 +152,11 @@ export function ServersSection({ onClose }: { onClose: () => void }) {
 
       <ServerFormDialog open={Boolean(adding)} onOpenChange={(open) => { if (!open) setAdding(undefined); }} prefill={adding?.prefill} groupId={adding?.groupId} server={adding?.server} groups={groups}
         tunnels={tunnels.filter((item) => item.serverId === adding?.server?.id)} run={run} onTerminal={actions.terminal} onRemove={actions.remove} />
+      {removing && <ServerDeleteDialog key={removing.id} server={removing} run={run} onCancel={closeRemoving} onDeleted={() => {
+        // A superseded normal delete may answer after another server's dialog opened.
+        setRemoving((current) => current?.id === removing.id ? undefined : current);
+        setAdding((current) => current?.server?.id === removing.id ? undefined : current);
+      }} />}
     </>
   );
 }

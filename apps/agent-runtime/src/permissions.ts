@@ -355,7 +355,9 @@ export function withPermission<T extends ToolDefinition>(
     rules?: PermissionRuleStore;
     mode?: () => RunPermissionMode;
     internal?: boolean;
-    isActive?: () => boolean;
+    isActive?: (toolCallId: string) => boolean;
+    /** False once the turn that could show an approval has ended (a background script's later calls). */
+    canAsk?: () => boolean;
   }
 ): T {
   const inner = tool.execute;
@@ -369,12 +371,12 @@ export function withPermission<T extends ToolDefinition>(
     execute: async (id, params, signal, onUpdate, ctx) => {
       const run = async () => {
         if (signal?.aborted) return cancelled();
-        if (opts.isActive && !opts.isActive()) throw new Error("run aborted");
+        if (opts.isActive && !opts.isActive(id)) throw new Error("run aborted");
         try { return await inner(id, params, signal, onUpdate, ctx); }
         catch (error) { if (signal?.aborted) return cancelled(); throw error; }
       };
       if (signal?.aborted) return cancelled();
-      if (opts.isActive && !opts.isActive()) throw new Error("run aborted");
+      if (opts.isActive && !opts.isActive(id)) throw new Error("run aborted");
       if (opts.internal) return run();
       const context = {
         toolName: logicalToolName(tool),
@@ -397,6 +399,13 @@ export function withPermission<T extends ToolDefinition>(
       }
       if (evaluation.decision === "ask") {
         if (signal?.aborted) return cancelled();
+        if (opts.canAsk && !opts.canAsk()) {
+          return {
+            content: [{ type: "text" as const, text: `Tool ${logicalToolName(tool)} needs the user's approval, which a background script cannot request after its turn ended. Call it again from the current turn.` }],
+            details: { denied: true, reason: "background" },
+            isError: true,
+          } as never;
+        }
         const approvalId = crypto.randomUUID();
         const name = logicalToolName(tool);
         const approval = opts.queue.request(approvalId, name, params, signal, () => evaluate().decision);

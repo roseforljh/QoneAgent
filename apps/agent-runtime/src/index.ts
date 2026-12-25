@@ -616,7 +616,7 @@ const backgroundShell = new BackgroundShellJobs({
     const runId = adapter.activeRunId(sessionId);
     return Boolean(runId && adapter.queueSubagentUpdateNow(sessionId, prompt, runId));
   },
-  publish: (job) => send({ type: "background-shell.job", job }),
+  publish: (job) => send({ type: "background-shell.job", job }), confirmsLive: (sessionId) => adapter.confirmsQueuedInput(adapter.activeRunId(sessionId) ?? ""),
   wake: async (sessionId, notice, options) => {
     if (!sessionRepo.get(sessionId)) return true;
     if (sessionHasActiveRun(runtimeCommandServices(), sessionId)) return false;
@@ -630,23 +630,23 @@ const backgroundShell = new BackgroundShellJobs({
     log.warn("background command wake deferred", { sessionId, jobId: notice.jobId, error });
     return false;
   },
-});
+}, settingsRepo);
 adapter.setBackgroundShell(backgroundShell);
 const peerSessions: PeerSessions = new PeerSessions({
   sessions: sessionRepo, messages: messageRepo,
-  isSideConversation: (sessionId) => Boolean(sideConversations.metadata(sessionId)),
-  activeRunId: (sessionId) => adapter.activeRunId(sessionId),
+  isSideConversation: (sessionId) => Boolean(sideConversations.metadata(sessionId)), activeRunId: (sessionId) => adapter.activeRunId(sessionId),
+  confirmsLive: (runId) => adapter.confirmsQueuedInput(runId), unfinished: (sessionId) => backgroundShell.hasPending(sessionId) || goalRepo.getBySession(sessionId)?.status === "active",
   busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId),
   liveParts: (runId) => assistantPartsByRun.get(runId),
   queueLive: (sessionId, prompt, runId) => adapter.queueSubagentUpdateNow(sessionId, prompt, runId),
-  // A conversation not run since startup continues with its own last model and the sender's permissions.
+  // Same options as its last turn. Without saved ones: its own last model and the sender's permissions.
   wake: (sessionId, fromSessionId, message, content, communication) => runInternal({
     type: "agent.run", requestId: crypto.randomUUID(), sessionId, message, continuation: true,
     ...backgroundShell.lastRunOptions(sessionId) ?? restartedRunOptions(backgroundShell.lastRunOptions(fromSessionId), runRepo.listBySession(sessionId).find((run) => run.model && !subagentRunRepo.get(run.id))?.model),
     notice: { content, communication },
   }),
   publish: (sessionId) => sendMessages(sessionId),
-});
+}); eventBus.subscribe((event) => peerSessions.observe(event));
 const publishGoal = (goal: GoalInfo) => send({ type: "goal.updated", goal });
 const currentGoalForTool = (sessionId: string, goalId: string, epoch: number, runId: string) => {
     const goal = goalRepo.get(goalId);
@@ -958,7 +958,7 @@ export function runtimeCommandServices() {
     db, historyPageSize,
     adapter,
     antigravity,
-    backgroundShell,
+    backgroundShell, peerSessions,
     memory,
     executionStats,
     servers,

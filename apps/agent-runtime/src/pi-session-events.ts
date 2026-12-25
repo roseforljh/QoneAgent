@@ -19,6 +19,8 @@ export interface SessionSubscriptionContext {
   runs: Map<string, unknown>;
   activeRunIds: Map<string, string>;
   isCurrent?: () => boolean;
+  /** A background script of this conversation still runs. */
+  hasScripts?: () => boolean;
   toolNameByModelName: Map<string, string>;
   hooks: SessionSubscriptionHooks;
   push(type: string, payload: unknown, sessionId: string, runId?: string): void;
@@ -33,10 +35,33 @@ export function subscribeSessionEvents(ctx: SessionSubscriptionContext): (runId:
   const { sessionId, eventSessionId, session, runs, activeRunIds, toolNameByModelName, hooks, push } = ctx;
   let lastToolDeltaAt = 0, retired = false;
   const serverSnapshots = new Map<unknown, { toolName: unknown; parentToolCallId: unknown; result: unknown }>();
+  /** Nested calls still open, and the scripts that moved to the background: those report as background
+   * commands, and their later calls reuse nested ids, so they no longer reach the timeline. */
+  const openNested = new Map<string, { toolName: unknown; parentToolCallId: unknown }>();
+  const detachedCalls = new Set<string>();
   const responseTiming = new ModelResponseTiming();
   type PiSessionEvent = { type: string; [key: string]: any };
   const onEvent = (e: PiSessionEvent) => {
-    if (retired || ctx.isCurrent && !ctx.isCurrent()) return;
+    if (retired || ctx.isCurrent && !ctx.isCurrent()) {
+      // A background script that outlived its turn still saves its store() writes.
+      if (e.type === "entry_appended" && ctx.hasScripts?.()) hooks.onCustomEntry?.(eventSessionId, e.entry);
+      return;
+    }
+    if (e.type.startsWith("tool_execution_")) {
+      const id = String(e.toolCallId);
+      if ([...detachedCalls].some((call) => id.startsWith(`${call}/`))) return;
+      if (e.type === "tool_execution_start" && e.parentToolCallId) openNested.set(id, { toolName: e.toolName, parentToolCallId: e.parentToolCallId });
+      if (e.type === "tool_execution_end") {
+        openNested.delete(id);
+        if (e.result?.details?.detached === true) {
+          for (const [nestedId, call] of [...openNested]) if (nestedId.startsWith(`${id}/`)) {
+            onEvent({ type: "tool_execution_end", toolCallId: nestedId, ...call, isError: false,
+              result: { content: [{ type: "text", text: "Continues in the background." }], details: {} } });
+          }
+          detachedCalls.add(id);
+        }
+      }
+    }
     const candidateRunId = activeRunIds.get(sessionId);
     const runId = candidateRunId && runs.get(candidateRunId) === session ? candidateRunId : undefined;
     const raw = e as unknown as Record<string, unknown>;

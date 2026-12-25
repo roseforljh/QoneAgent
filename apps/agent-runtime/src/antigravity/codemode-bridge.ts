@@ -46,13 +46,14 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
   listTools?.({ systemPromptOptions: { sections } });
   const description = [baseTool.description, CODEMODE_HELPERS, sections.codemode].filter(Boolean).join("\n\n");
 
-  const sessionContext = {
+  const contextFor = (callerId: string) => ({
     tools: callable,
     sessionManager: {
       getBranch: () => branchEntries,
     },
     executeTool: async (name: string, args: unknown, opts?: { signal?: AbortSignal }) => {
-      const id = crypto.randomUUID();
+      // Under the script's id, like Pi's nested calls, so a call can be traced to its script.
+      const id = `${callerId}/${crypto.randomUUID()}`;
       const target = toolByName.get(name);
       if (!target) {
         return {
@@ -78,7 +79,7 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
         };
       }
     },
-  };
+  });
 
   return {
     ...baseTool,
@@ -86,7 +87,7 @@ export function createAntigravityCodemodeTool(options: AntigravityCodemodeOption
     execute: (toolCallId, params, signal, onUpdate) => {
       const input = params && typeof params === "object" && "code" in params && typeof params.code === "string"
         ? { ...params, code: repairStoredHelper(params.code) } : params;
-      return baseTool.execute(toolCallId, input, signal, onUpdate, sessionContext as never);
+      return baseTool.execute(toolCallId, input, signal, onUpdate, contextFor(toolCallId) as never);
     },
   };
 }

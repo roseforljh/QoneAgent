@@ -115,7 +115,10 @@ test("force delete removes an unreachable dedicated server without contacting it
   try {
     await expect(registry.delete(server.id)).rejects.toThrow();
     expect(registry.list()).toHaveLength(1);
+    // 正常删除还在连接时改点直接删除，前者随后失败也不再报错。
+    const pending = registry.delete(server.id);
     await registry.delete(server.id, true);
+    await pending;
     expect(existsSync(keyPath)).toBe(false);
     expect(registry.list()).toEqual([]);
   } finally { rmSync(directory, { recursive: true, force: true }); }
