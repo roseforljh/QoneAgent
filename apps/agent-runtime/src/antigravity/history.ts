@@ -101,9 +101,13 @@ export function isAntigravitySource(message: { api?: unknown; provider?: unknown
   return message.api === "antigravity-acp" || message.provider === ANTIGRAVITY_PROVIDER_ID;
 }
 
-function acpTurn(raw: unknown): raw is [AssistantMessage, ...AcpStep[]] {
+function assistantTurn(raw: unknown): raw is [AssistantMessage, ...AcpStep[]] {
   return Array.isArray(raw) && raw[0]?.role === "assistant" && raw.every(step =>
-    step?.role === "toolResult" || (step?.role === "assistant" && isAntigravitySource(step) && Array.isArray(step.content)));
+    step?.role === "toolResult" || (step?.role === "assistant" && Array.isArray(step.content)));
+}
+
+function acpTurn(raw: unknown): raw is [AssistantMessage, ...AcpStep[]] {
+  return assistantTurn(raw) && raw.every(step => step.role === "toolResult" || isAntigravitySource(step));
 }
 
 function historyExcerpt(text: string): string {
@@ -124,18 +128,57 @@ function acpState(steps: AcpStep[]): string {
   return buildDeterministicCompactionSnapshot({ toolCalls, messages: [] });
 }
 
+function foldTurn(row: PersistedPiMessage, steps: [AssistantMessage, ...AcpStep[]], cut: number) {
+  const prefix = steps.slice(0, cut);
+  const snapshot = acpState(prefix);
+  const answer = cut === steps.length && row.content ? row.content
+    : prefix.filter(step => step.role === "assistant").map(extractTextContent).join("");
+  const tail = steps.slice(cut);
+  let text = [answer, snapshot].filter(Boolean).join("\n\n");
+  // A stopped turn can end on a tool without an answer. Don't replace it with an empty assistant.
+  if (!text && !tail.length) {
+    const last = prefix.reverse().find(step => step.role === "toolResult");
+    if (!last) return;
+    text = `[${last.toolName}] ${historyExcerpt(extractTextContent(last))}`;
+  }
+  if (text) tail.unshift({ ...steps[0], content: [{ type: "text", text }], stopReason: "stop" });
+  return { ...row, rawMessage: tail };
+}
+
+/** A single saved turn can contain real user-role notifications between tool exchanges. */
+function foldOlderTurn(row: PersistedPiMessage) {
+  const raw = Array.isArray(row.rawMessage) ? row.rawMessage : [row.rawMessage];
+  const messages: unknown[] = [];
+  let start = 0;
+  for (let i = 0; i <= raw.length; i++) {
+    if (i < raw.length && raw[i]?.role !== "user") continue;
+    const steps = raw.slice(start, i);
+    if (assistantTurn(steps)) {
+      const source = steps.length === raw.length ? row : { ...row, content: "" };
+      const folded = foldTurn(source, steps, steps.length);
+      messages.push(...(folded?.rawMessage ?? steps));
+    } else messages.push(...steps);
+    if (i < raw.length) messages.push(raw[i]);
+    start = i + 1;
+  }
+  return { ...row, rawMessage: messages };
+}
+
 /** agy compacts privately. SQLite still holds every intermediate tool observation from every turn.
  * Retain recent complete exchanges, and hand off older work as visible answers + local state.
  * Each Pi reply freezes the preceding ACP segment so later switches leave its cached prefix intact. */
 export function projectAntigravityForPi(history: PersistedPiMessage[], recentTokens: number, budget: number): PersistedPiMessage[] {
-  const projected = history.slice();
+  const projected: (PersistedPiMessage | undefined)[] = history.slice();
   let segmentStart = history.length;
   let remaining = 0;
+  let checkpoint = -1;
+  let end = -1;
   for (let i = history.length - 1; i >= 0; i--) {
     const row = history[i]!;
-    if (row.compaction) break; // Pi already selected the checkpoint's retained tail.
+    if (row.compaction) { checkpoint = i; break; } // Pi already selected the checkpoint's retained tail.
     if (row.role !== "assistant") continue;
-    const steps = row.rawMessage;
+    const steps = Array.isArray(row.rawMessage) ? row.rawMessage : [row.rawMessage];
+    if (end < 0 && steps.some(step => step?.role === "assistant" && isAntigravitySource(step))) end = i;
     if (!acpTurn(steps)) continue;
     if (i < segmentStart) {
       // Keep a normal-sized ACP session verbatim, even if it exceeds Pi's post-compaction tail.
@@ -164,23 +207,25 @@ export function projectAntigravityForPi(history: PersistedPiMessage[], recentTok
         if (!pending.size) cut = j;
       }
     }
-    if (!cut) continue;
-    const prefix = steps.slice(0, cut);
-    const snapshot = acpState(prefix);
-    const answer = cut === steps.length && row.content ? row.content
-      : prefix.filter(step => step.role === "assistant").map(extractTextContent).join("");
-    const tail = steps.slice(cut);
-    let text = [answer, snapshot].filter(Boolean).join("\n\n");
-    // A stopped turn can end on a tool without an answer. Don't replace it with an empty assistant.
-    if (!text && !tail.length) {
-      const last = prefix.reverse().find(step => step.role === "toolResult");
-      if (!last) { projected.splice(i, 1); continue; }
-      text = `[${last.toolName}] ${historyExcerpt(extractTextContent(last))}`;
-    }
-    if (text) tail.unshift({ ...steps[0], content: [{ type: "text", text }], stopReason: "stop" });
-    projected[i] = { ...row, rawMessage: tail };
+    if (cut) projected[i] = foldTurn(row, steps, cut);
   }
-  return projected;
+
+  // A large-window Pi model may have filled the window before agy even started.
+  // Budget the whole handoff, but never move its boundary as new Pi replies arrive.
+  if (end < 0) return history;
+  const retained = (row: PersistedPiMessage | undefined) => row !== undefined;
+  let excess = estimateHistoryTokens(projected.slice(checkpoint + 1, end + 1).filter(retained)) - budget;
+  for (let i = checkpoint + 1; excess > 0 && i <= end; i++) {
+    const row = projected[i];
+    if (row?.role !== "assistant" || !row.rawMessage) continue;
+    // Always rebuild from the original tools, not a snapshot from the first pass.
+    const folded = foldOlderTurn(history[i]!);
+    const saved = estimateHistoryTokens([row]) - estimateHistoryTokens([folded]);
+    if (saved <= 0) continue;
+    projected[i] = folded;
+    excess -= saved;
+  }
+  return projected.filter(retained);
 }
 
 /** 将尚未进入当前 ACP 会话的历史对话整理为紧凑上下文块（优先保留最新轮次）。 */

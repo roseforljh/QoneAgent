@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@ear
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { createPiSessionEntries, PiAdapter } from "../src/pi-adapter.js";
-import { projectAntigravityForPi } from "../src/antigravity/history.js";
+import { estimateHistoryTokens, projectAntigravityForPi } from "../src/antigravity/history.js";
 import { automaticCompactionBoundary, restoreCompactedContext, type SessionCompactionCheckpoint } from "../src/session-compaction.js";
 
 test("automatic checkpoints keep pending input and only trim the saved assistant segment prefix", () => {
@@ -189,6 +189,76 @@ test("switching from ACP bounds tool replay before both context preview and Pi's
   } finally {
     await adapter.disposeSession("switch");
   }
+});
+
+test("large Pi → ACP → smaller Pi budgets the whole handoff, not just the ACP segment", async () => {
+  const provider = "qone-mixed-switch";
+  const faux = fauxProvider({ provider, models: [{ id: "small", contextWindow: 272_000, maxTokens: 4096 }] });
+  const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
+  runtime.registerNativeProvider(faux.provider);
+  const native = { ...fauxAssistantMessage("original conclusion"), provider: "other", model: "large",
+    usage: { ...fauxAssistantMessage("").usage, cacheRead: 715_358, totalTokens: 716_437 } };
+  const acp = { ...fauxAssistantMessage("latest finding"), provider: "antigravity", api: "antigravity-acp" };
+  const history = [
+    { role: "user", content: "original objective", createdAt: 1 },
+    { role: "assistant", content: "original conclusion", createdAt: 2, rawMessage: [
+      fauxAssistantMessage(fauxToolCall("edit", { path: "important.ts" }, { id: "old" })),
+      { role: "toolResult", toolName: "edit", toolCallId: "old", content: [fauxText("OLD_LOG".repeat(200_000))] }, native,
+    ] },
+    { role: "user", content: "check again", createdAt: 3 },
+    { role: "assistant", content: "latest finding", createdAt: 4, rawMessage: [
+      { ...acp, content: [fauxToolCall("read", {}, { id: "recent" })] },
+      { role: "toolResult", toolName: "read", toolCallId: "recent", content: [fauxText("recent evidence")] }, acp,
+    ] },
+  ];
+  const requests: TranscriptContext[] = [];
+  faux.setResponses([context => { requests.push(context); return fauxAssistantMessage("reply"); }]);
+  const adapter = new PiAdapter(() => {}, {}, undefined, () => history);
+  Object.assign(adapter, { modelRuntime: runtime });
+  const options = { cwd: process.cwd(), model: `${provider}/small` };
+  try {
+    const usage = await adapter.getContextUsage("mixed", options.cwd, options.model);
+    expect(usage.tokens).toBeLessThan(usage.contextWindow / 2);
+    await adapter.run("mixed", "continue", options, () => {});
+    expect(requests).toHaveLength(1);
+    const sent = JSON.stringify(requests[0]!.messages);
+    for (const text of ["original objective", "original conclusion", "important.ts", "check again", "recent evidence", "latest finding"]) expect(sent).toContain(text);
+    expect(sent).not.toContain("OLD_LOG");
+    expect(native.usage.totalTokens).toBe(716_437);
+    const projected = projectAntigravityForPi(history, 20_000, 136_000);
+    const reply = { ...native, provider, model: "small", usage: { ...native.usage, cacheRead: 0, totalTokens: 1234 } };
+    const continued = projectAntigravityForPi([...history, { role: "assistant", content: "reply", createdAt: 5, rawMessage: [reply] }], 20_000, 136_000);
+    expect(continued.slice(0, -1)).toEqual(projected);
+    const entries = createPiSessionEntries(options.cwd, continued);
+    expect(entries.at(-1)).toMatchObject({ message: { usage: { totalTokens: 1234 } } });
+    // Even when the raw messages fit, Pi must not add ACP to the old model's usage.
+    const small = [{ ...history[1]!, rawMessage: [native] }, history[3]!];
+    const restored = createPiSessionEntries(options.cwd, projectAntigravityForPi(small, 20_000, 136_000));
+    expect(restored[1]).toMatchObject({ message: { usage: { totalTokens: 0 } } });
+  } finally {
+    await adapter.disposeSession("mixed");
+  }
+});
+
+test("mixed handoff preserves internal notices in order and keeps edit snapshots when folding twice", () => {
+  const acp = (block: ReturnType<typeof fauxText> | ReturnType<typeof fauxToolCall>) => ({ ...fauxAssistantMessage(block), provider: "antigravity" });
+  const result = (toolCallId: string, size: number) => ({ role: "toolResult", toolName: "read", toolCallId, content: [fauxText("x".repeat(size))] });
+  const notice = { role: "user", content: "child finished", timestamp: 2 };
+  const native = { role: "assistant", content: "done", createdAt: 1, rawMessage: [
+    fauxAssistantMessage([fauxText("before notice"), fauxToolCall("read", {}, { id: "first" })]), result("first", 10_000),
+    notice, fauxAssistantMessage("after notice"),
+  ] };
+  const last = { role: "assistant", content: "last", createdAt: 3, rawMessage: [acp(fauxText("last"))] };
+  const projected = projectAntigravityForPi([native, last], 200, 1000);
+  expect(estimateHistoryTokens(projected)).toBeLessThan(1000);
+  const replay = createPiSessionEntries(process.cwd(), projected).flatMap(entry => entry.type === "message" ? [entry.message] : []);
+  expect(replay).toMatchObject([{ content: [fauxText("before notice")] }, notice, { content: [fauxText("after notice")] }, { content: [fauxText("last")] }]);
+
+  const large = { ...last, rawMessage: [acp(fauxToolCall("edit", { path: "old.ts" }, { id: "old" })),
+    { ...result("old", 10_000), toolName: "edit" }, acp(fauxToolCall("read", {}, { id: "tail" })), result("tail", 600), ...last.rawMessage] };
+  const twice = projectAntigravityForPi([{ role: "user", createdAt: 1, content: "a".repeat(3600) }, large], 200, 1000);
+  expect(estimateHistoryTokens(twice)).toBeLessThan(1000);
+  expect(JSON.stringify(twice)).toContain("old.ts");
 });
 
 test("ACP handoff keeps parallel calls paired, snapshots older edits and freezes prior Pi prefixes", () => {

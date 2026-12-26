@@ -256,6 +256,16 @@ function pairSessionEntries(entries: FileEntry[]): FileEntry[] {
     (entry) => entry.type === "message" ? entry.message : undefined,
     (entry, message) => ({ ...entry, message }) as FileEntry);
   const first = paired.find((entry) => entry.type !== "session");
+  // Pi scans backwards for the last nonzero usage. Across an ACP handoff that
+  // would be the previous Pi model's unprojected prefix, not the replay below.
+  let beforeAcp = false;
+  for (let i = paired.length - 1; i >= 0; i--) {
+    const entry = paired[i]!;
+    if (entry.type === "compaction") break;
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    if (isAntigravitySource(entry.message)) beforeAcp = true;
+    else if (beforeAcp) entry.message.usage = normalizeAssistantUsage(undefined);
+  }
   let parentId: string | null = null;
   return paired.map((entry) => {
     if (entry.type === "session") return entry;
