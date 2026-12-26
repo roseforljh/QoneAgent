@@ -55,6 +55,8 @@ export type QueueBundle = {
   getMessage: (localId: string) => AppendMessage | undefined;
   transfer: (localId: string, open: (item: QueueItemInfo) => Promise<boolean>) => Promise<boolean>;
   hasTransfers: () => boolean;
+  /** A queued input is sent on its own once the conversation is idle. */
+  hasNext: () => boolean;
   resume: () => void;
   /** After the user stops a run, queued inputs wait until the user sends again. */
   pauseAfterStop: () => void;
@@ -684,6 +686,8 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
     getSnapshot: () => snapshot(true),
     transfer,
     hasTransfers: () => transfers.size > 0,
+    hasNext: () => ![...holdReasons].some((reason) => reason === "stopped" || reason === "suspended" || reason === "send-rejected" || reason.startsWith("invalid:"))
+      && (controller.adapter.items.length > 0 || pendingSends.size > 0 || dispatchingMessage !== undefined),
     resume: () => releaseHold("suspended"),
     // Read from the local queue, not the runtime snapshot, so a freshly queued
     // item is editable at once. Undefined while its attachments are still

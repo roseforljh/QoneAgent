@@ -85,6 +85,8 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
     : ranges, [ranges, parts, compactions]);
   const sections = useMemo(() => assistantRangeSections(positionedRanges), [positionedRanges]);
   const displayBlocks = useMemo(() => executionDisplayBlocks(sections.process), [sections.process]);
+  // Messages between conversations and media can come first; the elapsed status still needs a block to sit on.
+  const firstActivityBlockIndex = displayBlocks.findIndex((block) => block.kind === "activity");
   const lastActivityBlockIndex = displayBlocks.reduce((last, block, index) => block.kind === "activity" ? index : last, -1);
   const finalAnswerStarted = hasVisibleAnswer(parts, sections.answer);
   const firstActivityRange = sections.activity[0];
@@ -171,7 +173,8 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
     );
     if (range.type === "image") return <MessagePrimitive.PartByIndex key={`image-${range.index}`} index={range.index} components={IMAGE_PART_COMPONENTS} />;
     if (range.type === "compaction") return <ContextCompactionMarker key={range.marker.id} {...range.marker} />;
-    if (range.type === "agent-message") return <InlineAgentMessage key={range.message.id} message={range.message} />;
+    if (range.type === "agent-message") return <div className="py-1.5" key={range.message.id}><InlineAgentMessage message={range.message} /></div>;
+    if (range.type === "sent-message") return <div className="py-1.5" key={`sent-${range.index}`}><SessionTimeline startIndex={range.index} endIndex={range.index + 1} /></div>;
     if (range.type === "images") {
       const imageParts = parts.slice(range.startIndex, range.endIndex).filter((part): part is VisibleImagePart => part.type === "image");
       return <AssistantImageGallery key={`images-${range.startIndex}`} parts={imageParts} />;
@@ -186,7 +189,7 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
     {sections.leading.map((range) => renderRange(range))}
     {displayBlocks.map((block, index) => block.kind === "persistent"
       ? <Fragment key={`persistent-${index}`}>{block.ranges.map((range) => renderRange(range))}</Fragment>
-      : <AssistantExecution key={`activity-${index}`} subagentRun={subagentRun} ranges={block.ranges} statusRanges={sections.activity} finalAnswerStarted={finalAnswerStarted} disclosureStartIndex={disclosureStartIndex} showStatus={index === (statusAtStart ? 0 : lastActivityBlockIndex)} statusAtStart={statusAtStart}>
+      : <AssistantExecution key={`activity-${index}`} subagentRun={subagentRun} ranges={block.ranges} statusRanges={sections.activity} finalAnswerStarted={finalAnswerStarted} disclosureStartIndex={disclosureStartIndex} showStatus={index === (statusAtStart ? firstActivityBlockIndex : lastActivityBlockIndex)} statusAtStart={statusAtStart}>
           {activityItems[index]?.map((item, itemIndex) => {
             const isAwaiting = awaitingActivityTarget?.blockIndex === index && awaitingActivityTarget.itemIndex === itemIndex;
             return item.kind === "part" ? renderRange(item.range, isAwaiting)

@@ -763,7 +763,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.sendQueue(cmd.sessionId);
       }
       if (cmd.declineSecretId) services.elicitations.declineSecret(cmd.sessionId, cmd.declineSecretId);
-      services.emit("agent.started", { runId: run.id, requestId: cmd.requestId }, cmd.sessionId, run.id);
+      services.emit("agent.started", { runId: run.id, requestId: cmd.requestId, ...(cmd.notice && !cmd.origin ? { followUp: true } : {}) }, cmd.sessionId, run.id);
 
       Promise.resolve()
         .then(() => {

@@ -100,6 +100,25 @@ test("a message from another conversation of the project opens as a card linking
   expect(markup).toContain("你的改动让 login.test.ts 挂了");
 });
 
+test("an answer the runtime sent for this conversation shows who got it, linking there", () => {
+  const converted = createMessageConverter()({ id: "sent", role: "user", content: "全部通过", communication: { fromId: "s1", fromTitle: "修登录", toId: "s2", toTitle: "改测试", peerKind: "answer", peerSent: true } }, {
+    imagePreviews: {}, toolCallsByRun: new Map(), imageWindows: new Map(), childImagesByRun: new Map(), running: false, imageModel: false,
+  });
+  function InlineMessage() {
+    const value = useAgentCommunication();
+    return value ? <AgentCommunication communication={value} inline /> : null;
+  }
+  const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[converted as ThreadMessage]}>
+    <ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage: InlineMessage }} /></ThreadPrimitive.Viewport>
+  </ReadonlyThreadProvider>);
+  expect(markup).toMatch(/已自动回复|Automatically replied to/);
+  expect(markup).toContain('data-slot="tool-target-link"');
+  expect(markup).toContain("改测试");
+  expect(markup).not.toContain("修登录");
+  // 内容就是上方的回答，默认不重复铺开。
+  expect(markup).not.toContain("全部通过");
+});
+
 test("scheduled task communication renders execution model and thinking effort", () => {
   const convert = createMessageConverter();
   const scheduled: AgentCommunicationInfo = {

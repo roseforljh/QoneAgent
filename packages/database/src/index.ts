@@ -6,6 +6,7 @@ import * as schema from "./schema.js";
 export * from "./repos.js";
 import { migrateTeamTables } from "./team-repo.js";
 export * from "./config-file.js";
+export { PeerHistoryRepo } from "./peer-history-repo.js";
 export {
   sessions,
   messages,

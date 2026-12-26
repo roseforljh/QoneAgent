@@ -237,7 +237,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
 
 // ---------- Events (Runtime -> GUI) ----------
 
-export interface AgentEvent<T = unknown> {
+export type TaskNotice = "completed" | "failed" | "running"; export interface AgentEvent<T = unknown> {
   /** For the small server-tool projection of a child run; no child transcript is duplicated. */
   sourceSubagentId?: string;
   eventId: string;
@@ -247,7 +247,7 @@ export interface AgentEvent<T = unknown> {
   type: string;
   timestamp: number;
   payload: T;
-  scope?: "conversation" | "subagent";
+  scope?: "conversation" | "subagent"; notice?: TaskNotice; /** Set on the turn that ends the user's task, not on its earlier turns. "running": only a command that may never end is left. */
 }
 
 export interface EventBase {
@@ -391,7 +391,8 @@ export interface AgentCommunicationInfo {
   toId: string;
   toTitle: string;
   backgroundJobId?: string; /** Set when the card stands for a background shell command. */
-  peerSessionId?: string; peerKind?: "request" | "result" | "info"; /** Set when another conversation of the same project sent the message. */
+  peerSessionId?: string; peerKind?: "request" | "result" | "agree" | "info" | "answer" | "aborted"; peerAt?: { sent: number; read: number }; /** Set when another conversation of the same project sent the message. */
+  peerSent?: true; /** The sender's own record of a message the runtime sent for it; display only. */
   model?: string; /** 本次触发实际使用的模型 ID（如 provider/model），用于展示定时任务执行模型。 */
   /** 本次触发实际使用的思考强度。 */
   thinking?: RunThinkingLevel;

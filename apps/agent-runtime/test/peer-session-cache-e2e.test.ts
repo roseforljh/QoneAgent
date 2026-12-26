@@ -27,7 +27,7 @@ test("a conversation woken by a peer after a restart keeps its cached prefix, an
       sent = true;
       return sse({ role: "assistant", tool_calls: [{ index: 0, id: "call", type: "function", function: { name: "message_session", arguments: JSON.stringify({ sessionId: ids.b, message: "PEER_PING", kind: "request" }) } }] }, "tool_calls");
     }
-    else if (body.tools?.length && transcript.includes("Message (result)")) forwarded = transcript;
+    else if (body.tools?.length && transcript.includes("Message (answer)")) forwarded = transcript;
     return sse({ role: "assistant", content: transcript.includes("USER_B_FIRST") && transcript.includes("PEER_PING") ? "B_FINAL_ANSWER" : "DONE" });
   } });
   const database = path.join(directory, "agent.db");

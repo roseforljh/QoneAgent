@@ -22,15 +22,17 @@ export function useAgentCommunication() {
   return useAuiState(state => state.message.metadata.custom?.qoneAgentCommunication as AgentCommunicationInfo | undefined);
 }
 
-/** 子代理或同项目其他会话发来的消息与“创建子代理”同为单行入口：默认折叠，点标题打开来源。 */
+/** 子代理或同项目其他会话发来的消息与“创建子代理”同为单行入口：默认折叠，点标题打开来源。自动转给其他会话的回答也用这一行，内容与上方回答相同，默认折叠。 */
 function AgentMessageRow({ communication, children }: { communication: AgentCommunicationInfo; children: ReactNode }) {
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const [open, setOpen] = useState(Boolean(communication.peerSessionId));
   const { t } = useLocale();
-  const peer = communication.peerSessionId;
-  const label = t(peer ? "peer.messageFrom" : "subagent.messageFrom");
-  return <ToolCall icon={peer ? CodexChatBubblesIcon : CodexRobotIcon} label={label} activeLabel={label} query={communication.fromTitle}
-    targetAction={peer || sessionId ? { label: communication.fromTitle, ariaLabel: `${label}: ${communication.fromTitle}`,
+  const sent = communication.peerSent;
+  const peer = sent ? communication.toId : communication.peerSessionId;
+  const title = sent ? communication.toTitle : communication.fromTitle;
+  const label = t(sent ? "peer.autoSentTo" : peer ? "peer.messageFrom" : "subagent.messageFrom");
+  return <ToolCall icon={peer ? CodexChatBubblesIcon : CodexRobotIcon} label={label} activeLabel={label} query={title}
+    targetAction={peer || sessionId ? { label: title, ariaLabel: `${label}: ${title}`,
       onClick: () => peer ? useStore.getState().selectSession(peer) : openSubagent(communication.fromId, sessionId!) } : undefined}
     result={<div className="q-agent-communication-content">{children}</div>}
     open={open} onOpenChange={setOpen} running={false} className="min-w-0 max-w-none flex-1" />;

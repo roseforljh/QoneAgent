@@ -75,6 +75,8 @@ interface Job {
   retry?: ReturnType<typeof setTimeout>;
   /** Pending look at a silent command. */
   quietTimer?: ReturnType<typeof setTimeout>;
+  /** The model looked at the silent command and left it running; it may be a server that never ends. */
+  quiet?: "checked" | "reported";
   lastOutputAt: number;
   publishTimer?: ReturnType<typeof setTimeout>;
   publishedAt: number;
@@ -130,9 +132,21 @@ export class BackgroundShellJobs {
     return this.runOptions.get(sessionId) ?? this.settings?.get<BackgroundRunOptions>(`run.options:${sessionId}`);
   }
 
-  /** A command still runs, or its result has not reached the model yet. */
+  /** A command will still wake the conversation: it runs, or its result has not reached the model yet. */
   hasPending(sessionId: string): boolean {
-    return [...this.jobs.values()].some((job) => job.sessionId === sessionId && !job.stopped && job.delivery !== "delivered");
+    return [...this.jobs.values()].some((job) => job.sessionId === sessionId && !job.stopped
+      && (job.result ? job.delivery !== "delivered" && !(job.delivery === "queued_live" && job.readSilently) : !job.quiet));
+  }
+
+  hasRunning(sessionId: string): boolean {
+    return [...this.jobs.values()].some((job) => job.sessionId === sessionId && !job.stopped && !job.result);
+  }
+
+  /** Whether a silent command was left running since the last call. */
+  takeQuiet(sessionId: string): boolean {
+    const quiet = [...this.jobs.values()].filter((job) => job.sessionId === sessionId && !job.stopped && !job.result && job.quiet === "checked");
+    for (const job of quiet) job.quiet = "reported";
+    return quiet.length > 0;
   }
 
   /** A detached script still runs and calls tools through the session of the turn that started it. */
@@ -390,7 +404,8 @@ export class BackgroundShellJobs {
       const notice = { jobId: job.id, title: runtimeText("background-shell.title"), content: `${runtimeText("background-shell.quiet", { seconds })}\n\n${this.commandBlock(job)}`, prompt };
       const sent = !this.hasWakingJob(job.sessionId) && (this.host.queueLive(job.sessionId, prompt)
         || await Promise.resolve(this.host.wake(job.sessionId, notice, job.options)).catch(() => false));
-      if (!sent && !job.result && !job.stopped && this.jobs.has(job.id)) this.watchQuiet(job, DELIVERY_RETRY_MS, blocked);
+      if (sent) job.quiet = "checked";
+      else if (!job.result && !job.stopped && this.jobs.has(job.id)) this.watchQuiet(job, DELIVERY_RETRY_MS, blocked);
     }, delay);
   }
 

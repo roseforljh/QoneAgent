@@ -205,6 +205,25 @@ test("a model-authored child acknowledgement stays between the returned child ca
   expect(withoutReceipt).not.toContain("已收到");
 });
 
+test("messages sent to another conversation stay in view when the finished turn folds", () => {
+  const sent = (id: string, message: string) => ({ type: "tool-call" as const, toolName: "message_session", toolCallId: id, args: { sessionId: "s2", message, kind: "result" }, result: { details: { title: "入口方案讨论", delivery: "live" } } });
+  const status = /(?:完成了|Completed) \d+/g;
+  const html = renderToStaticMarkup(<Fixture content={[read("source"), sent("first", "三条建议都赞成"), read("after"), sent("second", "补充一处"), { type: "text", text: "Final answer" }]} />);
+  const order = ["三条建议都赞成", "补充一处", "Final answer"].map((text) => html.indexOf(text));
+  expect(order.every((at) => at >= 0)).toBe(true);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(html.match(/data-slot="tool-target-link"[^>]*>/g)).toHaveLength(2);
+  expect(html).toContain("入口方案讨论");
+  // 其余步骤照常折叠，整轮只有一行状态。
+  expect(html).not.toContain("src/source.ts");
+  expect(html).not.toContain("src/after.ts");
+  expect(html.match(status)).toHaveLength(1);
+  // 这一轮以发消息开头时，状态行也不能丢。
+  const first = renderToStaticMarkup(<Fixture content={[sent("first", "先发出去"), read("source"), { type: "text", text: "Final answer" }]} />);
+  expect(first).toContain("先发出去");
+  expect(first.match(status)).toHaveLength(1);
+});
+
 test("drafting or no-op edits stay non-expandable while regular tools such as server_exec remain expandable", () => {
   const drafting = renderToStaticMarkup(<Fixture running content={[
     { type: "tool-call", toolName: "edit", toolCallId: "draft", args: {} },

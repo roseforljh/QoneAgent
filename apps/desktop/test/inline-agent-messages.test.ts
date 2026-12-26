@@ -3,7 +3,7 @@ import type { AgentCommunicationInfo } from "@qone/protocol";
 import type { ChatMessage } from "../src/store";
 import { inlineAgentMessageIds, inlineAgentMessages } from "../src/lib/agent-communication";
 import { positionedAssistantRanges } from "../src/components/assistant-ui/compaction-ranges";
-import { assistantRangeSections } from "../src/components/assistant-ui/assistant-part-ranges";
+import { assistantRangeSections, executionDisplayBlocks } from "../src/components/assistant-ui/assistant-part-ranges";
 
 const from = (partIndex?: number): AgentCommunicationInfo => ({ fromId: "child", fromTitle: "复核图纸", toId: "run", toTitle: "主会话", ...(partIndex === undefined ? {} : { partIndex }) });
 
@@ -50,4 +50,8 @@ test("the message is an execution step at its part position, not part of the ans
   const sections = assistantRangeSections(ranges);
   expect(sections.activity.map((range) => range.type)).toEqual(["tools", "agent-message", "tools"]);
   expect(sections.answer.map((range) => range.type)).toEqual(["text"]);
+  // What another conversation of the project said stays in view when the execution folds.
+  const peer = positionedAssistantRanges([{ type: "tools", startIndex: 0, endIndex: 2 }, { type: "text", index: 2, phase: "final_answer" }],
+    [{ ...entry!, communication: { ...entry!.communication, peerSessionId: "s2" } }]);
+  expect(executionDisplayBlocks(assistantRangeSections(peer).process).map((block) => block.kind)).toEqual(["activity", "persistent", "activity"]);
 });

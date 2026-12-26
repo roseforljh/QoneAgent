@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { BackgroundShellJobInfo, GoalInfo } from "@qone/protocol";
+import type { GoalInfo, TaskNotice } from "@qone/protocol";
 import { invoke, isDesktop } from "./desktop-bridge";
 import { translateCurrent as t } from "../localization";
 
@@ -7,13 +7,12 @@ import { translateCurrent as t } from "../localization";
 export type TaskNotificationMode = "background" | "always" | "off";
 
 const PREF_STORAGE_KEY = "qone-task-notifications";
-const GOAL_DEDUP_WINDOW_MS = 3_000;
 
 let mode: TaskNotificationMode = readStoredMode();
 const listeners = new Set<() => void>();
-const recentGoalCompletedAt = new Map<string, number>();
+/** 目标在回合进行中达成或受阻时先留着，等整件事收尾再弹，与任务完成合并为一条。 */
+const heldGoalNotices = new Map<string, { title: string; body: string }>();
 const previousGoalStatuses = new Map<string, GoalInfo["status"]>();
-const previousJobStatuses = new Map<string, BackgroundShellJobInfo["status"]>();
 
 type NativeNotifyInvoker = (args: {
   title: string;
@@ -102,52 +101,51 @@ export function sendTestDesktopNotification(): Promise<boolean> {
   });
 }
 
-/** 主会话任务结束（完成/失败）时触发 Windows 系统通知，自动规避刚弹出的目标完成重复提示。 */
+/** 用户交代的事真正收尾（完成、失败，或只剩不会自行结束的后台命令）时触发 Windows 系统通知。 */
 export function notifyAgentTaskFinished(options: {
   sessionId?: string;
   sessionTitle?: string;
-  status: "completed" | "failed";
+  status: TaskNotice;
   summary?: string;
   error?: string;
 }): void {
+  const goal = options.sessionId ? heldGoalNotices.get(options.sessionId) : undefined;
+  if (options.sessionId) heldGoalNotices.delete(options.sessionId);
   if (mode === "off") return;
-  if (options.status === "completed" && options.sessionId) {
-    const goalAt = recentGoalCompletedAt.get(options.sessionId);
-    if (goalAt && Date.now() - goalAt < GOAL_DEDUP_WINDOW_MS) {
-      recentGoalCompletedAt.delete(options.sessionId);
-      return;
-    }
+  if (goal && options.status !== "failed") {
+    void dispatchSystemNotification({ ...goal, sessionId: options.sessionId });
+    return;
   }
   const sessionTitle = options.sessionTitle?.trim() || t("sidebar.newChat");
   const title = options.status === "failed"
     ? t("notifications.taskFailedTitle", { title: sessionTitle })
-    : t("notifications.taskCompletedTitle", { title: sessionTitle });
+    : t(options.status === "running" ? "notifications.taskRunningTitle" : "notifications.taskCompletedTitle", { title: sessionTitle });
   const body = options.status === "failed"
     ? cleanSnippet(options.error) || t("notifications.taskFailedBody")
     : cleanSnippet(options.summary) || t("notifications.taskCompletedBody");
   void dispatchSystemNotification({ title, body, sessionId: options.sessionId });
 }
 
-/** 目标状态变为已完成或已阻塞时触发 Windows 系统通知（仅在状态跃迁时触发一次）。 */
-export function notifyGoalStatusTransition(goal: GoalInfo, sessionTitle?: string): void {
+/** 目标状态变为已完成或已阻塞时通知（仅在状态跃迁时一次）；回合还在进行则等它收尾。 */
+export function notifyGoalStatusTransition(goal: GoalInfo, sessionTitle?: string, running = false): void {
   const prev = previousGoalStatuses.get(goal.id);
   previousGoalStatuses.set(goal.id, goal.status);
-  if (prev === goal.status || mode === "off") return;
+  if (prev === goal.status) return;
+  heldGoalNotices.delete(goal.sessionId);
+  if (goal.status !== "complete" && goal.status !== "blocked") return;
   const label = sessionTitle?.trim() || t("sidebar.newChat");
-  if (goal.status === "complete") {
-    recentGoalCompletedAt.set(goal.sessionId, Date.now());
-    void dispatchSystemNotification({
-      title: t("notifications.goalCompletedTitleWithName", { title: label }),
-      body: cleanSnippet(goal.stopReason) || t("notifications.goalCompletedBody"),
-      sessionId: goal.sessionId,
-    });
-  } else if (goal.status === "blocked") {
-    void dispatchSystemNotification({
-      title: t("notifications.goalBlockedTitleWithName", { title: label }),
-      body: cleanSnippet(goal.stopReason) || t("notifications.goalBlockedBody"),
-      sessionId: goal.sessionId,
-    });
-  }
+  const complete = goal.status === "complete";
+  const notice = {
+    title: t(complete ? "notifications.goalCompletedTitleWithName" : "notifications.goalBlockedTitleWithName", { title: label }),
+    body: cleanSnippet(goal.stopReason) || t(complete ? "notifications.goalCompletedBody" : "notifications.goalBlockedBody"),
+  };
+  if (running) heldGoalNotices.set(goal.sessionId, notice);
+  else void dispatchSystemNotification({ ...notice, sessionId: goal.sessionId });
+}
+
+/** 用户停下了这一轮，留着的目标通知不再需要。 */
+export function dropHeldGoalNotice(sessionId: string): void {
+  heldGoalNotices.delete(sessionId);
 }
 
 /** 记录历史快照中的目标状态，避免切会话加载旧目标时误弹通知。 */
@@ -155,38 +153,13 @@ export function seedGoalStatus(goal: GoalInfo | undefined): void {
   if (goal) previousGoalStatuses.set(goal.id, goal.status);
 }
 
-/** 记录批量加载的后台命令状态，避免加载历史任务时误弹通知。 */
-export function seedBackgroundJobs(jobs: readonly BackgroundShellJobInfo[]): void {
-  for (const job of jobs) previousJobStatuses.set(job.id, job.status);
-}
-
-/** 后台命令从运行态转为终态（完成/失败）时触发 Windows 系统通知。 */
-export function notifyBackgroundJobUpdate(job: BackgroundShellJobInfo, sessionTitle?: string): void {
-  const prev = previousJobStatuses.get(job.id);
-  previousJobStatuses.set(job.id, job.status);
-  if (mode === "off" || prev !== "running" || job.status === "running" || job.status === "stopped") return;
-  const failed = typeof job.exitCode === "number" && job.exitCode !== 0;
-  const task = cleanSnippet(job.command, 48) || t("notifications.jobTitleFallback");
-  const session = sessionTitle?.trim() || task;
-  void dispatchSystemNotification({
-    title: failed
-      ? t("notifications.jobFailedTitle", { title: session })
-      : t("notifications.jobCompletedTitle", { title: session }),
-    body: failed
-      ? t("notifications.jobFailedBody", { task })
-      : t("notifications.jobCompletedBody", { task }),
-    sessionId: job.sessionId,
-  });
-}
-
 /** 仅用于单元测试重置状态与替换原生派发器。 */
 export function _resetTaskNotificationsForTest(
   nextMode: TaskNotificationMode = "background",
   customInvoker?: NativeNotifyInvoker,
 ): void {
-  recentGoalCompletedAt.clear();
+  heldGoalNotices.clear();
   previousGoalStatuses.clear();
-  previousJobStatuses.clear();
   mode = nextMode;
   nativeInvoker = customInvoker ?? (async (args) => {
     if (!isDesktop()) return false;

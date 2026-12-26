@@ -23,7 +23,7 @@ import { dispatchServerError, dispatchServerEvent } from "./lib/server-state";
 import { dispatchServerTerminal, dispatchServerTerminalError } from "./lib/server-terminal";
 import { clearTrackedWorkspaceRequests, dispatchFileRead, dispatchWorkspaceError, dispatchWorkspaceFiles, dispatchWorkspaceGit, dispatchWorkspaceGitDiff } from "./lib/workspace-view-state";
 import { pruneSidebarGoalRunning, resetSidebarActivity, setSidebarGoalRunning } from "./lib/sidebar-sessions";
-import { notifyBackgroundJobUpdate, notifyGoalStatusTransition, seedBackgroundJobs, seedGoalStatus } from "./lib/task-notifications";
+import { notifyGoalStatusTransition, seedGoalStatus } from "./lib/task-notifications";
 import type { AgentState } from "./store";
 import { handleSideConversationEvent, retrySideConversationTransfers } from "./lib/side-conversation";
 import { applySubagentPatch, applySubagentStreaming, mergeSubagentSnapshots, subagentActivity, updateSubagent } from "./lib/subagent-state";
@@ -533,7 +533,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         break;
       case "goal.updated":
         setSidebarGoalRunning(msg.goal.sessionId, msg.goal.status === "active");
-        notifyGoalStatusTransition(msg.goal, (sessionById(s.sessions, msg.goal.sessionId) ?? s.sideChats[msg.goal.sessionId])?.title);
+        notifyGoalStatusTransition(msg.goal, (sessionById(s.sessions, msg.goal.sessionId) ?? s.sideChats[msg.goal.sessionId])?.title, s.running);
         if (msg.goal.sessionId === s.currentSessionId) eventStore.setState({ goal: msg.goal });
         break;
       case "goal.cleared": setSidebarGoalRunning(msg.sessionId, false); if (msg.sessionId === s.currentSessionId) eventStore.setState({ goal: undefined }); break;
@@ -594,12 +594,10 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         if (msg.sessionId === eventStore.getState().currentSessionId) eventStore.setState({ subagentNotifications: msg.notifications });
         break;
       case "background-shell.job":
-        notifyBackgroundJobUpdate(msg.job, (sessionById(s.sessions, msg.job.sessionId) ?? s.sideChats[msg.job.sessionId])?.title);
         eventStore.setState((st) => ({ backgroundJobs: st.backgroundJobs.some((job) => job.id === msg.job.id)
           ? st.backgroundJobs.map((job) => job.id === msg.job.id ? msg.job : job) : [...st.backgroundJobs, msg.job] }));
         break;
       case "background-shell.jobs":
-        seedBackgroundJobs(msg.jobs);
         eventStore.setState((st) => ({ backgroundJobs: [...st.backgroundJobs.filter((job) => job.sessionId !== msg.sessionId), ...msg.jobs] }));
         break;
       case "subagent.patch":

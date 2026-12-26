@@ -19,7 +19,7 @@ import { decodeCommand, LOCAL_LLM_PROVIDER_ID, REMOVED_BUILTIN_SUBAGENT_IDS, ser
 import { LocalLlmService, RuntimeModelRepo } from "./local-llm/service.js";
 import { TeamService } from "./team/team-service.js";
 import { PiTeamTurnRunner } from "./team/team-agent-runner.js";
-import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, ExecutionUsageRepo, ExecutionIncidentRepo, ExecutionLessonRepo, GoalRepo, SubagentRunRepo, SubagentNotificationRepo, TurnRepo, WorkspaceRepo, ToolCallRepo, McpServerRepo, SettingsRepo, PreferencesRepo, QueueRepo, EventRepo, ArtifactRepo, PermissionRepo, SkillRepo, TeamRepo } from "@qone/database";
+import { openDb, ConfigFile, mcpServersFrom, SessionRepo, MessageRepo, RunRepo, PeerHistoryRepo, ExecutionUsageRepo, ExecutionIncidentRepo, ExecutionLessonRepo, GoalRepo, SubagentRunRepo, SubagentNotificationRepo, TurnRepo, WorkspaceRepo, ToolCallRepo, McpServerRepo, SettingsRepo, PreferencesRepo, QueueRepo, EventRepo, ArtifactRepo, PermissionRepo, SkillRepo, TeamRepo } from "@qone/database";
 import { McpManager } from "@qone/mcp";
 import { DEFAULT_PI_COMPACTION_PREFERENCES, normalizePiCompactionPreferences, PiAdapter, type PiCompactionPreferences } from "./pi-adapter.js";
 import { AntigravityService } from "./antigravity/service.js";
@@ -42,7 +42,6 @@ import { createPodcastTools } from "./reach-podcast-tools.js";
 import { WebAccessMemory, type WebAccessObservation } from "./web-access-memory.js";
 import { withNotFoundSearch } from "./tool-exposure.js";
 
-
 import { normalizeSubagentConfig } from "./subagents.js";
 import { automaticCompactionBoundary, restoreCompactedContext, withDeterministicCompactionSnapshot, type SessionCompactionCheckpoint } from "./session-compaction.js";
 import { registerSubagentDispatcher, subagentInfo } from "./subagent-runner.js";
@@ -50,6 +49,7 @@ import { createSubagentPublisher } from "./subagent-publisher.js";
 import { SubagentNotificationCoordinator } from "./subagent-notifications.js";
 import { BackgroundShellJobs, type BackgroundNotice } from "./background-shell.js";
 import { PeerSessions, restartedRunOptions } from "./peer-sessions.js";
+import { TaskNotices } from "./task-notices.js";
 import { ExecutionStats } from "./execution-stats.js";
 import { ExecutionRecorder } from "./execution-recorder.js";
 
@@ -291,7 +291,8 @@ eventBus.subscribe((busEvent) => {
     timestamp: Date.now(), payload: busEvent.type === "agent.completed" ? {} : busEvent.payload,
     scope: approvalParent ? "conversation" : childExecution ? "subagent" : "conversation",
   } satisfies AgentEvent), !NOT_REPLAYED.has(busEvent.type));
-  const agentEvent = busEvent.type === "agent.completed" ? { ...replayEvent, payload: busEvent.payload } : replayEvent;
+  const notice = childExecution ? undefined : taskNotices.observe(busEvent);
+  const agentEvent: AgentEvent = notice || busEvent.type === "agent.completed" ? { ...replayEvent, payload: busEvent.payload, ...(notice ? { notice } : {}) } : replayEvent;
   runtimeMemory.observe(agentEvent);
   // Execution failures are recorded only for models the user switched on, in their own table.
   if (agentEvent.type === "tool.failed" && agentEvent.runId) {
@@ -633,7 +634,7 @@ const backgroundShell = new BackgroundShellJobs({
 }, settingsRepo);
 adapter.setBackgroundShell(backgroundShell);
 const peerSessions: PeerSessions = new PeerSessions({
-  sessions: sessionRepo, messages: messageRepo,
+  sessions: sessionRepo, messages: messageRepo, history: new PeerHistoryRepo(db),
   isSideConversation: (sessionId) => Boolean(sideConversations.metadata(sessionId)), activeRunId: (sessionId) => adapter.activeRunId(sessionId),
   confirmsLive: (runId) => adapter.confirmsQueuedInput(runId), unfinished: (sessionId) => backgroundShell.hasPending(sessionId) || goalRepo.getBySession(sessionId)?.status === "active",
   busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId),
@@ -647,6 +648,7 @@ const peerSessions: PeerSessions = new PeerSessions({
   }),
   publish: (sessionId) => sendMessages(sessionId),
 }); eventBus.subscribe((event) => peerSessions.observe(event));
+const taskNotices = new TaskNotices({ goals: goalRepo, commands: backgroundShell, peers: peerSessions });
 const publishGoal = (goal: GoalInfo) => send({ type: "goal.updated", goal });
 const currentGoalForTool = (sessionId: string, goalId: string, epoch: number, runId: string) => {
     const goal = goalRepo.get(goalId);
@@ -811,7 +813,6 @@ async function initializeOptionalIntegrations() {
   await refreshCustomTools();
 }
 
-
 function loadMcpConfigs() {
   const raw = process.env.QONE_MCP_SERVERS;
   if (!raw) return [];
@@ -946,8 +947,6 @@ function scheduleGoalWakeup(sessionId: string, goalId: string, reason: string, w
     scheduleGoalContinuation(sessionId, goalId, resumed.epoch);
   });
 }
-
-
 
 function sendSubagentConfig(requestId?: string) {
   send({ type: "subagent.list", requestId, config: subagentConfig });

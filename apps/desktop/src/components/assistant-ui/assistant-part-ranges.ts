@@ -11,6 +11,8 @@ export type AssistantPartRange =
   | { type: "images"; startIndex: number; endIndex: number }
   | { type: "compaction"; index: number; marker: PositionedCompaction }
   | { type: "agent-message"; index: number; message: PositionedAgentMessage }
+  /** A message this conversation sent to another one of the project. */
+  | { type: "sent-message"; index: number }
   | { type: "tools"; startIndex: number; endIndex: number }
   | { type: "presentation"; index: number };
 
@@ -29,6 +31,10 @@ function toolGroupKind(name: string): "exploration" | "action" {
 /** Positioned events between parts: they belong to the execution, never to the answer. */
 const isMarker = (type: AssistantPartRange["type"] | undefined) => type === "compaction" || type === "agent-message";
 
+/** Stays in view when the execution folds: media, cards, and what conversations of the project said to each other. */
+const isPersistent = (range: AssistantPartRange) => range.type === "image" || range.type === "images" || range.type === "presentation"
+  || range.type === "sent-message" || (range.type === "agent-message" && Boolean(range.message.communication.peerSessionId));
+
 /** Keep final answer content outside the execution disclosure. */
 export function assistantRangeSections(ranges: readonly AssistantPartRange[]): AssistantRangeSections {
   let lastActivityIndex = -1;
@@ -42,7 +48,7 @@ export function assistantRangeSections(ranges: readonly AssistantPartRange[]): A
   }
   for (let index = ranges.length - 1; index >= 0; index--) {
     const type = ranges[index]?.type;
-    if (type === "tools" || type === "reasoning"
+    if (type === "tools" || type === "reasoning" || type === "sent-message"
       || (isMarker(type) && (index < lastContentIndex || lastContentIndex < 0))) {
       lastActivityIndex = index;
       break;
@@ -69,8 +75,8 @@ export function assistantRangeSections(ranges: readonly AssistantPartRange[]): A
   const activity: AssistantPartRange[] = [];
   const persistent: AssistantPartRange[] = [];
   for (const range of process) {
-    if (range.type === "text" || range.type === "tools" || range.type === "reasoning" || isMarker(range.type)) activity.push(range);
-    else persistent.push(range);
+    if (isPersistent(range)) persistent.push(range);
+    else activity.push(range);
   }
   return { leading, process, activity, persistent, answer: ranges.slice(answerIndex) };
 }
@@ -78,7 +84,7 @@ export function assistantRangeSections(ranges: readonly AssistantPartRange[]): A
 export function executionDisplayBlocks(process: readonly AssistantPartRange[]) {
   const blocks: { kind: "activity" | "persistent"; ranges: AssistantPartRange[] }[] = [];
   for (const range of process) {
-    const kind = range.type === "image" || range.type === "images" || range.type === "presentation" ? "persistent" : "activity";
+    const kind = isPersistent(range) ? "persistent" : "activity";
     const last = blocks.at(-1);
     if (last?.kind === kind) last.ranges.push(range);
     else blocks.push({ kind, ranges: [range] });
@@ -98,6 +104,10 @@ export function hasVisibleAnswer(parts: readonly PartState[], ranges: readonly A
 
 function isPresentation(part: PartState): boolean {
   return part.type === "tool-call" && part.toolName === "present" && !part.isError;
+}
+
+function isSentMessage(part: PartState): boolean {
+  return part.type === "tool-call" && part.toolName === "message_session";
 }
 
 function parentId(part: PartState): string | undefined {
@@ -130,6 +140,11 @@ export function assistantPartRanges(parts: readonly PartState[]): AssistantPartR
       index++;
       continue;
     }
+    if (isSentMessage(part)) {
+      ranges.push({ type: "sent-message", index });
+      index++;
+      continue;
+    }
     if (part.type === "tool-call") {
       const startIndex = index;
       const firstParentId = parentId(part);
@@ -137,7 +152,7 @@ export function assistantPartRanges(parts: readonly PartState[]): AssistantPartR
       index++;
       while (index < parts.length) {
         const next = parts[index]!;
-        if (next.type !== "tool-call" || isPresentation(next)) break;
+        if (next.type !== "tool-call" || isPresentation(next) || isSentMessage(next)) break;
         if (toolGroupKind(next.toolName) !== firstKind) break;
         const nextParentId = parentId(next);
         if (firstParentId !== undefined && nextParentId !== undefined && nextParentId !== firstParentId) break;

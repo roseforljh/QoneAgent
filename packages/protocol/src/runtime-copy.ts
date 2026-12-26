@@ -11,6 +11,7 @@ export const runtimeCopy = {
   "peer.stopped": { en: "The user stopped this work before it finished.", "zh-CN": "用户中途停止了这项任务，没有做完。" },
   "peer.failed": { en: "This work failed before it finished: {error}", "zh-CN": "这项任务执行失败，没有做完：{error}" },
   "peer.no_answer": { en: "The turn ended without a written answer.", "zh-CN": "这一轮已结束，但没有给出文字结论。" },
+  "peer.unconfirmed": { en: "The discussion with {titles} is not confirmed by both sides yet; continuing it.", "zh-CN": "和「{titles}」的讨论还没有双方确认，继续讨论。" },
   "workspace.chats": { en: "Chats", "zh-CN": "会话" },
   "localLlm.space": { en: "Not enough disk space for this model.", "zh-CN": "磁盘空间不足，无法下载该模型。" },
   "localLlm.integrity": { en: "Model checksum failed. Please download it again.", "zh-CN": "模型文件校验失败，请重新下载。" },

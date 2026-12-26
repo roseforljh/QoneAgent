@@ -8,7 +8,7 @@ import { preserveServerOperationResult, serverOperationInfo, serverOperationCanc
 import { getQoneMessageQueue } from "../lib/qone-message-queue";
 import { lastUserTurn } from "../lib/agent-communication";
 import { sessionStore } from "../lib/session-execution-state";
-import { notifyAgentTaskFinished } from "../lib/task-notifications";
+import { dropHeldGoalNotice, notifyAgentTaskFinished } from "../lib/task-notifications";
 import { sessionById } from "../lib/store-indexes";
 
 
@@ -441,13 +441,15 @@ export function handleAgentEvent(ev: AgentEvent, eventStore: ReturnType<typeof s
               } : {}),
             };
           });
-          if (ev.type === "agent.completed" || ev.type === "agent.failed") {
+          if (ev.type === "agent.cancelled" && sessionId) dropHeldGoalNotice(sessionId);
+          // 一轮结束不等于任务结束：由运行时标记真正收尾的那一轮；还有排队消息会自动发出时也不算完。
+          if (ev.notice && (ev.notice === "failed" || !sessionId || !getQoneMessageQueue(sessionId)?.hasNext())) {
             const state = eventStore.getState();
             const session = sessionId ? (sessionById(state.sessions, sessionId) ?? state.sideChats[sessionId]) : undefined;
             notifyAgentTaskFinished({
               sessionId,
               sessionTitle: session?.title,
-              status: ev.type === "agent.completed" ? "completed" : "failed",
+              status: ev.notice,
               summary: appendedMessage?.content,
               error: typeof p?.message === "string" ? p.message : undefined,
             });

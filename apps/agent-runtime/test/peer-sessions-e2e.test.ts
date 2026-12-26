@@ -5,7 +5,7 @@ import path from "node:path";
 import { closeDb, ConfigFile, MessageRepo, ModelConfigRepo, openDb, RunRepo, SessionRepo, WorkspaceRepo } from "@qone/database";
 import type { RuntimeCommand, RuntimeEvent } from "@qone/protocol";
 
-test("two conversations of one project see each other and negotiate through live and idle messages", async () => {
+test("two conversations of one project negotiate over several rounds until both confirm, through live and idle messages", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "qone-peer-e2e-"));
   const marker = path.join(directory, "note.txt");
   await Bun.write(marker, "NOTE");
@@ -37,6 +37,11 @@ test("two conversations of one project see each other and negotiate through live
           case 1:
             pongSent();
             return sse({ role: "assistant", content: "B_DONE" });
+          case 2:
+            expect(users).toContain("PEER_DISPUTE");
+            observations.push("b-second-round");
+            return tool("message_session", { sessionId: ids.a, message: "PEER_FIXED: fixture updated too", kind: "result" });
+          case 3: return sse({ role: "assistant", content: "B_DONE_2" });
           default: throw new Error(`unexpected B step ${bStep}`);
         }
       }
@@ -59,6 +64,16 @@ test("two conversations of one project see each other and negotiate through live
         case 4:
           expect(users).toContain("PEER_PONG");
           observations.push("running-a-received-reply");
+          await turns(ids.b, 1);
+          return tool("message_session", { sessionId: ids.b, message: "PEER_DISPUTE: login.test.ts still fails", kind: "request" });
+        case 5: return sse({ role: "assistant", content: "A_WAITS" });
+        case 6:
+          expect(users).toContain("PEER_FIXED");
+          await turns(ids.b, 2);
+          return tool("message_session", { sessionId: ids.b, message: "PEER_AGREE: tests pass", kind: "agree" });
+        case 7:
+          expect(transcript).toContain("Both sides have confirmed");
+          observations.push("both-confirmed");
           return sse({ role: "assistant", content: "A_DONE" });
         default: throw new Error(`unexpected A step ${aStep}: ${transcript.slice(-800)}`);
       }
@@ -102,7 +117,8 @@ test("two conversations of one project see each other and negotiate through live
   })();
   const stderr = new Response(child.stderr).text();
   const send = async (command: RuntimeCommand) => { child.stdin.write(`${JSON.stringify(command)}\n`); await child.stdin.flush(); };
-  const completed = (sessionId: string) => events.some((event) => event.type === "agent.event" && event.event.type === "agent.completed" && event.event.sessionId === sessionId);
+  const completed = (sessionId: string) => events.filter((event) => event.type === "agent.event" && event.event.type === "agent.completed" && event.event.sessionId === sessionId).length;
+  const turns = async (sessionId: string, count: number) => { while (completed(sessionId) < count) await Bun.sleep(5); };
   const wait = async (predicate: () => boolean) => {
     const deadline = Date.now() + 20000;
     while (!predicate()) {
@@ -114,9 +130,15 @@ test("two conversations of one project see each other and negotiate through live
     await send({ type: "secret.set", requestId: "key", key: "model.apiKey:peer-e2e", value: "local-test-only" });
     await wait(() => events.some((event) => event.type === "secret.saved"));
     await send({ type: "agent.run", requestId: "start", sessionId: ids.a, message: "PEER_E2E_A: tests fail, find out why", model: "peer-e2e/model", permissionMode: "full" });
-    await wait(() => completed(ids.a) && completed(ids.b));
+    await wait(() => observations.includes("both-confirmed"));
+    // Long enough for a further turn to show up: none may start once both confirmed.
+    await Bun.sleep(1500);
     expect(errors).toEqual([]);
-    expect(observations).toEqual(["a-read-b", "idle-b-woken", "running-a-received-reply"]);
+    expect(observations).toEqual(["a-read-b", "idle-b-woken", "running-a-received-reply", "b-second-round", "both-confirmed"]);
+    expect([aStep, bStep]).toEqual([8, 4]);
+    // Four turns ended, but the user gave one task, to A.
+    const notices = events.flatMap((event) => event.type === "agent.event" && event.event.notice ? [[event.event.sessionId, event.event.notice]] : []);
+    expect(notices).toEqual([[ids.a, "completed"]]);
     const check = openDb(database);
     const messages = new MessageRepo(check);
     const card = (sessionId: string, text: string) => messages.listForDisplay(sessionId).find((row) => row.content.startsWith(text));
@@ -124,6 +146,7 @@ test("two conversations of one project see each other and negotiate through live
     const reply = card(ids.a, "PEER_PONG")!;
     expect(JSON.parse(reply.communication!)).toMatchObject({ fromId: ids.b, peerSessionId: ids.b });
     expect(typeof JSON.parse(reply.communication!).partIndex).toBe("number");
+    expect(JSON.parse(card(ids.b, "PEER_AGREE")!.communication!)).toMatchObject({ fromId: ids.a, peerKind: "agree" });
     closeDb(check);
   } finally {
     pongSent(); child.kill(); await child.exited; await output; await stderr;
