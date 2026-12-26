@@ -5,7 +5,7 @@ import { useLocale } from "../../localization";
 import { openRunChanges } from "../../lib/run-changes-navigation";
 import { createRunMessagesSelector, createRunToolsSelector } from "../../lib/store-indexes";
 import { ChangeCounts } from "./elements/change-counts";
-import { collectRunFileChanges } from "./run-file-changes";
+import { useRunFileChanges } from "./use-file-diff-counts";
 import type { ChatMessage, ToolCall } from "../../store";
 
 const EMPTY_CALLS: readonly ToolCall[] = [];
@@ -22,7 +22,7 @@ export function RunFileChangesSummary() {
   // 仅在运行期间订阅当前 activeRunId 的工具与消息，空闲或历史轮次变化零重算。
   const calls = useConversationStore((state) => running && activeRunId ? selectRunTools(state.toolCalls, activeRunId) : EMPTY_CALLS);
   const messages = useConversationStore((state) => running && activeRunId ? selectRunMessages(state.messages, activeRunId) : EMPTY_MESSAGES);
-  const changes = useMemo(() => running && activeRunId ? collectRunFileChanges(activeRunId, calls, messages) : undefined, [running, activeRunId, calls, messages]);
+  const changes = useRunFileChanges(running ? activeRunId : undefined, calls, messages);
 
   if (!sessionId || !running || !activeRunId || !changes?.nodes.length) return null;
 

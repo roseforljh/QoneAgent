@@ -692,7 +692,7 @@ const localLlm = new LocalLlmService(send, async () => {
   const configs = modelConfigRepo.list();
   await adapter.configureModels(configs);
   send({ type: "model.list", configs });
-}, () => memory.modelSelection.modelId);
+}, () => memory.modelSelection.modelId, () => startingRunSessions.size > 0 || adapter.hasActiveWork);
 process.once("exit", () => { voice.dispose(); localLlm.dispose(); });
 for (const [permission, decision] of [
   ["agent.delegate", "allow"],
@@ -1002,7 +1002,7 @@ export function runtimeCommandServices() {
     messageRepo,
     modelConfigRepo,
     pendingMcpAuthRequests,
-    pendingSteers,
+    pendingSteers, deliverSteer,
     permissionRepo,
     preferencesRepo,
     stateRepo,

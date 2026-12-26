@@ -55,7 +55,7 @@ import "./thread-viewport.css";
 import "./composer-actions.css";
 import { ComposerQueue } from "./composer-queue";
 import { ComposerGoalBar } from "./composer-goal-bar";
-import { ElicitationPanel } from "../mcp/ElicitationPanel";
+import { ElicitationPanel, useConversationElicitation } from "../mcp/ElicitationPanel";
 import { useStore } from "../../store";
 import { workspaceById } from "../../lib/store-indexes";
 import { activeThreadAnchorId, createMessageStructureSelector } from "../../lib/thread-message-structure";
@@ -81,7 +81,7 @@ import {
   Loader2Icon,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type FC, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type FC, type RefObject } from "react";
 
 type CompactionMarker = Omit<PositionedCompaction, "partIndex"> & { throughMessageId: string; runId?: string; partIndex?: number };
 type MessageRenderState = {
@@ -395,6 +395,22 @@ const composerInputClass =
   "aui-composer-input [&_.aui-lexical-placeholder]:text-muted-foreground/60 relative max-h-48 min-h-11 w-full resize-none bg-transparent px-3 py-0 text-sm leading-5 outline-none [&_.aui-lexical-input]:min-h-lh [&_.aui-lexical-input]:outline-none [&_.aui-lexical-placeholder]:pointer-events-none [&_.aui-lexical-placeholder]:absolute [&_.aui-lexical-placeholder]:top-0 [&_.aui-lexical-placeholder]:right-0 [&_.aui-lexical-placeholder]:left-0 [&_.aui-lexical-placeholder]:truncate [&_.aui-lexical-placeholder]:px-3 [&_.aui-lexical-placeholder]:py-0";
 const composerNodes = [ComposerLinkNode, ComposerUnlinkedNode] as const;
 
+// assistant-ui snapshots runConfig before it starts preparing attachments for any send method.
+function SecretReplyBinding() {
+  const aui = useAui();
+  const request = useConversationElicitation();
+  const id = request?.secretTarget ? request.id : undefined;
+  const sessionId = request?.sessionId;
+  const runId = useConversationStore((state) => state.activeRunId);
+  const config = useAuiState((state) => state.composer.runConfig);
+  useLayoutEffect(() => {
+    const custom = config.custom ?? {};
+    if (custom.declineSecretId === id && (!id || (custom.secretSessionId === sessionId && custom.secretRunId === runId))) return;
+    aui.composer().setRunConfig({ ...config, custom: { ...custom, declineSecretId: id, secretSessionId: sessionId, secretRunId: runId } });
+  }, [aui, config, id, sessionId, runId]);
+  return null;
+}
+
 const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
   const aui = useAui();
   const owner = useConversationStoreApi();
@@ -471,6 +487,7 @@ const Composer: FC<{ placeholder: string }> = memo(({ placeholder }) => {
 
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
+      <SecretReplyBinding />
       <ComposerQueue allowSideChat={!isSideChat} />
       <ComposerGoalBar />
       {showContextBar && <ComposerContextBar onOpenServerPicker={openServerPicker} />}
@@ -521,7 +538,8 @@ const ComposerAction: FC<{ toolsMenu: ReactNode; showServersPill: boolean; serve
   const showSend = useAuiState((state) => !state.thread.isRunning || (!stopping && state.thread.capabilities.queue && state.composer.canSend));
   const compacting = useConversationStore((state) => Boolean(state.currentSessionId && state.compactionStatuses[state.currentSessionId]));
   const editing = useConversationStore((state) => Boolean(state.editingQueueItem));
-  const sendLabel = t(editing ? "chat.queueSave" : isRunning ? "chat.queueSend" : "chat.sendMessage");
+  const waitingForSecret = useConversationElicitation()?.secretTarget;
+  const sendLabel = t(editing ? "chat.queueSave" : isRunning && !waitingForSecret ? "chat.queueSend" : "chat.sendMessage");
   // The same button forces the stop when the requested run is still active.
   const stopLabel = t(stopping ? "chat.forceStop" : "chat.stopGenerating");
   return (

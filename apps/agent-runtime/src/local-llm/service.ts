@@ -1,6 +1,5 @@
 import { rm } from "node:fs/promises";
 import os from "node:os";
-import { setTimeout as delay } from "node:timers/promises";
 import { createLogger } from "@qone/shared";
 import { ModelConfigRepo } from "@qone/database";
 import { LOCAL_LLM_PROVIDER_ID, localLlmCatalog, type LocalLlmCommand, type LocalLlmEvent, type LocalLlmStatus } from "@qone/protocol";
@@ -34,35 +33,28 @@ export class LocalLlmService {
 
   private selected?: string;
   private requested?: string;
-  private booting = true;
+  private deferred = false;
   private readonly shutdown = new AbortController();
   private switchTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private send: (event: LocalLlmEvent) => void, private refreshModels: () => Promise<void>,
-    private backgroundModel: () => string | undefined) {
-    onLocalServerChange(() => this.publish());
+    private backgroundModel: () => string | undefined, busy?: () => boolean) {
+    onLocalServerChange(() => this.publish(), busy);
   }
 
-  /** Let first paint finish, then stagger cold startup. Explicit requests never wait on these delays. */
-  async start(warmVoice?: () => Promise<void>) {
-    const options = { signal: this.shutdown.signal, ref: false };
-    try {
-      await delay(1200, undefined, options);
-      if (warmVoice) await warmVoice();
-      await delay(1500, undefined, options);
-      this.booting = false;
-      this.refreshWarmModel();
-    } catch (error) {
-      if (!options.signal.aborted) log.warn("local startup failed", { err: String(error) });
-    }
+  /** Restoration is explicit: a slow desktop connection must never turn it into an eager load. */
+  start() {
+    this.refreshWarmModel();
   }
 
-  refreshWarmModel() {
-    if (this.booting || !supported || this.shutdown.signal.aborted) return;
+  refreshWarmModel(chosenModelId?: string) {
+    if (!supported || this.shutdown.signal.aborted) return;
     const id = warmTarget(this.selected, this.backgroundModel(), installedModels().map(item => item.id));
-    if (this.requested === id) return;
+    const eager = id && chosenModelId === `${LOCAL_LLM_PROVIDER_ID}/${id}`;
+    if (this.requested === id && !(this.deferred && eager)) return;
+    this.deferred = Boolean(id) && !eager;
     this.requested = id;
-    void setWarmModel(id).catch(error => log.warn("local model warmup unavailable", { model: id, err: String(error) }));
+    void setWarmModel(id, eager ? "eager" : "on-demand").catch(error => log.warn("local model warmup unavailable", { model: id, err: String(error) }));
   }
 
   private publish(requestId?: string) {
@@ -76,7 +68,8 @@ export class LocalLlmService {
     if (cmd.action === "select") {
       this.selected = cmd.modelId;
       clearTimeout(this.switchTimer);
-      if (!this.booting) this.switchTimer = setTimeout(() => this.refreshWarmModel(), 350).unref();
+      if (cmd.restore) this.refreshWarmModel();
+      else this.switchTimer = setTimeout(() => this.refreshWarmModel(cmd.modelId && `${LOCAL_LLM_PROVIDER_ID}/${cmd.modelId}`), 350).unref();
       return;
     }
     if (cmd.action !== "status") this.error = undefined;
@@ -86,6 +79,8 @@ export class LocalLlmService {
         case "cancel": this.install?.abort(); break;
         case "unload":
           stopLocalServer();
+          clearTimeout(this.switchTimer);
+          this.deferred = false;
           // Remember the current selection so status updates cannot undo an explicit unload.
           this.requested = warmTarget(this.selected, this.backgroundModel(), installedModels().map(item => item.id));
           break;

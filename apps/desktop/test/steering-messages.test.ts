@@ -32,7 +32,7 @@ test("clicking steer displays the submitted user message before acknowledgement 
   acknowledge(false);
   await tick();
   expect(steeringMessages(queue, queue.adapter.steerItems, "r")).toEqual([]);
-  expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["first", "steer"]);
+  expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["steer", "first"]);
 });
 
 test("multiple pending steers follow click order, retain attachments, and reconcile by identity without duplicates", async () => {

@@ -34,7 +34,13 @@ test("发送首条消息时沿用草稿的浏览器、当前网页和展开状�
   const { serveAppOpenCliRequest } = await import("../src/store/app-bridge");
   await import("../src/components/assistant-ui/workspace-dock");
   const { ScopedWorkspaceDocks } = await import("../src/components/assistant-ui/scoped-workspace-docks");
-  const root = createRoot(document.querySelector("main")!);
+  const main = document.querySelector("main")!;
+  Object.defineProperty(main, "clientWidth", { value: 1200 });
+  const root = createRoot(main);
+  const resizer = () => main.querySelector('.q-workspace-dock[aria-hidden="false"] [role="separator"]')!;
+  const resize = (key: string) => act(async () => {
+    resizer().dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+  });
   const previous = useStore.getState();
   const workspace = { id: "w", name: "project", path: "C:\\repo", createdAt: 1, updatedAt: 1 };
   const session = { id: "s", title: "New", workspaceId: workspace.id, createdAt: 1, updatedAt: 1 };
@@ -47,6 +53,9 @@ test("发送首条消息时沿用草稿的浏览器、当前网页和展开状�
     await act(async () => root.render(<ScopedWorkspaceDocks onViewChange={next => { view = next; }} />));
     await act(async () => { openBrowserInDock("https://example.com"); });
     expect(view).toBe("browser");
+    await resize("Home");
+    const firstWidth = resizer().getAttribute("aria-valuemin");
+    expect(resizer().getAttribute("aria-valuenow")).toBe(firstWidth);
     const browserId = useDockState.getState().scopes[draftKey]!.activeTabId!;
     const url = "https://example.com/current";
     await act(async () => { events.get("browser:navigated")!({ payload: { browserId, url } }); });
@@ -74,8 +83,13 @@ test("发送首条消息时沿用草稿的浏览器、当前网页和展开状�
     expect(calls.filter(cmd => cmd.startsWith("browser_"))).toEqual([]);
     await act(async () => useStore.getState().newSessionInWorkspace(workspace.id));
     expect(view).toBeUndefined();
+    await act(async () => { window.dispatchEvent(new Event("qone-toggle-dock-panel")); });
+    expect(resizer().getAttribute("aria-valuenow")).not.toBe(firstWidth);
+    await resize("End");
+    expect(resizer().getAttribute("aria-valuenow")).toBe(resizer().getAttribute("aria-valuemax"));
     await act(async () => useStore.getState().selectSession(session.id));
     expect(view).toBe("browser");
+    expect(resizer().getAttribute("aria-valuenow")).toBe(firstWidth);
     await act(async () => { window.dispatchEvent(new Event(CLOSE_DOCK_PANEL_EVENT)); });
     expect(view).toBeUndefined();
     await act(async () => {

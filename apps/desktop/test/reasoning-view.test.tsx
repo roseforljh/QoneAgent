@@ -87,13 +87,18 @@ test("the real message renderer nests active reasoning under the execution discl
   expect(html).not.toContain('aria-label="Expand or collapse execution details"');
 });
 
-test("completed reasoning folds with the outer execution region while the answer remains visible", () => {
+test("completed reasoning folds only when the reply ends and the answer stays visible", () => {
   for (const running of [true, false]) {
     const html = renderToStaticMarkup(<Fixture running={running} complete grouped />);
     expect(html).toContain('data-slot="assistant-execution"');
-    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('aria-label="Expand or collapse execution details"');
-    expect(html).not.toContain('data-slot="reasoning"');
+    if (running) {
+      expect(html).toContain('aria-expanded="true"');
+      expect(html).toContain('data-slot="reasoning"');
+    } else {
+      expect(html).toContain('aria-expanded="false"');
+      expect(html).not.toContain('data-slot="reasoning"');
+    }
     expect(html).toContain("最终答案");
   }
 });
@@ -109,7 +114,7 @@ function PhaseFixture({ content, running = false }: { content: ThreadMessageLike
   }} /></AssistantRuntimeProvider>;
 }
 
-test("settled execution collapses with its toggle as soon as the conclusion begins streaming", () => {
+test("streamed text is visible without automatically collapsing settled tools", () => {
   const parts: AssistantMessagePart[] = [
     { type: "text", text: "先查", messageSequence: 1, phase: "commentary" },
     { type: "tool-call", toolName: "read", toolCallId: "phase-read", args: {}, result: "ok", messageSequence: 1 },
@@ -118,8 +123,8 @@ test("settled execution collapses with its toggle as soon as the conclusion begi
   const html = renderToStaticMarkup(<PhaseFixture content={content} running />);
   expect(html).toContain('data-slot="assistant-execution"');
   expect(html).toContain('aria-label="Expand or collapse execution details"');
-  expect(html).toContain('aria-expanded="false"');
-  expect(html).not.toContain("先查");
+  expect(html).toContain('aria-expanded="true"');
+  expect(html).toContain("先查");
   expect(html).toContain("开始输出结论");
   expect(html.indexOf('aria-label="Expand or collapse execution details"')).toBeLessThan(html.indexOf("开始输出结论"));
 });

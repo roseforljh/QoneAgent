@@ -15,7 +15,7 @@ const pending = new Map<string, PendingRequest>();
 const statusListeners = new Set<(status: LocalLlmStatus) => void>();
 let cachedStatus: LocalLlmStatus | undefined;
 
-type ModelSelection = Pick<AgentState, "connected" | "modelConfigsLoaded" | "selectedModelId" | "send">;
+type ModelSelection = Pick<AgentState, "connected" | "modelConfigsLoaded" | "sessionsLoaded" | "selectedModelId" | "send">;
 
 /** The selected chat model belongs to the desktop, not to settings.json. Re-send on reconnect. */
 export function syncLocalSelection(state: ModelSelection, previous: ModelSelection) {
@@ -25,7 +25,9 @@ export function syncLocalSelection(state: ModelSelection, previous: ModelSelecti
   const localId = (fullId?: string) => localLlmCatalog.find(m => `${LOCAL_LLM_PROVIDER_ID}/${m.id}` === fullId)?.id;
   const modelId = localId(state.selectedModelId);
   if (!modelId && (reconnect || !localId(previous.selectedModelId))) return;
-  void state.send({ type: "localLlm.manage", action: "select", modelId, requestId: crypto.randomUUID() });
+  // The first session page can restore a different chat model after model.list.
+  const restore = reconnect || (state.sessionsLoaded && !previous.sessionsLoaded);
+  void state.send({ type: "localLlm.manage", action: "select", modelId, restore, requestId: crypto.randomUUID() });
 }
 
 function stripTransient(status: LocalLlmStatus): LocalLlmStatus {

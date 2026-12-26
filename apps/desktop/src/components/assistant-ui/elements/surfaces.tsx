@@ -68,11 +68,12 @@ export function ShimmerLabel({
   ...props
 }: ComponentProps<"span"> & { active?: boolean }) {
   return (
-    <span className={cn("relative inline-block", className)} {...props}>
+    <span className={cn("relative inline-block", active && "q-shine-pulse", className)} {...props}>
       {children}
       {active && (
         <span aria-hidden className="q-shine-text motion-reduce:hidden">
-          <span className="q-shine-highlight">{children}</span>
+          {typeof children === "string" ? <span className="q-shine-highlight" data-text={children} />
+            : <span className="q-shine-highlight">{children}</span>}
         </span>
       )}
     </span>

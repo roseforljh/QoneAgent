@@ -19,6 +19,7 @@ export interface DockScope {
   activeTabId?: string;
   collapsed: boolean;
   maximized: boolean;
+  width?: number;
 }
 export const EMPTY_DOCK: DockScope = { openTabs: [], collapsed: true, maximized: false };
 export function dockScopeKey(sessionId?: string, workspaceId?: string, draftId?: string): string {

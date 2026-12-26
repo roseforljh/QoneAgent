@@ -6,7 +6,7 @@ import { splitMarkdownBlocks, type MarkdownBlockState } from "../../lib/markdown
 import { Collapsible, CollapsibleTrigger } from "../ui/collapsible";
 import { CodexChevronRightIcon } from "./execution-icons";
 import { MeasuredCollapse } from "./elements/measured-collapse";
-import { FadeScroll } from "./elements/surfaces";
+import { FadeScroll, ShimmerLabel } from "./elements/surfaces";
 import { hasExpandableReasoning, useReasoningPreview } from "./reasoning-preview";
 import { ReasoningPreviewLabel } from "./reasoning-preview-label";
 import { useLocale } from "../../localization";
@@ -53,7 +53,7 @@ export const Reasoning: ReasoningMessagePartComponent = () => {
 
   return <Collapsible open={open} onOpenChange={setOpen} className="q-reasoning" data-slot="reasoning" data-running={running} data-expandable="true">
     <div className="q-disclosure-sticky"><CollapsibleTrigger title={label} aria-label={label} aria-controls={panelId} className="q-reasoning-trigger group/reasoning">
-      {preview.text ? <ReasoningPreviewLabel preview={preview} running={running} onOverflowChange={setOverflow} /> : label}
+      {preview.text ? <ReasoningPreviewLabel preview={preview} running={running} onOverflowChange={setOverflow} /> : <ShimmerLabel active={running}>{label}</ShimmerLabel>}
       <CodexChevronRightIcon className="q-reasoning-chevron size-3.5 shrink-0" />
     </CollapsibleTrigger></div>
     <MeasuredCollapse id={panelId} open={open}>

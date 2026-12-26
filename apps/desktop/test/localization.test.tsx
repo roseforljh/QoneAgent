@@ -92,6 +92,36 @@ test("switching language preserves appearance settings, updates the document and
   expect(changes).toBe(1);
 });
 
+test("mounted pages share language reads and listeners until the locale changes or is disposed", () => {
+  let reads = 0, subscriptions = 0, nativeSyncs = 0;
+  const getItem = window.localStorage.getItem;
+  window.localStorage.getItem = (key) => { if (key === GENERAL_SETTINGS_KEY) reads++; return getItem(key); };
+  const add = window.addEventListener;
+  window.addEventListener = (type, listener, options) => { subscriptions++; add(type, listener, options); };
+  Object.assign(window, { electronBridge: { invoke: async () => { nativeSyncs++; } } });
+  const dispose = initLocale();
+  const initialSubscriptions = subscriptions;
+  const seen: string[] = [];
+  const unsubscribe = Array.from({ length: 10 }, () => subscribeLanguage(() => seen.push(translateCurrent("common.close"))));
+  for (let i = 0; i < 10; i++) expect(translateCurrent("common.close")).toBe("Close");
+  expect(reads).toBe(1);
+  expect(subscriptions).toBe(initialSubscriptions);
+  saveLanguageSetting("zh-CN");
+  expect(nativeSyncs).toBe(2);
+  expect(seen).toEqual(Array(10).fill(translate("zh-CN", "common.close")));
+  unsubscribe.forEach((stop) => stop());
+  storage.clear();
+  events.dispatchEvent(Object.assign(new Event("storage"), { key: null }));
+  expect(getLanguageSetting()).toBe("auto");
+  Object.defineProperty(navigator, "languages", { value: ["zh-CN"] });
+  events.dispatchEvent(new Event("languagechange"));
+  expect(document.documentElement.lang).toBe("zh-CN");
+  expect(seen).toHaveLength(10);
+  dispose();
+  storage.set(GENERAL_SETTINGS_KEY, JSON.stringify({ language: "en" }));
+  expect(getLanguageSetting()).toBe("en");
+});
+
 test("invalid persisted settings and blocked storage fall back to system language", () => {
   for (const value of ["{", "null", "[]", "42", '{"language":"invalid"}']) {
     storage.set(GENERAL_SETTINGS_KEY, value);

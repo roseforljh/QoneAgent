@@ -371,7 +371,8 @@ function startDesktop(): void {
     void ensureWindowsNotificationIdentity();
 
     // 处理 app:// 生产页面协议
-    protocol.handle("app", (request) => {
+    const distDir = path.join(__dirname, "../dist");
+    protocol.handle("app", async (request) => {
       try {
         const url = new URL(request.url);
         let pathname = decodeURIComponent(url.pathname);
@@ -381,13 +382,17 @@ function startDesktop(): void {
         if (!pathname || pathname === "/") {
           pathname = "index.html";
         }
-        const distDir = path.join(__dirname, "../dist");
         let targetPath = path.resolve(distDir, pathname);
         if (!targetPath.startsWith(distDir + path.sep)) return new Response("Not Found", { status: 404 });
-        if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+        // Module preloads arrive together. Don't block Electron's window/IPC thread on each file.
+        const info = await fs.promises.stat(targetPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+          return undefined;
+        });
+        if (!info || info.isDirectory()) {
           targetPath = path.join(distDir, "index.html");
         }
-        return net.fetch(pathToFileURL(targetPath).toString());
+        return await net.fetch(pathToFileURL(targetPath).toString());
       } catch (e) {
         console.error("[protocol:app] failed to fetch:", e);
         return new Response("Not Found", { status: 404 });

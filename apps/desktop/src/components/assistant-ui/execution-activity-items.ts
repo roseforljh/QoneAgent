@@ -49,7 +49,7 @@ export function executionActivityItems(
     }
     for (let index = range.startIndex; index < range.endIndex; index++) {
       const part = parts[index];
-      if (part?.type !== "tool-call") continue;
+      if (part?.type !== "tool-call" || part.toolName === "finalize_response") continue;
       const call = calls.get(part.toolCallId);
       const failed = toolCallStatus(part, call) === "failed";
       if (part.toolName === ACTIVITY_TITLE_TOOL && !failed) {

@@ -196,7 +196,7 @@ describe("goal persistence", () => {
         goalContinuationTimers: new Map(),
         send: (event: RuntimeEvent) => { sent.push(event); },
         publishGoal: (info: GoalInfo) => { published.push(info); },
-        adapter: { isRunning: () => true, sendToSession: async () => true },
+        adapter: { isRunning: () => true, confirmsQueuedInput: () => true, sendToSession: async () => true },
         handle: async () => { throw new Error("should not launch duplicate run"); },
         log: { warn: () => {}, error: () => {} },
       } as unknown as Parameters<typeof handleRuntimeCommand>[1];

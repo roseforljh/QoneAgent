@@ -92,7 +92,7 @@ test("actual timeline reuses the child link for creation and cross-turn calls in
           expect(html).not.toContain('data-slot="tool-result-panel"');
           expect(html).not.toContain(toolName);
           expect(html).not.toContain("private child output");
-          expect(html).toMatch(/<button(?=[^>]*data-slot="collapsible-trigger")(?=[^>]*\sdisabled="")[^>]*>/);
+          expect(html).not.toContain('data-slot="collapsible-trigger"');
         }
       }
     }
@@ -109,7 +109,7 @@ test("subagent calls never fall back to expandable result cards while arguments 
       expect(html).not.toContain('data-slot="tool-target-link"');
       expect(html).not.toContain('data-slot="tool-result-panel"');
       expect(html).not.toContain(toolName);
-      expect(html).toMatch(/<button(?=[^>]*data-slot="collapsible-trigger")(?=[^>]*\sdisabled="")[^>]*>/);
+      expect(html).not.toContain('data-slot="collapsible-trigger"');
     }
   } finally { Object.assign(serverState, previous); }
 });

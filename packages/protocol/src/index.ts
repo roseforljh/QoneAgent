@@ -215,6 +215,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
       thinking?: RunThinkingLevel;
       serverIds?: string[];
       queueItemId?: string;
+      declineSecretId?: string;
       mcpServerId?: string;
       /** Runtime-started turn: shown as `content` from `communication`; `message` stays model input. */
       notice?: { content: string; communication: AgentCommunicationInfo };
@@ -222,7 +223,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
       origin?: "schedule" | "recovery";
     }
   | { type: "agent.permission-mode.set"; requestId: string; sessionId: string; permissionMode: RunPermissionMode }
-  | { type: "agent.steer"; requestId: string; sessionId: string; runId: string; queueItemId: string; message: string; attachments?: MessageAttachmentInfo[]; quote?: MessageQuoteInfo }
+  | { type: "agent.steer"; requestId: string; sessionId: string; runId: string; queueItemId: string; declineSecretId?: string; message: string; attachments?: MessageAttachmentInfo[]; quote?: MessageQuoteInfo }
   | { type: "queue.upsert"; requestId: string; sessionId: string; item: QueueItemInfo }
   | { type: "queue.edit"; requestId: string; sessionId: string; item: QueueItemInfo }
   | { type: "queue.sync"; requestId: string; sessionId: string; items: QueueItemInfo[] }
@@ -1041,7 +1042,7 @@ const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
   "model.upsert": z.object({ type: z.literal("model.upsert"), ...request, config: z.object({ id: id.optional(), provider: id, model: id, config: z.record(z.string(), z.unknown()).optional(), enabled: z.boolean().optional(), updatedAt: z.number().optional() }) }),
   "model.delete": z.object({ type: z.literal("model.delete"), ...request, id }),
   "events.replay": z.object({ type: z.literal("events.replay"), ...request, sessionId: id.optional(), afterSequence: z.number().optional() }),
-  "agent.run": z.object({ type: z.literal("agent.run"), ...request, sessionId: id, message: z.string(), goal: z.boolean().optional(), goalContinuation: z.boolean().optional(), continuation: z.boolean().optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), messageId: id.optional(), replaceFromMessageId: id.optional(), model: z.string().optional(), permissionMode: z.enum(["ask", "auto", "full"]).optional(), thinking: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(), queueItemId: id.optional(), mcpServerId: id.optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length) && nonMediaAttachmentBytes(run.attachments) <= 140_000_000, "Message or valid attachments required"),
+  "agent.run": z.object({ type: z.literal("agent.run"), ...request, declineSecretId: id.optional(), sessionId: id, message: z.string(), goal: z.boolean().optional(), goalContinuation: z.boolean().optional(), continuation: z.boolean().optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), messageId: id.optional(), replaceFromMessageId: id.optional(), model: z.string().optional(), permissionMode: z.enum(["ask", "auto", "full"]).optional(), thinking: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(), queueItemId: id.optional(), mcpServerId: id.optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length) && nonMediaAttachmentBytes(run.attachments) <= 140_000_000, "Message or valid attachments required"),
   "agent.permission-mode.set": z.object({ type: z.literal("agent.permission-mode.set"), ...request, sessionId: id, permissionMode: z.enum(["ask", "auto", "full"]) }),
   "global-prompt.get": z.object({ type: z.literal("global-prompt.get"), ...request }),
   "global-prompt.set": z.object({ type: z.literal("global-prompt.set"), ...request, content: z.string().max(200_000) }),
@@ -1058,7 +1059,7 @@ const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
   "stats.record.set": z.object({ type: z.literal("stats.record.set"), ...request, record: z.boolean() }).strict(),
   "stats.memoryAccess.set": z.object({ type: z.literal("stats.memoryAccess.set"), ...request, enabled: z.boolean() }),
   "stats.session.get": z.object({ type: z.literal("stats.session.get"), ...request, sessionId: id }),
-  "agent.steer": z.object({ type: z.literal("agent.steer"), ...request, sessionId: id, runId: id, queueItemId: id, message: z.string(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length), "Message or valid attachments required"),
+  "agent.steer": z.object({ type: z.literal("agent.steer"), ...request, declineSecretId: id.optional(), sessionId: id, runId: id, queueItemId: id, message: z.string(), attachments: z.array(messageAttachment).optional(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional() }).refine((run) => Boolean(run.message.trim() || run.attachments?.length), "Message or valid attachments required"),
   "queue.upsert": z.object({ type: z.literal("queue.upsert"), ...request, sessionId: id, item: z.object({ id, sessionId: id, text: z.string(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), lane: z.enum(["queue", "steer"]), status: z.enum(["queued", "steering", "scheduled"]), position: z.number().int().nonnegative(), createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative() }) }),
   "queue.edit": z.object({ type: z.literal("queue.edit"), ...request, sessionId: id, item: z.object({ id, sessionId: id, text: z.string(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), lane: z.enum(["queue", "steer"]), status: z.enum(["queued", "steering", "scheduled"]), position: z.number().int().nonnegative(), createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative() }) }),
   "queue.sync": z.object({ type: z.literal("queue.sync"), ...request, sessionId: id, items: z.array(z.object({ id, sessionId: id, text: z.string(), quote: z.object({ text: z.string().trim().min(1).max(100_000), messageId: id }).optional(), serverIds: z.array(id).optional(), attachments: z.array(messageAttachment).optional(), lane: z.enum(["queue", "steer"]), status: z.enum(["queued", "steering", "scheduled"]), position: z.number().int().nonnegative(), createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative() })).max(100) }),

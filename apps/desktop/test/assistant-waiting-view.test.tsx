@@ -98,7 +98,7 @@ test("the screenshot stage replaces the fallback immediately and keeps one shimm
   expect(pendingStage.match(/class="q-shine-text /g)).toHaveLength(1);
 
   const html = render([stage, { ...read, result: "done" }]);
-  expect(html).toMatch(/<button[^>]+title="(?:读取了 file\.ts|Read file\.ts)"/);
+  expect(html).toMatch(/<span[^>]+title="(?:读取了 file\.ts|Read file\.ts)"/);
   expect(html).not.toContain('data-slot="assistant-waiting"');
   expect(html.match(/class="q-shine-text /g)).toHaveLength(1);
 });
@@ -197,4 +197,55 @@ test("completion, cancellation and failure remove the waiting indicator", () => 
     { type: "incomplete", reason: "cancelled" },
     { type: "incomplete", reason: "error", error: "request failed" },
   ] as const) expect(render([], status)).not.toContain('data-slot="assistant-waiting"');
+});
+
+test("feedback survives queued tools, hidden controls, empty stage arguments and reasoning warmup", () => {
+  const done = { ...read, result: "done" };
+  withState({ preparedToolCallIds: [read.toolCallId] }, () => {
+    const queued = render([read]);
+    expect(queued).toContain('data-status="pending"');
+    expect(queued).toContain("q-shine-text");
+    expect(queued).not.toContain('data-slot="assistant-waiting"');
+  });
+  for (const content of [
+    [stage, done, { ...stage, toolCallId: "next", args: {}, result: undefined }],
+    [done, { ...read, toolName: "finalize_response", toolCallId: "hidden" }],
+    [done, { type: "reasoning" as const, text: "Evaluate", status: { type: "running" as const } }],
+    [done, { type: "reasoning" as const, text: "Evaluate results", status: { type: "running" as const } }],
+  ]) {
+    const html = render(content);
+    expect(html).toContain("q-shine-text");
+    expect(html).not.toContain('data-slot="assistant-waiting"');
+  }
+});
+
+test("model retries remain visible after progress text and supersede the stage shimmer", () => {
+  withState({ activeRunId: "current", modelRequest: { runId: "current", startedAt: 1, errorStatus: 429, retry: { attempt: 1, maxAttempts: 3 } } }, () => {
+    const done = { ...read, result: "done" };
+    for (const content of [[stage, done], [done, { type: "text" as const, parentId: "pi:phase:commentary:2", text: "Checking" }]]) {
+      const html = render(content);
+      expect(html).toContain("429");
+      expect(html).toContain("1/3");
+      expect(html.match(/class="q-shine-text /g)).toHaveLength(1);
+      expect(render(content, { type: "complete", reason: "stop" })).not.toContain("429");
+    }
+  });
+});
+
+test("a filtered follow-up cannot swallow a reasoning preview or the child link", () => {
+  const child = { id: "child", title: "Inspect worker", parentSessionId: "session", parentRunId: "run", toolCallId: "dispatch", status: "completed" };
+  const dispatch = { type: "tool-call" as const, toolName: "dispatch_subagent", toolCallId: "dispatch", args: {}, result: "started" };
+  const inspect = { type: "tool-call" as const, toolName: "inspect_subagent", toolCallId: "inspect", args: { runId: "child" }, result: "done" };
+  withState({ currentSessionId: "session", activeRunId: "run", subagents: [child as AgentState["subagents"][number]] }, () => {
+    const grouped = render([stage, dispatch, { ...read, result: "ok" }]);
+    expect(grouped).toContain('data-slot="tool-target-link"');
+    expect(grouped).toContain(child.title);
+    expect(grouped).not.toContain('data-slot="tool-disclosure-chevron"');
+    const thinking = render([dispatch, inspect, { type: "reasoning", text: "Evaluate results", status: { type: "running" } }]);
+    expect(thinking).toContain('title="Evaluate results"');
+    expect(thinking).toContain("q-shine-text");
+    expect(thinking).toContain(child.title);
+    const failed = render([stage, { ...read, toolName: "powershell", isError: true, result: "ENOENT" }]);
+    expect(failed).toContain("ENOENT");
+  });
 });

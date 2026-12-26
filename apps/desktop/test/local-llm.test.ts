@@ -88,16 +88,31 @@ describe("Local LLM frontend state and provider sync", () => {
 
   test("restores the local selection on connect and clears it on switching to cloud only once", () => {
     const sent: unknown[] = [];
-    const local = { connected: true, modelConfigsLoaded: true, selectedModelId: "qone.local/qwen3.5-4b",
+    const local = { connected: true, modelConfigsLoaded: true, sessionsLoaded: true, selectedModelId: "qone.local/qwen3.5-4b",
       send: async (cmd: unknown) => { sent.push(cmd); return true; } };
     const cloud = { ...local, selectedModelId: "cloud/other" };
     syncLocalSelection(local, { ...local, connected: false });
     syncLocalSelection(local, local);
     syncLocalSelection(cloud, local);
     syncLocalSelection({ ...cloud, selectedModelId: "cloud/third" }, cloud);
+    syncLocalSelection(local, cloud);
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toMatchObject({ action: "select", modelId: "qwen3.5-4b", restore: true });
+    expect(sent[1]).toMatchObject({ action: "select", modelId: undefined, restore: false });
+    expect(sent[2]).toMatchObject({ action: "select", modelId: "qwen3.5-4b", restore: false });
+  });
+
+  test("first session list restores the chat choice even when the model list arrived first", () => {
+    const sent: unknown[] = [];
+    const cloud = { connected: true, modelConfigsLoaded: true, sessionsLoaded: true, selectedModelId: "cloud/other",
+      send: async (cmd: unknown) => { sent.push(cmd); return true; } };
+    const local = { ...cloud, selectedModelId: "qone.local/qwen3.5-4b" };
+    syncLocalSelection(local, { ...cloud, sessionsLoaded: false });
+    syncLocalSelection(cloud, { ...local, sessionsLoaded: false });
+    syncLocalSelection(local, { ...local, sessionsLoaded: false });
     expect(sent).toHaveLength(2);
-    expect(sent[0]).toMatchObject({ action: "select", modelId: "qwen3.5-4b" });
-    expect(sent[1]).toMatchObject({ action: "select", modelId: undefined });
+    expect(sent[0]).toMatchObject({ action: "select", modelId: "qwen3.5-4b", restore: true });
+    expect(sent[1]).toMatchObject({ action: "select", modelId: undefined, restore: true });
   });
 
   test("caches status without transient progress/error and notifies subscribers", () => {

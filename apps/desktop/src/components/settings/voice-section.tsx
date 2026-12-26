@@ -307,7 +307,7 @@ export function VoiceSection() {
 
     setTestError(null);
     setTestOutput(null);
-    if (config.local.enabled) prewarmVoiceModel();
+    prewarmVoiceModel();
     const recorder = new VoiceRecorder();
     testRecorderRef.current = recorder;
     try {

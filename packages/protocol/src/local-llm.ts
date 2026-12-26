@@ -9,6 +9,7 @@ export type LocalLlmSpec = (typeof localLlmCatalog)[number];
 export const localLlmCommand = z.object({
   type: z.literal("localLlm.manage"), requestId: z.string().min(1), locale: z.enum(["en", "zh-CN"]).optional(),
   action: z.enum(["status", "install", "delete", "cancel", "unload", "select"]),
+  restore: z.boolean().optional(),
   modelId: z.string().refine(id => localLlmCatalog.some(model => model.id === id)).optional(),
 }).refine(cmd => cmd.modelId || (cmd.action !== "install" && cmd.action !== "delete"));
 export type LocalLlmCommand = z.infer<typeof localLlmCommand>;

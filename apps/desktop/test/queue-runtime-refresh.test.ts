@@ -160,12 +160,12 @@ test("steering and rejection update both lanes and every snapshot reads the live
     expect(steering.steerItems.map((item) => item.prompt)).toEqual(["B"]);
     expect(view.visible()).toEqual(["B", "A", "C"]);
     queue.settleSteer(persistentId, false);
-    expect(view.visible()).toEqual(["A", "B", "C"]);
+    expect(view.visible()).toEqual(["B", "A", "C"]);
     // A new object still marks each change; the lanes are never stale, since
     // assistant-ui reads them right after a send, before React republishes.
     expect(steering).not.toBe(before);
     for (const snapshot of [before, steering]) {
-      expect(snapshot.items.map((item) => item.prompt)).toEqual(["A", "B", "C"]);
+      expect(snapshot.items.map((item) => item.prompt)).toEqual(["B", "A", "C"]);
       expect(snapshot.steerItems).toEqual([]);
     }
   } finally { view.dispose(); }

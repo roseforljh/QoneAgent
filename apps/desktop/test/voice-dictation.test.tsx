@@ -548,7 +548,7 @@ test("卸载听写组件触发取消时，后端随后返回的取消错误同�
   }
 });
 
-test("本地语音开启时点击录音立即发送 voice.prewarm，取消录音立即发送 release，云端模式不发送", async () => {
+test("本地语音开启时点击录音立即发送 voice.prewarm，取消录音立即发送 release，云端仅开启校对时预热", async () => {
   const start = spyOn(VoiceRecorder.prototype, "start").mockResolvedValue(undefined);
   const original = useStore.getState().send;
   const sent: Array<{ type: string; release?: boolean }> = [];
@@ -576,12 +576,19 @@ test("本地语音开启时点击录音立即发送 voice.prewarm，取消录音
     const cloudCfg = createDefaultVoiceConfig();
     cloudCfg.soundEffects = false;
     cloudCfg.local.enabled = false;
+    cloudCfg.refine = false;
     _resetVoiceStateForTest({ config: cloudCfg, ready: true });
     await mount(<TestComposer />);
     await act(() => controller.startDictation());
     expect(sent).toEqual([]);
     await act(() => controller.stopDictation("abort"));
     expect(sent).toEqual([]);
+
+    _resetVoiceStateForTest({ config: { ...cloudCfg, refine: true }, ready: true });
+    await mount(<TestComposer />);
+    await act(() => controller.startDictation());
+    expect(sent).toEqual([{ type: "voice.prewarm" }]);
+    await act(() => controller.stopDictation("abort"));
   } finally {
     start.mockRestore();
     useStore.setState({ send: original });

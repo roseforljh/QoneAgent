@@ -1,13 +1,22 @@
 import { toolFileChanges, type ToolFileChange } from "@qone/protocol";
 import { parsePatch } from "diff";
 import { detectToolPreview } from "./tool-preview";
-import { detectToolPresentation, splitMutationPatch, toolArg, toolMutationPresentations, type ToolPresentation } from "./tool-presentation";
+import { detectToolPresentation, splitMutationPatch, toolArg, toolDiffStats, toolMutationPresentations, type ToolPresentation } from "./tool-presentation";
 
 export type FileChangeKind = "created" | "edited" | "deleted";
 export interface FileChangeActivity {
   path: string;
   changeKind?: FileChangeKind;
   presentation?: ToolPresentation;
+}
+
+/** Only an applied change warrants a diff disclosure. A preview can still show live counts. */
+export function hasAppliedChange({ changeKind, presentation }: FileChangeActivity): boolean {
+  if (!changeKind || presentation?.kind !== "diff") return false;
+  if (changeKind !== "edited") return true;
+  if (!presentation.patch) return presentation.oldFile?.content !== presentation.newFile?.content;
+  const stat = toolDiffStats(presentation);
+  return Boolean(stat && (stat.added || stat.removed));
 }
 
 /** Null means absence; a write operation alone cannot prove file creation. */

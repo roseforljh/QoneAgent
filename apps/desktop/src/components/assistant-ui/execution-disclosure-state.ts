@@ -14,8 +14,8 @@ export const useExecutionDisclosureState = create<ExecutionDisclosureState>((set
   })),
 }));
 
-export function executionCollapsed(override: boolean | undefined, finalAnswerStarted: boolean, activitySettled: boolean, cancelled: boolean): boolean {
-  return override ?? (finalAnswerStarted && activitySettled && !cancelled);
+export function executionCollapsed(override: boolean | undefined, finalAnswerStarted: boolean, messageFinished: boolean, cancelled: boolean): boolean {
+  return override ?? (finalAnswerStarted && messageFinished && !cancelled);
 }
 
 export function executionStatusAtStart(finalAnswerStarted: boolean, runStatus: RunInfo["status"] | undefined, messageRunning: boolean): boolean {

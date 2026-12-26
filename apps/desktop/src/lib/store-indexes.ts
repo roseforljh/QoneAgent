@@ -28,10 +28,10 @@ function groupByRun<T extends { runId?: string }>(items: readonly T[], cache: We
   return groups;
 }
 
-function stableArraySelector<T>() {
+function stableArraySelector<T>(same: (a: T, b: T) => boolean = Object.is) {
   let previous: readonly T[] = [];
   return (next: readonly T[]) => {
-    if (previous.length !== next.length || next.some((item, index) => item !== previous[index])) previous = next;
+    if (previous.length !== next.length || next.some((item, index) => !same(item, previous[index]!))) previous = next;
     return previous;
   };
 }
@@ -46,8 +46,8 @@ export function createRunToolsSelector() {
   return (calls: readonly ToolCall[], runId?: string) => stable(runId ? groupByRun(calls, toolGroups).get(runId) ?? [] : []);
 }
 
-export function createPartToolsSelector() {
-  const stable = stableArraySelector<ToolCall>();
+export function createPartToolsSelector(same?: (a: ToolCall, b: ToolCall) => boolean) {
+  const stable = stableArraySelector<ToolCall>(same);
   return (calls: readonly ToolCall[], parts: readonly { type: string; toolCallId?: string }[]) => stable(parts.flatMap((part) => {
     const call = part.type === "tool-call" && part.toolCallId ? toolCallById(calls, part.toolCallId) : undefined;
     return call ? [call] : [];

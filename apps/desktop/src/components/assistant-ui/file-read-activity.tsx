@@ -1,5 +1,4 @@
 import type { PartState } from "@assistant-ui/react";
-import { useState } from "react";
 import { attachmentFileKind } from "../../lib/attachment-file-kind";
 import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
@@ -8,11 +7,9 @@ import { openWorkspaceFile, resolveFileReferencePath } from "../../lib/workspace
 import { useLocale } from "../../localization";
 import type { ToolCall as StoreToolCall } from "../../store";
 import { CodexIcon } from "../ui/CodexIcon";
-import { Collapsible, CollapsibleTrigger } from "../ui/collapsible";
 import { WorkspacePathContextMenu } from "./dock-context-menu";
 import { CodexClock3Icon, type ExecutionIcon } from "./execution-icons";
-import { MeasuredCollapse } from "./elements/measured-collapse";
-import { FadeScroll, ShimmerLabel, detailViewport } from "./elements/surfaces";
+import { ShimmerLabel } from "./elements/surfaces";
 import { toolOperationLabels, toolPreparationLabel } from "./tool-action-summary";
 import { toolActivity, toolResultText } from "./tool-call-display";
 
@@ -115,7 +112,6 @@ export function FileReadActivityRow({
   awaitingLabel,
 }: FileReadActivityRowProps) {
   const { locale, t } = useLocale();
-  const [errorOpen, setErrorOpen] = useState(false);
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const workspace = useConversationStore(conversationWorkspace);
 
@@ -144,7 +140,7 @@ export function FileReadActivityRow({
       : status === "queued" || waiting ? activeLabel
         : labels.completed;
   const statusLabel = running ? activeLabel : completedLabel;
-  const glowing = running || shimmer;
+  const glowing = running || status === "queued" || waiting || shimmer;
   const displayStatusLabel = !running && shimmer && !target && awaitingLabel ? awaitingLabel : statusLabel;
 
   const navigate = canOpen && fullPath ? () => {
@@ -165,7 +161,6 @@ export function FileReadActivityRow({
   const rowIcon = showIcon ? step.icon : undefined;
   const RowIcon = rowIcon;
   const errorText = failed ? toolResultText(undefined, result, t("chat.toolFailed")) : "";
-  const canExpandError = failed && Boolean(errorText.trim());
 
   const fileButton = target && iconInfo ? (
     <WorkspacePathContextMenu path={displayPath ?? target.rawPath} onOpen={navigate}>
@@ -196,17 +191,9 @@ export function FileReadActivityRow({
     </WorkspacePathContextMenu>
   ) : null;
 
-  const actionNode = canExpandError ? (
-    <CollapsibleTrigger
-      title={displayPath ? `${displayStatusLabel} ${displayPath}` : displayStatusLabel}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-md py-0.5 text-[13px] font-medium text-foreground/60 transition-colors hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring bg-transparent"
-    >
-      {RowIcon && <RowIcon className="size-3.5 shrink-0 opacity-60" />}
-      <ShimmerLabel active={glowing} className="relative inline-block">{displayStatusLabel}</ShimmerLabel>
-    </CollapsibleTrigger>
-  ) : (
+  const actionNode = (
     <span
-      title={displayPath ? `${displayStatusLabel} ${displayPath}` : displayStatusLabel}
+      title={[displayStatusLabel, displayPath, errorText].filter(Boolean).join(" ")}
       className="inline-flex shrink-0 items-center gap-1.5 py-0.5 text-[13px] font-medium text-foreground/60"
     >
       {RowIcon && <RowIcon className="size-3.5 shrink-0 opacity-60" />}
@@ -214,7 +201,7 @@ export function FileReadActivityRow({
     </span>
   );
 
-  const row = (
+  return (
     <div
       data-slot="file-read-activity"
       data-status={cancelled ? "cancelled" : failed ? "failed" : waiting ? "waiting" : status === "queued" || status === "generating" ? "pending" : running ? "running" : "success"}
@@ -228,20 +215,5 @@ export function FileReadActivityRow({
         </span>
       )}
     </div>
-  );
-
-  if (!canExpandError) return row;
-
-  return (
-    <Collapsible open={errorOpen} onOpenChange={setErrorOpen} className="min-w-0 w-full max-w-full flex-1">
-      {row}
-      <MeasuredCollapse open={errorOpen} className="outline-none" unmountOnClose>
-        <div data-slot="tool-result-panel" className="mt-1.5 overflow-hidden rounded-lg border border-border/40 bg-muted/20 dark:bg-muted/10 shadow-xs">
-          <FadeScroll className={`${detailViewport} p-2.5`}>
-            <span className="px-1 py-1 text-xs text-foreground/70">{errorText}</span>
-          </FadeScroll>
-        </div>
-      </MeasuredCollapse>
-    </Collapsible>
   );
 }

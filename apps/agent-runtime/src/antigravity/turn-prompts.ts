@@ -3,8 +3,6 @@ import { AcpRpcError } from "./acp-client.js";
 type PromptBlocks = Array<Record<string, unknown>>;
 type PromptResult = { stopReason?: string; usage?: Record<string, unknown> };
 
-const textBlocks = (text: string): PromptBlocks => [{ type: "text", text }];
-
 /** agy bills each prompt separately; a turn costs the sum of its prompts. */
 function addUsage(total: Record<string, unknown> | undefined, next: Record<string, unknown> | undefined) {
   if (!total || !next) return next ?? total;
@@ -22,7 +20,7 @@ function addUsage(total: Record<string, unknown> | undefined, next: Record<strin
  */
 export class TurnPrompts {
   private readonly sent: Array<Promise<PromptResult | Error | undefined>> = [];
-  private readonly held: string[] = [];
+  private readonly held: PromptBlocks[] = [];
   private open = 0;
   private started = false;
 
@@ -37,14 +35,14 @@ export class TurnPrompts {
   }
 
   /** Add a message to the running work. Held until that work ends while agy cannot take it. */
-  steer(message: string, waitingForAnswer: boolean): void {
-    if (!this.started || waitingForAnswer) this.held.push(message);
-    else this.push(textBlocks(message), message);
+  steer(blocks: PromptBlocks, waitingForAnswer: boolean): void {
+    if (!this.started || waitingForAnswer) this.held.push(blocks);
+    else this.push(blocks, true);
   }
 
   /** The messages agy could not take earlier, as the next prompt. */
   takeHeld(): PromptBlocks | undefined {
-    return this.held.length ? textBlocks(this.held.splice(0).join("\n\n")) : undefined;
+    return this.held.length ? this.held.splice(0).flatMap((blocks, i) => i ? [{ type: "text", text: "\n\n" }, ...blocks] : blocks) : undefined;
   }
 
   /** Waits for every prompt sent, including those steered in meanwhile; the last one ends the work. */
@@ -58,14 +56,14 @@ export class TurnPrompts {
     return last;
   }
 
-  private push(blocks: PromptBlocks, steered?: string): void {
+  private push(blocks: PromptBlocks, steered = false): void {
     this.open++;
     this.sent.push(this.request(blocks).then(
       (result) => { this.open--; return result; },
       (error: unknown) => {
         this.open--;
         // Refused while the earlier prompt keeps running, e.g. agy waits for a permission answer.
-        if (steered !== undefined && this.open && error instanceof AcpRpcError) { this.held.push(steered); return undefined; }
+        if (steered && this.open && error instanceof AcpRpcError) { this.held.push(blocks); return undefined; }
         return error instanceof Error ? error : new Error(String(error));
       },
     ));

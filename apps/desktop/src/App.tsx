@@ -159,13 +159,13 @@ function useQoneRuntime(pendingRun: { current: PendingRun | null }) {
       });
       return true;
     },
-    send: (message, queueItemId, attachments) => { const prompt = extractComposerPrompt(message); const sent = runAgent(prompt.text, undefined, attachments, queueItemId, prompt.goal, currentSessionId, prompt.quote, undefined, messageServerIds(message)); if (sent && prompt.text.trim()) addComposerHistory(currentSessionId, prompt.text); return sent; },
-    steer: (message, queueItemId, attachments, targetRunId) => {
+    send: (message, queueItemId, attachments, declineSecretId) => { const prompt = extractComposerPrompt(message); const sent = runAgent(prompt.text, undefined, attachments, queueItemId, prompt.goal, currentSessionId, prompt.quote, undefined, messageServerIds(message), declineSecretId); if (sent && prompt.text.trim()) addComposerHistory(currentSessionId, prompt.text); return sent; },
+    steer: (message, queueItemId, attachments, targetRunId, declineSecretId) => {
       const state = sessionStore(useStore, currentSessionId).getState();
       if (!targetRunId || state.activeRunId !== targetRunId || !state.running) return Promise.resolve(false);
       const prompt = extractComposerPrompt(message);
       if (prompt.text.trim()) addComposerHistory(currentSessionId, prompt.text);
-      return steerAgent({ sessionId: currentSessionId, runId: targetRunId, queueItemId, message: prompt.text, attachments, quote: prompt.quote });
+      return steerAgent({ sessionId: currentSessionId, runId: targetRunId, queueItemId, declineSecretId, message: prompt.text, attachments, quote: prompt.quote });
     },
     sync: (items) => { void useStore.getState().send({ type: "queue.sync", requestId: crypto.randomUUID(), sessionId: currentSessionId, items }); },
     onError: (message) => useStore.setState({ lastError: message }),

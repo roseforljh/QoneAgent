@@ -1,6 +1,7 @@
 import { limitPreviewText, toolFileChanges, TOOL_PREVIEW_TEXT_LIMIT } from "@qone/protocol";
 import { getLanguageSetting, resolveLocale, translate, translateCurrent, type Locale } from "../../localization";
-import { diffLines, parsePatch, formatPatch } from "diff";
+import { parsePatch, formatPatch } from "diff";
+import { lineDiffStats } from "../../lib/line-diff-stats";
 import { contentFingerprint } from "../../lib/content-fingerprint";
 import { commandForTool } from "./tool-action-summary";
 import { isCommandTool } from "./tool-activity-category";
@@ -339,7 +340,7 @@ const diffStatsCache = new Map<string, { added: number; removed: number }>();
 const diffStatsByRef = new WeakMap<ToolPresentation, { file: string; added: number; removed: number }>();
 
 /** Use the same ordered line diff as Diff Viewer, not a line multiset. */
-export function toolDiffStats(presentation: ToolPresentation): { file: string; added: number; removed: number } | undefined {
+export function toolDiffStats(presentation: ToolPresentation, cacheOnly = false): { file: string; added: number; removed: number } | undefined {
   if (presentation.kind !== "diff") return undefined;
   const byRef = diffStatsByRef.get(presentation);
   if (byRef) return byRef;
@@ -379,7 +380,7 @@ export function toolDiffStats(presentation: ToolPresentation): { file: string; a
     diffStatsByRef.set(presentation, empty);
     return empty;
   }
-  const key = `c:${contentFingerprint(oldContent)}\0${contentFingerprint(newContent)}`;
+  const key = lineDiffKey(oldContent, newContent);
   const cached = diffStatsCache.get(key);
   if (cached) {
     diffStatsCache.delete(key);
@@ -388,20 +389,24 @@ export function toolDiffStats(presentation: ToolPresentation): { file: string; a
     diffStatsByRef.set(presentation, hit);
     return hit;
   }
-  let added = 0;
-  let removed = 0;
-  for (const change of diffLines(oldContent, newContent)) {
-    if (change.added) added += change.count;
-    else if (change.removed) removed += change.count;
-  }
+  if (cacheOnly) return undefined;
+  const counts = lineDiffStats(oldContent, newContent);
+  cacheLineDiffStats(key, counts);
+  const computed = { file, ...counts };
+  diffStatsByRef.set(presentation, computed);
+  return computed;
+}
+
+export function lineDiffKey(before: string, after: string) {
+  return `c:${contentFingerprint(before)}\0${contentFingerprint(after)}`;
+}
+
+export function cacheLineDiffStats(key: string, counts: ReturnType<typeof lineDiffStats>) {
   if (diffStatsCache.size >= MAX_DIFF_STATS_CACHE) {
     const oldest = diffStatsCache.keys().next().value;
     if (oldest !== undefined) diffStatsCache.delete(oldest);
   }
-  diffStatsCache.set(key, { added, removed });
-  const computed = { file, added, removed };
-  diffStatsByRef.set(presentation, computed);
-  return computed;
+  diffStatsCache.set(key, counts);
 }
 
 export function toolPresentationSummary(presentation: ToolPresentation, locale: Locale = resolveLocale(getLanguageSetting())): string {

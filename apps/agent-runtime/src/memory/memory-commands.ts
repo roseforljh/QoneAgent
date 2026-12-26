@@ -28,7 +28,7 @@ export async function handleMemoryCommand(cmd: MemoryCommand, services: ReturnTy
         else delete prefs["memory.thinking"];
         return prefs;
       });
-      if (refresh) services.localLlm.refreshWarmModel();
+      if (refresh) services.localLlm.refreshWarmModel(cmd.modelId ?? undefined);
     } else if (cmd.type === "memory.note.save") {
       const workspace = cmd.preference?.workspaceId;
       if (workspace && !services.workspaceRepo.get(workspace)) throw runtimeError("memory.workspace_unavailable");

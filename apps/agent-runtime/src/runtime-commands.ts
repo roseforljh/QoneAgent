@@ -762,7 +762,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.queueRepo.remove(cmd.sessionId, cmd.queueItemId);
         services.sendQueue(cmd.sessionId);
       }
-      // requestId lets the client bind this run to its own turn, never to a concurrent system turn.
+      if (cmd.declineSecretId) services.elicitations.declineSecret(cmd.sessionId, cmd.declineSecretId);
       services.emit("agent.started", { runId: run.id, requestId: cmd.requestId }, cmd.sessionId, run.id);
 
       Promise.resolve()
@@ -865,8 +865,6 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
     }
 
     case "agent.steer": {
-      // Queue identity is the idempotency key, including when delivery won
-      // the race against acknowledgement or a duplicate IPC request arrives.
       const delivered = () => services.messageRepo.hasUserMessage(cmd.sessionId, cmd.queueItemId);
       if (delivered() || services.pendingSteers.get(cmd.sessionId)?.some((item) => item.queueItemId === cmd.queueItemId)) {
         services.send({ type: "pong", requestId: cmd.requestId });
@@ -886,6 +884,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       const steers = services.pendingSteers.get(cmd.sessionId) ?? [];
       steers.push(pending);
       services.pendingSteers.set(cmd.sessionId, steers);
+      const confirmsDelivery = services.adapter.confirmsQueuedInput(cmd.runId);
       let accepted = false;
       try {
         accepted = await services.adapter.sendToSession(cmd.sessionId, composerRuntimePrompt(cmd.message).text, "steer", cmd.attachments, cmd.runId);
@@ -899,8 +898,9 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "error", requestId: cmd.requestId, message: runtimeText("index.pi_is_not_accepting_steering_messages") });
         return true;
       }
-      // Acceptance only queues the steer inside Pi. The user turn enters the
-      // transcript when Pi emits its message_end event.
+      if (accepted && !confirmsDelivery && !delivered()) services.deliverSteer(cmd.sessionId, cmd.runId);
+      // Pi consumes this steer only after the waiting tool returns.
+      if (cmd.declineSecretId) services.elicitations.declineSecret(cmd.sessionId, cmd.declineSecretId);
       const steeredGoal = services.goalRepo.getBySession(cmd.sessionId);
       if (steeredGoal && (steeredGoal.status === "blocked" || (steeredGoal.status === "active" && steeredGoal.waitingReason))) {
         const timer = services.goalContinuationTimers.get(cmd.sessionId);

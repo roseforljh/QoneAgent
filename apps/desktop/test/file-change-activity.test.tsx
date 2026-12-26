@@ -47,7 +47,7 @@ test("partially applied batch edit keeps written files' evidence apart from the 
 });
 
 test("successful deletion keeps path actions and diff disclosure without opening the removed file", () => {
-  const activity = { path: "src/removed.ts", changeKind: "deleted" as const };
+  const activity = toolFileActivities("edit", { details: { fileChanges: [{ path: "src/removed.ts", oldContent: "before", newContent: null }] } }, {}, "success")[0]!;
   const deleted = renderToStaticMarkup(<FileChangeActivityRow activity={activity} onOpenFile={() => {}} />);
   expect(deleted).not.toContain('data-slot="tool-target-link"');
   expect(deleted).toContain("data-workspace-path-context-menu-trigger");
@@ -77,6 +77,7 @@ test("live edit and write stream colored rolling line counts while coding", () =
     "generating",
   );
   const editHtml = renderToStaticMarkup(<FileChangeActivityRow activity={liveEdit[0]!} status="generating" onOpenFile={() => {}} />);
+  expect(editHtml).not.toContain("aria-expanded");
   expect(editHtml).toContain('data-slot="change-counts"');
   expect(editHtml).toContain('data-live="true"');
   expect(editHtml).toContain('aria-label="+3"');

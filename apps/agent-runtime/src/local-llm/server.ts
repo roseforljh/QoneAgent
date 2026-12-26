@@ -5,10 +5,11 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { LocalLlmSpec } from "@qone/protocol";
+import { LOCAL_LLM_PROVIDER_ID, type LocalLlmSpec } from "@qone/protocol";
 import { runtimeError } from "../runtime-localization.js";
 import { ensureEngine, selectEngineVariant } from "./engine.js";
 import { installedModels, localRoot, weightPath } from "./weights.js";
+import { loadingPriority, loadProbe, quietMs } from "./load-policy.js";
 
 const host = "127.0.0.1";
 const idleMs = 5 * 60_000;
@@ -75,6 +76,7 @@ class ModelProcess extends EventTarget {
   private async start() {
     try {
       const signal = this.controller.signal;
+      const quiet = loadProbe(this.model);
       const exe = await ensureEngine(localRoot(), signal, () => {}, { allowDownload: false });
       await previousExit;
       signal.throwIfAborted();
@@ -90,8 +92,8 @@ class ModelProcess extends EventTarget {
         cwd: path.dirname(exe), env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
       });
       previousExit = new Promise<void>(resolve => child.once("close", () => resolve()));
-      // 加载与 warmup 阶段降到 BelowNormal，避免抢占 UI 与语音线程。
-      setProcessPriority(child.pid, lowPriority);
+      const priority = loadingPriority(child.pid);
+      child.once("close", () => priority.close());
       let detail = "";
       // Only retain startup diagnostics. Do not keep prompt or generation logs in memory.
       const capture = (chunk: Buffer) => { detail = (detail + chunk.toString()).slice(-600); };
@@ -109,6 +111,7 @@ class ModelProcess extends EventTarget {
       const deadline = Date.now() + readyTimeoutMs;
       while (Date.now() < deadline && child.exitCode === null && !child.signalCode && child.pid) {
         signal.throwIfAborted();
+        priority.update(quiet() && !desktopBusy());
         const response = await fetch(`${baseUrl}/models`, {
           headers: { Authorization: `Bearer ${this.key}` }, redirect: "error",
           signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
@@ -121,7 +124,7 @@ class ModelProcess extends EventTarget {
             signal.throwIfAborted();
             this.isReady = true;
             if (current === this) {
-              if (this.users > 0) setProcessPriority(child.pid, normalPriority);
+              priority.finish(this.users > 0);
               onChange();
             }
             return baseUrl;
@@ -143,6 +146,41 @@ let warmId: string | undefined;
 let warmEpoch = 0;
 let warmWait: AbortController | undefined;
 let onChange = () => {};
+let desktopBusy = () => false;
+let pendingWarm: ReturnType<typeof setTimeout> | undefined;
+let unload = new AbortController();
+
+// One deferred selection. Never replace a resident cache or interrupt real work for speculation.
+function warmWhenIdle(target: LocalLlmSpec, epoch: number) {
+  const quiet = loadProbe(target);
+  const check = () => {
+    if (epoch !== warmEpoch || current) return;
+    if (!quiet() || desktopBusy()) {
+      pendingWarm = setTimeout(check, quietMs).unref();
+      return;
+    }
+    void setWarmModel(target.id).catch(() => {});
+  };
+  pendingWarm = setTimeout(check, quietMs).unref();
+}
+
+/** Actual title/memory jobs may run on battery or a busy machine, but give the UI
+ * a chance to settle first. Never delay a chat, dictation or an already loaded model. */
+export async function waitForBackgroundLoad(id: string, signal: AbortSignal) {
+  if (current?.model.id === id) return;
+  const model = installedModels().find(item => item.id === id);
+  if (!model) return;
+  const quiet = loadProbe(model);
+  const pending = AbortSignal.any([signal, unload.signal]);
+  const deadline = performance.now() + quietMs;
+  let interval = readyPollMs;
+  do {
+    await delay(interval, undefined, { signal: pending, ref: false });
+    pending.throwIfAborted();
+    if (current?.model.id === id || (quiet() && !desktopBusy())) return;
+    interval = Math.min(interval * 2, deadline - performance.now());
+  } while (interval > 0);
+}
 
 function scheduleIdle(server: ModelProcess) {
   clearTimeout(server.idle);
@@ -153,7 +191,7 @@ function scheduleIdle(server: ModelProcess) {
       terminateServer(server, false);
       // A temporary task used different weights. Restore the selected model only after the
       // temporary model's normal idle interval, not between consecutive background requests.
-      if (warmId) void setWarmModel(warmId).catch(() => {});
+      if (warmId) void setWarmModel(warmId, "on-demand").catch(() => {});
     }, idleMs).unref();
   }
 }
@@ -171,7 +209,10 @@ function terminateServer(server: ModelProcess, force: boolean) {
   server.dispatchEvent(new Event("idle"));
 }
 
-export function onLocalServerChange(callback: () => void) { onChange = callback; }
+export function onLocalServerChange(callback: () => void, busy = () => false) {
+  onChange = callback;
+  desktopBusy = busy;
+}
 /** 当前进程启动中尚未就绪的模型短 id。 */
 export function loadingModel() { return current && !current.isReady ? current.model.id : undefined; }
 /** 当前进程已就绪可用的模型短 id。 */
@@ -181,6 +222,9 @@ export function runningModel() { return current?.isReady ? current.model.id : un
 export function stopLocalServer(force = false) {
   if (current?.users && !force) throw runtimeError("localLlm.busy");
   warmId = undefined;
+  unload.abort();
+  unload = new AbortController();
+  clearTimeout(pendingWarm);
   warmEpoch++;
   warmWait?.abort();
   warmWait = undefined;
@@ -191,8 +235,9 @@ export function stopLocalServer(force = false) {
  * 设置希望保持驻留的单个已安装本地模型短 id，传入空值释放先前预热模型。
  * 忙时不打断正在使用的请求也不抢切，等待空闲后再切换；取消或被新预热覆盖时静默返回。
  */
-export async function setWarmModel(id?: string): Promise<void> {
+export async function setWarmModel(id?: string, mode: "eager" | "on-demand" = "eager"): Promise<void> {
   const epoch = ++warmEpoch;
+  clearTimeout(pendingWarm);
   warmWait?.abort();
   warmWait = undefined;
   const target = id ? installedModels().find(m => m.id === id) : undefined;
@@ -201,6 +246,12 @@ export async function setWarmModel(id?: string): Promise<void> {
   if (!target) {
     if (current && current.users === 0) terminateServer(current, false);
     else if (current) scheduleIdle(current);
+    return;
+  }
+
+  if (mode === "on-demand") {
+    if (current) scheduleIdle(current);
+    else warmWhenIdle(target, epoch);
     return;
   }
 
@@ -243,6 +294,11 @@ export async function setWarmModel(id?: string): Promise<void> {
   }
 }
 
+/** Give proofreading a head start during recording, never overriding chat or a manual unload. */
+export async function warmForDictation(modelId: string | null | undefined) {
+  if (!current && warmId && modelId === `${LOCAL_LLM_PROVIDER_ID}/${warmId}`) await setWarmModel(warmId);
+}
+
 /** A single resident model; simultaneous requests share its startup and queue in llama.cpp. */
 export async function withLocalServer<T>(id: string, signal: AbortSignal | undefined, run: (baseUrl: string, apiKey: string) => Promise<T>) {
   // Chat and background tasks can select different weights. Do not unload a model mid-request.
@@ -274,7 +330,7 @@ export async function withLocalServer<T>(id: string, signal: AbortSignal | undef
   } finally {
     if (cancel) signal?.removeEventListener("abort", cancel);
     if (--server.users === 0) {
-      setProcessPriority(server.child?.pid, lowPriority);
+      if (server.isReady && current === server) setProcessPriority(server.child?.pid, lowPriority);
       server.dispatchEvent(new Event("idle"));
       if (current === server) {
         // 驻留模型不因临时请求取消而中断预热；仅在启动失败或非驻留未就绪时回收。

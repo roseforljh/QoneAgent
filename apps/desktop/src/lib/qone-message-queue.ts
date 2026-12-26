@@ -7,10 +7,10 @@ import {
   type QuoteInfo,
 } from "@assistant-ui/react";
 import type { MessageAttachmentInfo, QueueItemInfo } from "@qone/protocol";
-import { sameUserInput } from "@qone/protocol";
+import { composerRuntimePrompt, parseMcpCommand, sameUserInput } from "@qone/protocol";
 import { attachmentsFromMessageInfo, fileFromDataUrl, serializeMessageAttachments } from "./message-attachments";
 import { messageQuote, withMessageQuote } from "./message-quote";
-import { withGoalDirective } from "./composer-prompt";
+import { extractComposerPrompt, withGoalDirective } from "./composer-prompt";
 import { pruneComposerGoalModes } from "./composer-goal-mode";
 import { pruneComposerQuotes } from "./composer-quotes";
 
@@ -26,8 +26,8 @@ type QueueCallbacks = {
   editPending?: (message: AppendMessage) => boolean;
   isDuplicate?: (message: AppendMessage, attachments: MessageAttachmentInfo[]) => boolean;
   /** false restores the input; true waits for runtime acknowledgement; void accepts immediately. */
-  send: (message: AppendMessage, queueItemId: string, attachments: MessageAttachmentInfo[]) => boolean | void;
-  steer: (message: AppendMessage, queueItemId: string, attachments: MessageAttachmentInfo[], targetRunId?: string) => Promise<boolean | undefined>;
+  send: (message: AppendMessage, queueItemId: string, attachments: MessageAttachmentInfo[], declineSecretId?: string) => boolean | void;
+  steer: (message: AppendMessage, queueItemId: string, attachments: MessageAttachmentInfo[], targetRunId?: string, declineSecretId?: string) => Promise<boolean | undefined>;
   sync: (items: QueueItemInfo[]) => void;
   onError?: (message: string) => void;
 };
@@ -129,6 +129,15 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
   let steerTail = Promise.resolve();
   const serializedMessages = new WeakMap<AppendMessage, Promise<MessageAttachmentInfo[]>>();
   const mergedMessages = new WeakSet<AppendMessage>();
+  // Bind only a fresh composer submission to the prompt visible at send time, never a restored queue item.
+  const secretReplies = new WeakMap<AppendMessage, string>();
+  const replyTarget = (message: AppendMessage) => {
+    const custom = message.runConfig?.custom;
+    if (typeof custom?.declineSecretId !== "string" || custom.secretSessionId !== callbacks.sessionId || custom.secretRunId !== callbacks.getActiveRunId?.()) return;
+    const prompt = extractComposerPrompt(message);
+    if (prompt.goal || parseMcpCommand(composerRuntimePrompt(prompt.text).text)) return;
+    return custom.declineSecretId;
+  };
   const serialize = (message: AppendMessage) => {
     let result = serializedMessages.get(message);
     if (!result) {
@@ -226,7 +235,7 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
         }
         pendingSends.set(queueItemId, { message, files: serialized, time });
         hold(`send:${queueItemId}`);
-        const accepted = callbacks.send(message, queueItemId, serialized);
+        const accepted = callbacks.send(message, queueItemId, serialized, secretReplies.get(message));
         if (accepted === false) { settleSend(queueItemId, false, true); return; }
         if (accepted !== true) settleSend(queueItemId, true);
         if (callbacks.isRunning()) controller.notifyBusy();
@@ -358,19 +367,24 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
       const quote = messageQuote(message) ?? callbacks.consumeQuote?.();
       message = { ...message, metadata: { ...message.metadata, custom: { ...message.metadata?.custom, ...(quote ? { quote } : {}), serverIds: [...(callbacks.getServerIds?.() ?? messageServerIds(message) ?? [])] } } };
       if (callbacks.editPending?.(message)) return;
+      const target = replyTarget(message);
+      const inFlight = target && [...messages].find(([id, input]) => secretReplies.get(input) === target && (steeringIds.has(id) || holdReasons.has(`prepare:${id}`)));
+      const secretId = inFlight ? undefined : target;
+      if (secretId) secretReplies.set(message, secretId);
       const tail = controller.adapter.items.at(-1) ?? controller.adapter.steerItems.at(-1);
-      const previous = tail ? messages.get(tail.id) : dispatchingMessage;
+      const previous = inFlight ? inFlight[1] : secretId ? undefined : tail ? messages.get(tail.id) : dispatchingMessage;
       const previousDispatching = !tail && Boolean(dispatchingMessage);
       if (!message.attachments?.length && (previous
         ? !previous.attachments?.length && sameMessage(previous, [], message, [])
-        : callbacks.isDuplicate?.(message, []))) return;
+        : !secretId && callbacks.isDuplicate?.(message, []))) return;
       // Map the new item before releasing a stopped/refused queue.
       hold("mapping");
       const wasRunning = callbacks.isRunning();
+      const targetRunId = secretId && wasRunning ? callbacks.getActiveRunId?.() : undefined;
       if (wasRunning) controller.notifyBusy();
       try {
         // After a stop, the new input is sent first; older queued items follow it.
-        const sendFirst = holdReasons.has("stopped");
+        const sendFirst = holdReasons.has("stopped") || (secretId && !wasRunning);
         resumeAfterStop();
         const before = controller.adapter.items;
         controller.adapter.enqueue(message);
@@ -393,14 +407,16 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
             const previousPending = previous && (previousDispatching || mergedMessages.has(previous) || [...messages.values()].includes(previous));
             if (previousPending && previousFiles
               ? sameMessage(previous, previousFiles, message, serialized)
-              : !tail && callbacks.isDuplicate?.(message, serialized)) {
+              : !secretId && !tail && callbacks.isDuplicate?.(message, serialized)) {
               mergedMessages.add(message);
               if (messages.get(localId) === message) adapter.remove(localId);
               return;
             }
             if (messages.get(localId) !== message) return;
             attachments.set(localId, serialized);
-            persist();
+            if (targetRunId && callbacks.getActiveRunId?.() === targetRunId && callbacks.isRunning()) {
+              adapter.move(localId, { lane: "steer", insertAfter: null });
+            } else persist();
           }).catch((error) => {
             if (messages.get(localId) === message) { invalidIds.add(localId); hold(`invalid:${localId}`); reportError(error); }
           }).finally(() => releaseHold(`prepare:${localId}`));
@@ -415,8 +431,7 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
     },
     steer(message: AppendMessage) {
       // assistant-ui may route a normal running submission through steer().
-      // Qone keeps that submission in FIFO; only the row's explicit Steer
-      // action calls move() and sends immediately.
+      // Both paths use the same rules for FIFO and replies to secret prompts.
       adapter.enqueue(message);
     },
     move(localId: string, placement: { lane?: "queue" | "steer"; insertAfter?: string | null; insertBefore?: string | null }) {
@@ -438,7 +453,7 @@ export function createQoneMessageQueue(callbacks: QueueCallbacks): QueueBundle {
           if (holdReasons.has("suspended") || steerAttempts.get(localId) !== attempt) return true;
           const serialized = await serialize(message);
           return !holdReasons.has("suspended") && steerAttempts.get(localId) === attempt
-            ? callbacks.steer(message, queueItemId, serialized, targetRunId) : true;
+            ? callbacks.steer(message, queueItemId, serialized, targetRunId, secretReplies.get(message)) : true;
         })
           .catch((error) => { if (steerAttempts.get(localId) === attempt) reportError(error); return false; })
           .then((accepted) => {

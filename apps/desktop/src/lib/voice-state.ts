@@ -158,7 +158,8 @@ export function requestVoiceStatus(): Promise<VoiceStatusInfo> {
 
 /** 开始录音时按需触发本地语音模型预热，避免程序空闲常驻内存。 */
 export function prewarmVoiceModel(): void {
-  if (!snapshot.status.config.local.enabled) return;
+  const { local, refine } = snapshot.status.config;
+  if (!local.enabled && !refine) return;
   void sendRuntime({ type: "voice.prewarm", requestId: crypto.randomUUID() });
 }
 

@@ -55,14 +55,18 @@ export function threadPhase(running: boolean, messages: readonly ThreadMessage[]
     // it must not end the scan before the reply's own text is seen.
     if (message.role === "user" && !message.metadata?.custom?.qoneAgentCommunication) break;
     if (message.role !== "assistant") continue;
+    let hasAnswer = false;
     for (const part of message.content) {
       if (part.type === "text" && part.text.trim()) {
         const phase = textPhaseFromParentId(part.parentId);
-        if (phase !== "commentary" && phase !== "pending") return "final_answer";
-        workStarted = true;
+        if (phase === "commentary" || phase === "pending") workStarted = true;
+        else hasAnswer = true;
       } else if (part.type === "reasoning" || part.type === "tool-call") workStarted = true;
-      else if (part.type === "image") return "final_answer";
+      else if (part.type === "image") hasAnswer = true;
+      // Keep following the open execution, including progress between tool calls.
+      if (workStarted && message.status?.type === "running") return "prework";
     }
+    if (hasAnswer) return "final_answer";
   }
   return workStarted ? "prework" : "idle";
 }

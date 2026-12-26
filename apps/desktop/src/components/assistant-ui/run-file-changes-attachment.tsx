@@ -4,7 +4,8 @@ import { useMemo } from "react";
 import { openWorkspaceFile, resolveFileReferencePath, workspaceRelativeFilePath } from "../../lib/workspace-file-navigation";
 import { RunFileChangesCard } from "./elements/run-file-tree";
 import { openRunChanges } from "../../lib/run-changes-navigation";
-import { collectRunFileChanges, isRunSummaryOwner } from "./run-file-changes";
+import { useRunFileChanges } from "./use-file-diff-counts";
+import { isRunSummaryOwner } from "./run-file-changes";
 import { createRunMessagesSelector, createRunToolsSelector, runById } from "../../lib/store-indexes";
 
 export function RunFileChangesAttachment({ messageId, runId }: { messageId: string; runId?: string }) {
@@ -17,7 +18,7 @@ export function RunFileChangesAttachment({ messageId, runId }: { messageId: stri
   const sessionId = useConversationStore((state) => state.currentSessionId);
   const workspace = useConversationStore(conversationWorkspace);
   const owner = isRunSummaryOwner(messageId, runId, messages, status, activeRunId);
-  const changes = useMemo(() => owner && runId ? collectRunFileChanges(runId, calls, messages) : undefined, [owner, runId, calls, messages]);
+  const changes = useRunFileChanges(owner ? runId : undefined, calls, messages);
   if (!changes?.nodes.length) return null;
 
   return <RunFileChangesCard key={runId} changes={changes}

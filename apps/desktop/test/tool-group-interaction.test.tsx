@@ -61,6 +61,7 @@ test("tool group shows the active command over narration and retains disclosure 
       id: "interactive-group", role: "assistant", status: running ? { type: "running" } : { type: "complete", reason: "stop" },
       content: [
         { type: "tool-call", toolName: "read", toolCallId: "source", args: { path: "src/source.ts" }, result: "done" },
+        { type: "tool-call", toolName: "edit", toolCallId: "changed", args: { path: "edited.ts" }, result: { details: { fileChanges: [{ path: "edited.ts", oldContent: "before", newContent: "after" }] } } },
         { type: "reasoning", text: narration },
         { type: "tool-call", toolName: "powershell", toolCallId: "command", args: { command }, ...(completed ? { result: "passed" } : {}) },
       ],
@@ -89,7 +90,8 @@ test("tool group shows the active command over narration and retains disclosure 
   expect(panel().textContent).toContain("bun test");
   expect(panel().textContent!.indexOf("source.ts")).toBeLessThan(panel().textContent!.indexOf("bun test"));
   expect(panel().querySelectorAll('[data-slot="file-read-activity"]')).toHaveLength(1);
-  expect(panel().querySelectorAll('[data-slot="tool-call"][data-state="closed"]')).toHaveLength(1);
+  expect(panel().querySelectorAll('[data-slot="file-change-activity"]')).toHaveLength(1);
+  expect(panel().querySelector('[data-slot="tool-call"]:last-child:not([data-status="success"]) [aria-expanded]')).toBeNull();
   command = "bun test regression";
   await render();
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
@@ -138,8 +140,7 @@ test("subagent creation becomes a one-click child link and follow-up calls keep 
     await act(async () => { root!.render(<Fixture />); });
     const disclosure = () => container.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!;
     const link = () => container.querySelector<HTMLButtonElement>('[data-slot="tool-target-link"]');
-    expect(disclosure().disabled).toBe(true);
-    await act(async () => { disclosure().click(); });
+    expect(disclosure()).toBeNull();
     expect(container.querySelector('[data-slot="tool-result-panel"]')).toBeNull();
     expect(link()).toBeNull();
 
@@ -159,7 +160,7 @@ test("subagent creation becomes a one-click child link and follow-up calls keep 
     expect(link()?.textContent).toContain(child.title);
     await act(async () => { link()!.click(); });
     expect(received).toHaveLength(2);
-    expect(disclosure().disabled).toBe(true);
+    expect(disclosure()).toBeNull();
     expect(container.querySelector('[data-slot="tool-result-panel"]')).toBeNull();
 
     failed = true;
@@ -204,8 +205,8 @@ test("project session lookups distinguish failures, blank list requests and link
   expect(failed!.textContent).toMatch(/查看其他会话失败|Check conversations failed/);
   expect(failed!.textContent).not.toMatch(/查看了会话|Checked conversation/);
   expect(failed!.textContent).not.toContain(reason);
-  await act(async () => { failed!.querySelector("button")!.click(); });
-  expect(failed!.textContent).toContain(reason);
+  expect(failed!.querySelector("button")).toBeNull();
+  expect(failed!.querySelector<HTMLElement>("[title]")?.title).toContain(reason);
   expect(list!.textContent).toMatch(/查看了项目里的其他会话|Checked other conversations in this project/);
   expect(read!.querySelector('[data-slot="tool-target-link"]')?.textContent).toBe("改测试");
 });
@@ -238,7 +239,7 @@ test("built-in browser tool calls render the same underlined target link and ope
     await act(async () => { root!.render(<Fixture />); });
     const disclosure = container.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!;
     const link = container.querySelector<HTMLButtonElement>('[data-slot="tool-target-link"]')!;
-    expect(disclosure.disabled).toBe(true);
+    expect(disclosure).toBeNull();
     expect(link).not.toBeNull();
     expect(link.textContent).toContain("console.zenlayer.com/calculator");
     await act(async () => { link.click(); });

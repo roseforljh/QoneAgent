@@ -192,12 +192,12 @@ export interface AgentState {
   selectSession: (id: string) => void;
   searchSessions: (query: string) => void;
   /** True when the input was handed to the runtime; false when it was refused locally. */
-  runAgent: (message: string, replaceFromMessageId?: string, attachments?: MessageAttachmentInfo[], queueItemId?: string, goal?: boolean, sessionId?: string, quote?: MessageQuoteInfo, continuation?: boolean, serverIds?: string[]) => boolean;
+  runAgent: (message: string, replaceFromMessageId?: string, attachments?: MessageAttachmentInfo[], queueItemId?: string, goal?: boolean, sessionId?: string, quote?: MessageQuoteInfo, continuation?: boolean, serverIds?: string[], declineSecretId?: string) => boolean;
   pauseGoal: (sessionId?: string) => void;
   resumeGoal: (sessionId?: string) => void;
   clearGoal: (sessionId?: string) => void;
   stopAgent: (sessionId?: string) => void;
-  steerAgent: (input: { sessionId: string; runId: string; queueItemId: string; message: string; attachments?: MessageAttachmentInfo[]; quote?: MessageQuoteInfo }) => Promise<boolean | undefined>;
+  steerAgent: (input: Omit<Extract<RuntimeCommand, { type: "agent.steer" }>, "type" | "requestId">) => Promise<boolean | undefined>;
   approve: (id: string, sessionId?: string) => void;
   reject: (id: string, sessionId?: string) => void;
   setPermission: (rule: Omit<PermissionRuleInfo, "updatedAt">) => void;
@@ -658,7 +658,7 @@ export const useStore = create<AgentState>((set, get, api) => {
     });
   },
 
-  runAgent: (message, replaceFromMessageId, attachments, queueItemId, goal, sessionId, quote, continuation, serverIds) => {
+  runAgent: (message, replaceFromMessageId, attachments, queueItemId, goal, sessionId, quote, continuation, serverIds, declineSecretId) => {
     const { getState: get, setState: set } = sessionStore(useStore, sessionId);
     const runtimeText = composerRuntimePrompt(message).text;
     const mcpCommand = parseMcpCommand(runtimeText);
@@ -737,7 +737,7 @@ export const useStore = create<AgentState>((set, get, api) => {
     const dispatchRun = () => {
       get().send(goal
         ? { type: "goal.start", requestId, sessionId: sid, objective: message, queueItemId, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, model, permissionMode, thinking, serverIds }
-        : { type: "agent.run", requestId, sessionId: sid, message, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, queueItemId, model, permissionMode, thinking, serverIds, mcpServerId: mcpCommand?.serverId, continuation });
+        : { type: "agent.run", requestId, sessionId: sid, message, attachments, quote, messageId, replaceFromMessageId: persistedReplaceId, queueItemId, model, permissionMode, thinking, serverIds, mcpServerId: mcpCommand?.serverId, continuation, declineSecretId });
       if (shouldGenerateTitle) {
         const titleRequestId = rid();
         pendingTitleRequests.set(titleRequestId, sid);
@@ -790,14 +790,14 @@ export const useStore = create<AgentState>((set, get, api) => {
   resumeGoal: (sessionId = get().currentSessionId) => { if (sessionId) void get().send({ type: "goal.resume", requestId: rid(), sessionId, ...currentRunOptions(sessionStore(useStore, sessionId).getState(), sessionId) }); },
   clearGoal: (sessionId = get().currentSessionId) => { if (sessionId) void get().send({ type: "goal.clear", requestId: rid(), sessionId }); },
 
-  steerAgent: async ({ sessionId, runId, queueItemId, message, attachments, quote }) => {
+  steerAgent: async (input) => {
     const requestId = rid();
     return new Promise<boolean | undefined>((resolve) => {
       const timer = setTimeout(() => { steerRequests.delete(requestId); resolve(undefined); }, 15_000);
       steerRequests.set(requestId, {
         resolve: (accepted) => { clearTimeout(timer); steerRequests.delete(requestId); resolve(accepted); },
       });
-      get().send({ type: "agent.steer", requestId, sessionId, runId, queueItemId, message, attachments, quote }).then((sent) => {
+      get().send({ ...input, type: "agent.steer", requestId }).then((sent) => {
         if (!sent) steerRequests.get(requestId)?.resolve(false);
       });
     });

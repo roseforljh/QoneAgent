@@ -276,10 +276,13 @@ export class AntigravityAcpRuntime {
   }
 
   /** 在活动会话运行期间直接向 ACP 发送补充提示（ACP 原生支持 steering），回合会等它处理完才结束。 */
-  async steer(sessionId: string, message: string): Promise<boolean> {
+  async steer(sessionId: string, message: string, attachments?: MessageAttachmentInfo[]): Promise<boolean> {
     const slot = this.sessions.get(sessionId);
-    if (!slot?.activeTurn || !slot.client.isAlive) return false;
-    slot.activeTurn.prompts.steer(message, Boolean(this.pendingApprovalsBySession.get(sessionId)?.size));
+    const turn = slot?.activeTurn;
+    if (!slot || !turn || !slot.client.isAlive) return false;
+    const blocks = attachments?.length ? await buildPromptBlocks(message, attachments, Boolean(slot.client.capabilities?.promptCapabilities?.image)) : [{ type: "text", text: message }];
+    if (slot.activeTurn !== turn || turn.abortController.signal.aborted || !slot.client.isAlive) return false;
+    turn.prompts.steer(blocks, Boolean(this.pendingApprovalsBySession.get(sessionId)?.size));
     return true;
   }
 

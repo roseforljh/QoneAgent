@@ -54,12 +54,12 @@ export function useSideConversationRuntime(sessionId: string) {
     if (connected && state.queueLoadedSessionId !== sessionId) loadSideConversation(sessionId);
   }, [sessionId, connected, state.queueLoadedSessionId]);
   const owner = useMemo(() => sessionStore(useStore, sessionId), [sessionId]);
-  const submit = (message: AppendMessage, queueItemId: string | undefined, attachments: Awaited<ReturnType<typeof serializeMessageAttachments>>, fromComposer = false) => {
+  const submit = (message: AppendMessage, queueItemId: string | undefined, attachments: Awaited<ReturnType<typeof serializeMessageAttachments>>, fromComposer = false, declineSecretId?: string) => {
     const goalMode = fromComposer ? getComposerGoalMode(sessionId) : false;
     const composerQuote = fromComposer ? mergeComposerQuotes(getComposerQuotes(sessionId)) : undefined;
     const prompt = extractComposerPrompt(message, { goalMode, quote: composerQuote });
     if (prompt.goal && !prompt.text.trim()) return false;
-    const sent = useStore.getState().runAgent(prompt.text, undefined, attachments, queueItemId, prompt.goal, sessionId, prompt.quote, undefined, messageServerIds(message));
+    const sent = useStore.getState().runAgent(prompt.text, undefined, attachments, queueItemId, prompt.goal, sessionId, prompt.quote, undefined, messageServerIds(message), declineSecretId);
     if (sent && fromComposer) {
       clearComposerGoalMode(sessionId);
       clearComposerQuotes(sessionId);
@@ -97,12 +97,12 @@ export function useSideConversationRuntime(sessionId: string) {
       });
       return true;
     },
-    send: (message, id, attachments) => submit(message, id, attachments),
-    steer: (message, queueItemId, attachments, runId) => {
+    send: (message, id, attachments, declineSecretId) => submit(message, id, attachments, false, declineSecretId),
+    steer: (message, queueItemId, attachments, runId, declineSecretId) => {
       if (!runId || !owner.getState().running || owner.getState().activeRunId !== runId) return Promise.resolve(false);
       const prompt = extractComposerPrompt(message);
       if (prompt.text.trim()) addComposerHistory(sessionId, prompt.text);
-      return useStore.getState().steerAgent({ sessionId, runId, queueItemId, message: prompt.text, attachments, quote: prompt.quote });
+      return useStore.getState().steerAgent({ sessionId, runId, queueItemId, declineSecretId, message: prompt.text, attachments, quote: prompt.quote });
     },
     sync: (items) => { void useStore.getState().send({ type: "queue.sync", requestId: crypto.randomUUID(), sessionId, items }); },
     onError: (message) => useStore.setState({ lastError: message }),

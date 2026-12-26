@@ -25,10 +25,15 @@ test.each(["session", "servers"] as const)("右侧栏每个会话的 %s 标签�
     openTabs: [{ id: "tab-a", view }],
     activeTabId: "tab-a",
     collapsed: false,
+    width: 560,
   }));
+  const other = dockScopeKey("session-b", "workspace-1");
+  first.getState().update(other, { sessionId: "session-b", workspaceId: "workspace-1" }, scope => ({ ...scope, width: 720 }));
 
   const restored = createDockStateStore(storage);
   await restored.persist.rehydrate();
   expect(restored.getState().scopes[key]).toMatchObject({ collapsed: false, activeTabId: "tab-a", openTabs: [{ id: "tab-a", view }] });
-  expect(restored.getState().scopes[dockScopeKey("session-b", "workspace-1")]).toBeUndefined();
+  expect(restored.getState().scopes[key]?.width).toBe(560);
+  expect(restored.getState().scopes[other]?.width).toBe(720);
+  expect(restored.getState().scopes[other]?.openTabs).toEqual([]);
 });

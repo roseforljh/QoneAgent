@@ -189,11 +189,11 @@ test("reasoning and a failed command keep separate reads ordered with specific t
     { type: "tool-call", toolName: "read", toolCallId: "after-failure", args: { path: "src/session-timeline.tsx" }, result: "done" },
   ]} />);
   const titles = [...html.matchAll(/<button[^>]+title="([^"]+)"/g)].map((match) => match[1]);
-  expect(titles).toHaveLength(4);
+  expect(titles).toHaveLength(3);
   expect(titles[0]).toBe("src/tool-group-summary.ts");
   expect(titles[1]).toBe("src/tool-action-summary.ts");
-  expect(titles[2]).toMatch(/^(?:运行失败|Run failed) bun test$/);
-  expect(titles[3]).toBe("src/session-timeline.tsx");
+  expect(html).toMatch(/title="(?:运行失败|Run failed) bun test · failed"/);
+  expect(titles[2]).toBe("src/session-timeline.tsx");
   expect(html).toContain('data-status="failed"');
   expect(html).not.toMatch(/读取了文件|已读取文件|Read files/);
 });
@@ -207,6 +207,7 @@ test("single search and directory listing use their own action labels", () => {
       { type: "tool-call", toolName, toolCallId: `single-${toolName}`, args, result: "done" },
     ]} />);
     expect(html).toMatch(title);
+    expect(html).not.toContain("aria-expanded");
     expect(html).not.toMatch(/读取了文件|已读取文件|Read files/);
   }
 });

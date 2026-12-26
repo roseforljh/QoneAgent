@@ -69,7 +69,7 @@ test("targetAction rows keep the status prefix from shrinking while truncating t
     open={false}
     onOpenChange={() => {}}
   />);
-  const triggerMatch = withTargetAction.match(/<button[^>]*data-slot="collapsible-trigger"[^>]*>/);
+  const triggerMatch = withTargetAction.match(/<span[^>]*group\/trigger[^>]*>/);
   expect(triggerMatch?.[0]).toContain("shrink-0");
   expect(withTargetAction).toMatch(/<button[^>]*data-slot="tool-target-link"[^>]*min-w-0 truncate/);
 

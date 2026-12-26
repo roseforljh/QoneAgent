@@ -1,11 +1,8 @@
 import {
   createAgentSession,
   createReadTool, createPowerShellTool, createFindTool, createLsTool,
-  SessionManager,
-  SettingsManager,
-  type AgentSession,
-  type ToolDefinition,
-  type ResourceLoader,
+  SessionManager, SettingsManager,
+  type AgentSession, type ToolDefinition, type ResourceLoader,
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -14,6 +11,7 @@ import { retryAssistantCall, type RetryPolicy } from "@earendil-works/pi-ai";
 import { rm } from "node:fs/promises";
 import { ANTIGRAVITY_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID, antigravityContextWindow, detectImageModel, normalizeThinkingLevelForApi, supportsMemorySummary, type AgentEvent, type ImageApiFormat, type MessageAttachmentInfo, type ModelConfigInfo, type ProviderApiType, type RunPermissionMode, type RunThinkingLevel, type SubagentRuntimeConfig } from "@qone/protocol";
 import { fitLocalMemory, localBackgroundOptions, localProvider } from "./local-llm/provider.js";
+import { waitForBackgroundLoad } from "./local-llm/server.js";
 import { createLogger } from "@qone/shared";
 import { subscribeSessionEvents } from "./pi-session-events.js";
 import { createSubagentFinalizationCheck, installSubagentFinalizationGuard } from "./subagent-finalization-guard.js";
@@ -575,9 +573,8 @@ export class PiAdapter {
     return this.compactingSessions.has(sessionId) || this.activeRunIds.has(sessionId);
   }
 
-  activeRunId(sessionId: string): string | undefined {
-    return this.activeRunIds.get(sessionId);
-  }
+  get hasActiveWork() { return this.activeRunIds.size > 0 || this.compactingSessions.size > 0; }
+  activeRunId(sessionId: string): string | undefined { return this.activeRunIds.get(sessionId); }
 
   isDirectGenerationModel(modelName: string): boolean {
     return this.imageModelConfigs.has(modelName) || this.videoModelConfigs.has(modelName) || this.speechModelConfigs.has(modelName);
@@ -706,6 +703,8 @@ export class PiAdapter {
     if (!model || !configured) throw new Error(modelId ? `configured memory model unavailable: ${modelId}` : "no authenticated text model available for background tasks");
     const quick = Boolean(options && options.task !== "memory");
     const local = model.provider === LOCAL_LLM_PROVIDER_ID;
+    // Automatic model selection may also resolve to local weights, before token counting.
+    if (local && (options?.task === "memory" || options?.task === "title")) await waitForBackgroundLoad(model.id, signal);
     const effort = options?.thinking && normalizeThinkingLevelForApi(options.thinking, configured.config.apiType as ProviderApiType);
     const reasoning = model.reasoning && effort && effort !== "none" ? effort : undefined;
     const requestOptions: SimpleStreamOptions = {
@@ -1507,7 +1506,7 @@ export class PiAdapter {
 
   async sendToSession(sessionId: string, message: string, mode: "steer" | "follow_up", attachments?: MessageAttachmentInfo[], expectedRunId = this.activeRunIds.get(sessionId)): Promise<boolean> {
     if (mode === "steer" && this.antigravityRuntime?.hasSession(sessionId) && expectedRunId && this.antigravityRuntime.hasActiveRun(expectedRunId)) {
-      return this.antigravityRuntime.steer(sessionId, message);
+      return this.antigravityRuntime.steer(sessionId, message, attachments);
     }
     const owner = expectedRunId ? this.forceRejects.get(expectedRunId) : undefined;
     return this.sessionInputs.run(sessionId, async () => {

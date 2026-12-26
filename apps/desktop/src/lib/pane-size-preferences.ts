@@ -26,14 +26,12 @@ export function parseSavedDockWidth(value: string | null): number | undefined {
 
 interface PaneSizes {
   sidebarWidth: number;
-  dockWidth?: number;
+  legacyDockWidth?: number;
   setSidebarWidth: (width: number) => void;
-  setDockWidth: (width: number) => void;
   migrateDockWidth: (availableWidth: number, availableHeight: number, overlay: boolean) => void;
 }
 
-// One preference for every mounted pane. Container measurements only clamp the
-// rendered size; they never replace the user's last explicitly chosen width.
+// Only the left sidebar is shared. Old global dock sizes seed scopes without a saved width.
 export function createPaneSizesStore(storage = localSizeStorage()) {
   const legacy = read(storage, DOCK_WIDTH_STORAGE_KEY);
   const ratio = legacy === null || legacy.trim() === "" ? undefined : Number(legacy);
@@ -43,23 +41,19 @@ export function createPaneSizesStore(storage = localSizeStorage()) {
   };
   return create<PaneSizes>((set, get) => ({
     sidebarWidth: parseSavedSidebarWidth(read(storage, SIDEBAR_WIDTH_STORAGE_KEY)) ?? DEFAULT_SIDEBAR_WIDTH,
-    dockWidth: parseSavedDockWidth(read(storage, DOCK_PIXEL_WIDTH_STORAGE_KEY)),
+    legacyDockWidth: parseSavedDockWidth(read(storage, DOCK_PIXEL_WIDTH_STORAGE_KEY)),
     setSidebarWidth: (width) => {
       const next = parseSavedSidebarWidth(String(width));
       if (next === undefined || next === get().sidebarWidth) return;
       write(SIDEBAR_WIDTH_STORAGE_KEY, next);
       set({ sidebarWidth: next });
     },
-    setDockWidth: (width) => {
-      const next = parseSavedDockWidth(String(width));
-      if (next === undefined || next === get().dockWidth) return;
-      write(DOCK_PIXEL_WIDTH_STORAGE_KEY, next);
-      set({ dockWidth: next });
-    },
     migrateDockWidth: (availableWidth, availableHeight, overlay) => {
-      if (get().dockWidth !== undefined || ratio === undefined || !Number.isFinite(ratio)
+      if (get().legacyDockWidth !== undefined || ratio === undefined || !Number.isFinite(ratio)
         || ratio < 0 || ratio > 1 || availableWidth <= 0 || availableHeight <= 0) return;
-      get().setDockWidth(dockWidthFromRatio(ratio, availableWidth, availableHeight, overlay));
+      const legacyDockWidth = dockWidthFromRatio(ratio, availableWidth, availableHeight, overlay);
+      write(DOCK_PIXEL_WIDTH_STORAGE_KEY, legacyDockWidth);
+      set({ legacyDockWidth });
     },
   }));
 }

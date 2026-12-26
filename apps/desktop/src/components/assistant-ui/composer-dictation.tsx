@@ -227,7 +227,7 @@ export function useComposerDictation(options: {
     setError(null);
     lastAudioRef.current = null;
     setPhase("starting");
-    if (currentStatus.config.local.enabled) prewarmVoiceModel();
+    prewarmVoiceModel();
     const recorder = new VoiceRecorder();
     recorderRef.current = recorder;
     try {

@@ -24,6 +24,17 @@ test("phase classification only reads the active assistant turn", () => {
   expect(threadPhase(false, [user, assistant([{ type: "text", text: "Answer" }])])).toBe("idle");
 });
 
+test("a live execution stays in prework between tools, even after a model stop", () => {
+  const phase = (content: unknown[]) => threadPhase(true, [{ role: "assistant", status: { type: "running" }, content }] as never);
+  const tool = { type: "tool-call", result: "ok" };
+  const text = { type: "text", text: "还要核对调用方" };
+  expect(phase([tool])).toBe("prework");
+  expect(phase([tool, text])).toBe("prework");
+  expect(phase([tool, { ...text, parentId: "pi:phase:final_answer:2" }])).toBe("prework");
+  expect(phase([tool, text, tool])).toBe("prework");
+  expect(phase([text])).toBe("final_answer");
+});
+
 test("completion without final text retains following but does not resume paused reading", () => {
   expect(nextThreadFollowMode("prework_follow", { type: "phase", previous: "prework", phase: "idle" })).toBe("user_follow");
   expect(nextThreadFollowMode("prework_watch", { type: "phase", previous: "prework", phase: "idle" })).toBe("static");

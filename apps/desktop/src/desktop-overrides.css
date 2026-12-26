@@ -547,8 +547,12 @@ body {
   .settings-panel h2 { font-size: var(--q-text-heading-sm); }
 }
 
-/* Codex 26.930: a one-second masked sweep every four seconds, first at 600ms.
- * Opposing transforms keep duplicate glyphs aligned with the solid base text. */
+/* Keep the sweep in view. A pulse stays visible even when a long label is clipped. */
+@media (prefers-reduced-motion: no-preference) {
+  .q-shine-pulse { animation: q-shine-pulse 1s ease-in-out infinite alternate; }
+}
+@keyframes q-shine-pulse { from { opacity: .72; } to { opacity: 1; } }
+.q-shine-highlight[data-text]::before { content: attr(data-text); }
 .q-shine-text {
   position: absolute;
   inset: 0;
@@ -557,10 +561,9 @@ body {
   width: 100%;
   overflow: hidden;
   text-overflow: inherit;
-  transform: translateX(-50%);
   -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 20% 30%, transparent 50% 100%);
   mask-image: linear-gradient(90deg, transparent 0%, #000 20% 30%, transparent 50% 100%);
-  animation: q-shine-sweep 4s steps(48, end) 600ms infinite;
+  animation: q-shine-sweep 1s linear infinite alternate;
 }
 
 .q-shine-highlight {
@@ -569,18 +572,17 @@ body {
   overflow: hidden;
   text-overflow: inherit;
   color: var(--foreground);
-  transform: translateX(50%);
-  animation: q-shine-highlight 4s steps(48, end) 600ms infinite;
+  animation: q-shine-highlight 1s linear infinite alternate;
 }
 
 @keyframes q-shine-sweep {
-  from { transform: translateX(-50%); }
-  25%, to { transform: translateX(125%); }
+  from { transform: translateX(-25%); }
+  to { transform: translateX(75%); }
 }
 
 @keyframes q-shine-highlight {
-  from { transform: translateX(50%); }
-  25%, to { transform: translateX(-125%); }
+  from { transform: translateX(25%); }
+  to { transform: translateX(-75%); }
 }
 
 @media (prefers-reduced-motion: reduce) {

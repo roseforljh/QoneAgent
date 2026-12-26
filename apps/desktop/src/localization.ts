@@ -12,6 +12,8 @@ export type LocalizedMessage = { key: MessageKey; values?: Record<string, string
 const LANGUAGE_EVENT = "qone-language-change";
 // A denied storage write must not prevent language switching in this window.
 const unsavedLanguages = new WeakMap<Window, LanguageSetting>();
+// Only cache while the window's change listeners can refresh the setting.
+const activeLanguages = new WeakMap<Window, { setting: LanguageSetting; listeners: Set<() => void>; stop: () => void }>();
 
 export function readGeneralSettings(): Record<string, unknown> {
   try {
@@ -21,7 +23,12 @@ export function readGeneralSettings(): Record<string, unknown> {
 }
 
 export function getLanguageSetting(): LanguageSetting {
-  const unsaved = typeof window === "undefined" ? undefined : unsavedLanguages.get(window);
+  if (typeof window === "undefined") return "auto";
+  return activeLanguages.get(window)?.setting ?? readLanguageSetting();
+}
+
+function readLanguageSetting(): LanguageSetting {
+  const unsaved = unsavedLanguages.get(window);
   if (unsaved) return unsaved;
   const { language } = readGeneralSettings();
   return normalizeLanguageSetting(language);
@@ -35,27 +42,43 @@ export function applyLocale() {
   }
 }
 
+function watchLanguage(owner: Window) {
+  const active = { setting: readLanguageSetting(), listeners: new Set<() => void>(), stop };
+  function refresh() {
+    active.setting = readLanguageSetting();
+    for (const listener of active.listeners) listener();
+  }
+  function onStorage(event: StorageEvent) {
+    if (event.key !== GENERAL_SETTINGS_KEY && event.key !== null) return;
+    unsavedLanguages.delete(owner);
+    refresh();
+  }
+  function stop() {
+    owner.removeEventListener(LANGUAGE_EVENT, refresh);
+    owner.removeEventListener("languagechange", refresh);
+    owner.removeEventListener("storage", onStorage);
+    activeLanguages.delete(owner);
+  }
+  owner.addEventListener(LANGUAGE_EVENT, refresh);
+  owner.addEventListener("languagechange", refresh);
+  owner.addEventListener("storage", onStorage);
+  activeLanguages.set(owner, active);
+  return active;
+}
+
 export function subscribeLanguage(onChange: () => void) {
-  window.addEventListener(LANGUAGE_EVENT, onChange);
-  window.addEventListener("languagechange", onChange);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === GENERAL_SETTINGS_KEY || event.key === null) {
-      unsavedLanguages.delete(window);
-      onChange();
-    }
-  };
-  window.addEventListener("storage", onStorage);
+  const active = activeLanguages.get(window) ?? watchLanguage(window);
+  active.listeners.add(onChange);
   return () => {
-    window.removeEventListener(LANGUAGE_EVENT, onChange);
-    window.removeEventListener("languagechange", onChange);
-    window.removeEventListener("storage", onStorage);
+    if (active.listeners.delete(onChange) && !active.listeners.size) active.stop();
   };
 }
 
 // Run before rendering so restored language applies even when Settings is closed.
 export function initLocale() {
+  const dispose = subscribeLanguage(applyLocale);
   applyLocale();
-  return subscribeLanguage(applyLocale);
+  return dispose;
 }
 
 export function saveLanguageSetting(language: LanguageSetting) {
@@ -65,8 +88,8 @@ export function saveLanguageSetting(language: LanguageSetting) {
   } catch {
     unsavedLanguages.set(window, language);
   }
-  applyLocale();
   window.dispatchEvent(new Event(LANGUAGE_EVENT));
+  if (!activeLanguages.get(window)?.listeners.has(applyLocale)) applyLocale();
 }
 
 export function translate(locale: Locale, key: MessageKey, values?: Record<string, string | number>): string {

@@ -47,6 +47,7 @@ import {
 } from "./local-whisper.js";
 import { transcribeWithCloudProvider } from "./providers.js";
 import { saveRecording } from "./recordings.js";
+import { warmForDictation } from "../local-llm/server.js";
 import { dictationModelReady, dictationRefineTimeoutMs, formatModelSizes, refineDictation } from "./refine.js";
 
 export { voiceRecordingsDir } from "./recordings.js";
@@ -178,12 +179,18 @@ export class VoiceService {
     if (!key || (this.warmKey && key !== this.warmKey)) this.releaseModel();
   }
 
+  private warmRefinement() {
+    void warmForDictation(this.deps.prefs.get<string | null>("memory.model"))
+      .catch(error => log.warn("local proofreading warmup unavailable", { err: String(error) }));
+  }
+
   /** 按需预热当前启用的本地语音模型（开始录音时触发），空闲后由底层进程自动释放。 */
   async prewarm() {
     if (this.closed) return;
     if (this.activeTranscriptions.size) { this.refreshPending = true; return; }
     this.refreshPending = false;
-    const { local, language, prompt } = this.getConfig();
+    const { local, language, prompt, refine } = this.getConfig();
+    if (refine) this.warmRefinement();
     const key = this.localWarmKey();
     if (!key) {
       this.releaseModel();
@@ -499,7 +506,10 @@ export class VoiceService {
         try {
           controller.signal.throwIfAborted();
           // Release the shared inference slot while ASR runs, before the proofreading deadline starts.
-          if (config.refine) this.deps.prepareRefinement?.();
+          if (config.refine) {
+            this.deps.prepareRefinement?.();
+            this.warmRefinement();
+          }
           let text: string;
           let providerLabel: string;
           let modelLabel: string;

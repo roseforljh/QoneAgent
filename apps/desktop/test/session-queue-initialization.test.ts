@@ -25,6 +25,7 @@ afterAll(() => {
 
 const { useStore, initBridge, bridgeDependencies } = await import("../src/store");
 const { emptySessionState } = await import("../src/lib/session-execution-state");
+const { visibleElicitation, useElicitationStore } = await import("../src/lib/elicitation-state");
 const { bindSessionQueue, hydrateSessionQueue } = await import("../src/lib/session-queue-lifecycle");
 initBridge();
 await Promise.resolve();
@@ -218,14 +219,64 @@ function boundQueue(send?: (message: Parameters<Parameters<typeof createQoneMess
     sessionId: session.id,
     isRunning: () => useStore.getState().running,
     getActiveRunId: () => useStore.getState().activeRunId,
-    send: send ?? ((message, id, attachments) => useStore.getState().runAgent(textOf(message), undefined, attachments, id)),
-    steer: async () => false,
+    send: send ?? ((message, id, attachments, declineSecretId) => useStore.getState().runAgent(textOf(message), undefined, attachments, id, false, session.id, undefined, undefined, undefined, declineSecretId)),
+    steer: (message, queueItemId, attachments, runId, declineSecretId) => useStore.getState().steerAgent({
+      sessionId: session.id, runId: runId!, queueItemId, message: textOf(message), attachments, declineSecretId,
+    }),
     sync: () => {},
   });
   hydrateSessionQueue(queue, []);
   bindSessionQueue(session.id, queue);
   return queue;
 }
+
+const secret = { id: "key", sessionId: session.id, mode: "form" as const, serverId: "qone", serverName: "Qone", createdAt: 1, message: "token", secretTarget: { env: "TOKEN" } };
+
+test("composer feedback bypasses FIFO only for the visible secret and stays bound to the original prompt", async () => {
+  const previous = useStore.getState();
+  try {
+    createSession();
+    const queue = boundQueue();
+    queue.adapter.enqueue(input("begin")); await tick();
+    runEvent("agent.started", "running");
+    const other = { ...secret, sessionId: "side", id: "other" };
+    const form = { ...secret, secretTarget: undefined, id: "form" };
+    emit({ type: "mcp.elicitations", requests: [other, form, secret] });
+    const visible = (id: string) => visibleElicitation(useElicitationStore.getState().requests, id, session.id);
+    expect(visible("side")?.id).toBe("other");
+    expect(visible(session.id)?.secretTarget).toBeUndefined();
+    queue.adapter.steer(input("later")); await tick();
+    expect(commands.some((cmd) => cmd.type === "agent.steer")).toBe(false);
+    emit({ type: "mcp.elicitations", requests: [other, secret] });
+    queue.adapter.steer({ ...input("换个方案"), runConfig: { custom: { declineSecretId: visible(session.id)?.id, secretSessionId: session.id, secretRunId: "running" } } });
+    emit({ type: "mcp.elicitations", requests: [other, { ...secret, id: "new-key" }] });
+    await tick();
+    const steer = commands.find((cmd) => cmd.type === "agent.steer")!;
+    expect(steer).toMatchObject({ sessionId: session.id, runId: "running", declineSecretId: "key", message: "换个方案" });
+    expect(commands.some((cmd) => cmd.type === "mcp.elicitation.respond")).toBe(false);
+    expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["later"]);
+    emit({ type: "error", requestId: steer.requestId, message: "refused" }); await tick();
+    expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["换个方案", "later"]);
+    expect(visible(session.id)?.id).toBe("new-key");
+  } finally {
+    useElicitationStore.setState({ requests: [] });
+    useStore.setState({ connected: false }); useStore.setState(previous, true);
+  }
+});
+
+test("when only a child is waiting for a secret, a fresh parent turn carries the prompt id", async () => {
+  const previous = useStore.getState();
+  try {
+    createSession();
+    const queue = boundQueue();
+    emit({ type: "mcp.elicitations", requests: [secret] });
+    queue.adapter.enqueue({ ...input("skip it"), runConfig: { custom: { declineSecretId: secret.id, secretSessionId: session.id } } }); await tick();
+    expect(commands.find((cmd) => cmd.type === "agent.run")).toMatchObject({ message: "skip it", declineSecretId: "key" });
+  } finally {
+    useElicitationStore.setState({ requests: [] });
+    useStore.setState({ connected: false }); useStore.setState(previous, true);
+  }
+});
 
 test("an input refused before reaching the runtime stays first in line and the queue does not stall", async () => {
   const previous = useStore.getState();
@@ -269,11 +320,11 @@ test("stopping keeps queued inputs waiting until the user sends again, then FIFO
     expect(useStore.getState().running).toBe(false);
     expect(runs()).toEqual(["task"]);
     expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["queued while running"]);
-    // A new send is the go-ahead: the older input goes first, the new one waits.
+    // The new input takes priority over the queue paused by stop.
     queue.adapter.enqueue(input("new input"));
     await tick();
-    expect(runs()).toEqual(["task", "queued while running"]);
-    expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["new input"]);
+    expect(runs()).toEqual(["task", "new input"]);
+    expect(queue.adapter.items.map((item) => item.prompt)).toEqual(["queued while running"]);
   } finally {
     useStore.setState({ connected: false });
     useStore.setState(previous, true);

@@ -46,6 +46,11 @@ export class McpElicitations {
     });
   }
 
+  declineSecret(sessionId: string, id: string) {
+    const entry = this.pending.get(id);
+    if (entry?.info.secretTarget && entry.info.sessionId === sessionId) entry.settle({ action: "decline" });
+  }
+
   respond(cmd: Respond): boolean {
     const entry = this.pending.get(cmd.elicitationId);
     if (!entry) return false;

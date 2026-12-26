@@ -51,8 +51,10 @@ afterAll(() => {
   dom.window.close();
 });
 
-test("execution collapses as soon as streamed conclusion starts and hands off animation across streaming ID replacement", async () => {
+test.each([false, true])("progress between tools preserves execution until completion (manual toggle: %s)", async (manual) => {
   const previous = useStore.getState();
+  const { useExecutionDisclosureState } = await import("../src/components/assistant-ui/execution-disclosure-state");
+  const previousDisclosure = useExecutionDisclosureState.getState();
   const originalRect = view.HTMLElement.prototype.getBoundingClientRect;
   // 让执行过程主体在 JSDOM 中具有非零测量高度，便于验证卸载续播。
   view.HTMLElement.prototype.getBoundingClientRect = function () {
@@ -98,34 +100,56 @@ test("execution collapses as soon as streamed conclusion starts and hands off an
     const render = () => act(async () => { root!.render(<Fixture />); });
 
     await render();
-    expect(container.querySelector('[data-slot="assistant-execution"] [data-slot="collapsible"]')?.getAttribute("data-state")).toBe("open");
-    expect(container.textContent).toContain("正在读取代码");
-
-    // 工具执行结束并开始流式输出结论时，执行过程立即进入收起状态且结论在外部渲染。
+    const execution = container.querySelector('[data-slot="assistant-execution"] [data-slot="collapsible"]')!;
+    const originalText = execution.querySelector(".q-assistant-text");
+    const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Expand or collapse execution details"]')!;
+    const expectOpen = () => {
+      expect(execution.getAttribute("data-state")).toBe("open");
+      if (!manual) expect(container.querySelector(".q-assistant-text")).toBe(originalText);
+      expect(container.textContent).toContain("正在读取代码");
+    };
+    expectOpen();
+    // A completed tool followed by progress is indistinguishable from an answer so far.
     parts = [
       { type: "text", text: "正在读取代码", phase: "commentary", messageSequence: 1 },
       { type: "tool-call", toolCallId: "t1", toolName: "read", args: { path: "src/app.ts" }, result: "ok", messageSequence: 1 },
     ];
-    streamingText = "最终结论已经就绪。";
+    streamingText = "已检查入口，继续核对调用方。".repeat(100);
     await act(async () => {
       useStore.setState({ toolCalls: [{ toolCallId: "t1", toolName: "read", runId: "run-collapse", status: "success", args: { path: "src/app.ts" }, result: "ok" }] });
       root!.render(<Fixture />);
     });
 
-    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Expand or collapse execution details"]')!;
-    expect(toggle).not.toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expectOpen();
+    expect(container.textContent).toContain(streamingText);
+    if (manual) await act(async () => { toggle().click(); });
+    parts = [
+      ...parts,
+      { type: "text", text: streamingText, phase: "commentary", messageSequence: 2 },
+      { type: "tool-call", toolCallId: "t2", toolName: "read", args: { path: "src/b.ts" }, messageSequence: 2 },
+    ];
+    streamingText = "";
+    await render();
+    if (manual) {
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      await act(async () => { toggle().click(); });
+    }
+    expectOpen();
+    expect(execution.textContent).toContain("已检查入口，继续核对调用方。");
+
+    parts = [
+      ...parts.slice(0, -1),
+      { type: "tool-call", toolCallId: "t2", toolName: "read", args: { path: "src/b.ts" }, result: "ok", messageSequence: 2 },
+      { type: "text", text: "最终结论已经就绪。", phase: "final_answer", messageSequence: 3 },
+    ];
+    await render();
+    expectOpen();
     expect(container.textContent).toContain("最终结论已经就绪。");
-    expect(container.querySelector(".q-execution-sticky-status")).not.toBeNull();
+    expect(execution.textContent).not.toContain("最终结论已经就绪。");
 
     // 若运行紧接着完成并把 "streaming" 替换为持久化 ID，仍应接力保留收起动画容器而非直接硬切消失。
     running = false;
     messageId = "persisted-msg-1";
-    parts = [
-      ...parts,
-      { type: "text", text: "最终结论已经就绪。", phase: "final_answer", messageSequence: 2 },
-    ];
-    streamingText = "";
     await act(async () => {
       useStore.setState({
         activeRunId: undefined,
@@ -136,11 +160,53 @@ test("execution collapses as soon as streamed conclusion starts and hands off an
     });
 
     expect(container.querySelector('[data-message-id="persisted-msg-1"]')).not.toBeNull();
-    expect(container.querySelector('[aria-label="Expand or collapse execution details"]')?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().getAttribute("aria-expanded")).toBe(String(manual));
     expect(container.querySelector(".q-execution-sticky-status")).not.toBeNull();
   } finally {
     view.HTMLElement.prototype.getBoundingClientRect = originalRect;
-    await act(async () => { useStore.setState(previous); });
+    await act(async () => {
+      useStore.setState(previous);
+      useExecutionDisclosureState.setState(previousDisclosure);
+    });
+  }
+});
+
+test("a delivered steer starts open even if the previous segment of the same run was manually closed", async () => {
+  const previous = useStore.getState();
+  const { useExecutionDisclosureState } = await import("../src/components/assistant-ui/execution-disclosure-state");
+  const previousDisclosure = useExecutionDisclosureState.getState();
+  function Message() {
+    return <aui.MessagePrimitive.Root><AssistantParts /></aui.MessagePrimitive.Root>;
+  }
+  function Fixture({ prompt }: { prompt: string }) {
+    const messages: ThreadMessageLike[] = [
+      { id: prompt, role: "user", content: prompt },
+      { id: "streaming", role: "assistant", status: { type: "running" }, content: [
+        { type: "tool-call", toolCallId: prompt, toolName: "read", args: {}, result: "ok" },
+        { type: "text", text: "核对进度" },
+      ] },
+    ];
+    const runtime = aui.useExternalStoreRuntime({ messages, isRunning: true, convertMessage: (m) => m, onNew: async () => {} });
+    return <aui.AssistantRuntimeProvider runtime={runtime}>
+      <aui.ThreadPrimitive.Messages components={{ UserMessage: () => null, AssistantMessage: Message }} />
+    </aui.AssistantRuntimeProvider>;
+  }
+  try {
+    useStore.setState({ currentSessionId: "s-steer", activeRunId: "run-steer" });
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Expand or collapse execution details"]')!;
+    await act(async () => { root!.render(<Fixture prompt="initial" />); });
+    await act(async () => { toggle().click(); });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => { root!.render(<Fixture prompt="steer" />); });
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    await act(async () => {
+      useStore.setState(previous);
+      useExecutionDisclosureState.setState(previousDisclosure);
+    });
   }
 });
 
@@ -237,7 +303,7 @@ test.each([false, true])("live reasoning samples only the latest text (stage: %s
   root = createRoot(container);
   const render = () => act(async () => { root!.render(<Fixture />); });
   const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
-  const trigger = () => container.querySelector<HTMLButtonElement>(stage ? '[data-slot="tool-timeline"] button' : '.q-reasoning-trigger');
+  const trigger = () => container.querySelector<HTMLButtonElement>(stage ? '[data-slot="tool-timeline"] [title]' : '.q-reasoning-trigger');
   const layer = (value: string) => Array.from(trigger()!.querySelectorAll(".q-reasoning-preview > span"))
     .find((node) => node.textContent === value);
 
@@ -254,7 +320,7 @@ test.each([false, true])("live reasoning samples only the latest text (stage: %s
     expect(trigger()?.title).toBe("我先检查");
     const firstLayer = layer("我先检查");
     expect(firstLayer).toBeDefined();
-    expect(trigger()?.querySelector(".q-shine-text")).toBeNull();
+    expect(trigger()?.querySelector(".q-shine-text")).not.toBeNull();
     if (!stage) await act(async () => { trigger()!.click(); });
 
     reasoning += "日志配置";

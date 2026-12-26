@@ -53,7 +53,7 @@ test("the child timeline keeps the last operation during warmup, then switches t
   const thinking = preview("Evaluate results");
   expect(thinking).toContain('title="Evaluate results"');
   expect(thinking).toContain("q-reasoning-preview");
-  expect(thinking).not.toContain("q-shine-text");
+  expect(thinking).toContain("q-shine-text");
   const next = render({ ...child, parts: [...tools,
     { type: "reasoning", text: "Evaluate results", messageSequence: 4, complete: true },
     { ...tools[0]!, toolCallId: "next", args: { command: "check-4" }, result: undefined, messageSequence: 4 },

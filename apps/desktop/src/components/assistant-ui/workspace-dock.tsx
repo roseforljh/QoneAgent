@@ -154,8 +154,11 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
   const panelRef = useRef<HTMLDivElement>(null);
   const [availableWidth, setAvailableWidth] = useState(() => typeof window === "undefined" ? 0 : window.innerWidth);
   const [availableHeight, setAvailableHeight] = useState(() => typeof window === "undefined" ? 0 : window.innerHeight);
-  const preferredWidth = usePaneSizes((state) => state.dockWidth);
-  const saveWidth = usePaneSizes((state) => state.setDockWidth);
+  const legacyWidth = usePaneSizes((state) => state.legacyDockWidth);
+  const preferredWidth = storedScope?.width ?? legacyWidth;
+  const saveWidth = (width: number) => {
+    if (width !== storedScope?.width) updateDock(scopeKey, { sessionId, workspaceId }, (scope) => ({ ...scope, width }));
+  };
   const migrateDockWidth = usePaneSizes((state) => state.migrateDockWidth);
   const [dragWidth, setDragWidth] = useState<number>();
   const [maximized, setMaximized] = useState(() => storedScope?.maximized ?? false);

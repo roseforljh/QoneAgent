@@ -60,7 +60,7 @@ export function isSidebarSessionRunning(state: SidebarRunningState, sessionId: s
 
 /** The latest chats by user activity across every project, newest first. */
 /** Chats listed under "Recent" in the expanded sidebar and the collapsed rail. */
-export const RECENT_SIDEBAR_SESSION_LIMIT = 5;
+export const RECENT_SIDEBAR_SESSION_LIMIT = 7;
 
 export function recentSidebarSessions<T extends Pick<SessionInfo, "updatedAt" | "lastUserMessageAt" | "createdAt">>(sessions: readonly T[], limit: number): T[] {
   // Keep just the small preview, preserving input order on ties.

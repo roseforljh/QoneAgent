@@ -90,7 +90,9 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
   const firstActivityRange = sections.activity[0];
   const disclosureStartIndex = firstActivityRange && ("index" in firstActivityRange ? firstActivityRange.index : firstActivityRange.startIndex);
   const statusAtStart = executionStatusAtStart(finalAnswerStarted, runStatus, messageRunning);
-  const selectTools = useMemo(createPartToolsSelector, []);
+  // Grouping and waiting don't depend on streamed tool output. Each timeline subscribes to its own results.
+  const selectTools = useMemo(() => createPartToolsSelector((a, b) =>
+    a.toolCallId === b.toolCallId && a.status === b.status && a.args === b.args), []);
   const toolCalls = useConversationStore((state) => selectTools(state.toolCalls, parts));
   const toolCallsById = useMemo(() => new Map(toolCalls.map((call) => [call.toolCallId, call])), [toolCalls]);
   const activityItems = useMemo(() => {
@@ -108,13 +110,14 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
   for (const part of parts) {
     if ((part.type !== "text" && part.type !== "reasoning") || part.text.trim()) latestVisiblePart = part;
   }
-  const waitingPhase = imageGeneration ? undefined : assistantWaitingPhase({
+  const normalPhase = imageGeneration ? undefined : assistantWaitingPhase({
     messageRunning,
     compacting,
     hasCurrentText: finalAnswerStarted || latestVisiblePart?.type === "text" || latestVisiblePart?.type === "image"
       || latestVisiblePart?.type === "tool-call" && latestVisiblePart.toolName === "present" && !latestVisiblePart.isError,
     hasReasoning: latestVisiblePart?.type === "reasoning" && latestVisiblePart.status.type === "running",
     parts, toolCallsById, requestStartedAt: request?.startedAt,
+    visibleTools: messageRunning ? visibleTimelineToolParts(parts, 0, parts.length, toolCallsById, subagents, conversationMessages, sessionId, runId) : [],
   });
   const responseDetail = request?.errorStatus === 429 ? t("chat.modelRateLimited")
     : request?.errorStatus ? t("chat.modelResponseError", { status: request.errorStatus }) : undefined;
@@ -130,7 +133,9 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
   } satisfies Record<ExecutionPhase, string>)[executionPhase] : undefined);
   // 若末尾已有可见工具行/工具组，直接把等待光波复用在上面那一行，不再在下方重复渲染等待行。
   let awaitingActivityTarget: { blockIndex: number; itemIndex: number } | undefined;
-  if (waitingPhase && displayBlocks.length > 0) {
+  const showRetry = messageRunning && !imageGeneration && !compacting && Boolean(requestDetail);
+  const waitingPhase = showRetry ? "waiting" : normalPhase;
+  if (normalPhase && !showRetry && displayBlocks.length > 0) {
     const lastBlockIndex = displayBlocks.length - 1;
     const lastBlock = displayBlocks[lastBlockIndex];
     if (lastBlock?.kind === "activity") {
@@ -155,7 +160,7 @@ export const AssistantParts: FC<{ compactions?: readonly PositionedMarker[] }> =
       }
     }
   }
-  const awaitingLabel = requestDetail ?? (executionPhase === "provider-processing" ? executionDetail : undefined);
+  const awaitingLabel = executionPhase === "provider-processing" ? executionDetail : undefined;
 
   const renderRange = (range: AssistantPartRange, awaitingNext = false) => {
     if (range.type === "reasoning") return <MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={REASONING_PART_COMPONENTS} />;

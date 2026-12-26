@@ -83,6 +83,7 @@ export function ToolTimeline({
 }: ToolTimelineProps) {
   const disclosureRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
+  const Trigger = canExpand ? CollapsibleTrigger : "span";
   return (
     <Collapsible
       ref={disclosureRef}
@@ -93,12 +94,11 @@ export function ToolTimeline({
       className={cn("min-w-0 w-full max-w-full", className)}
     >
       <div className="q-disclosure-sticky">
-      <CollapsibleTrigger
-        disabled={!canExpand}
-        aria-controls={panelId}
+      <Trigger
+        aria-controls={canExpand ? panelId : undefined}
         title={reasoningPreview?.text ?? (streaming ? fullActiveLabel ?? activeLabel : fullSummary ?? restingLabel)}
         aria-label={reasoningPreview && (failureLabel ? `${reasoningPreview.text} · ${failureLabel}` : reasoningPreview.text)}
-        className="group/trigger text-foreground/60 hover:text-foreground inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md py-0.5 text-[13px] font-normal transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring bg-transparent"
+        className={cn("group/trigger text-foreground/60 inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md py-0.5 text-[13px] font-normal transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring bg-transparent", canExpand && "hover:text-foreground")}
       >
         {HeaderIcon && <HeaderIcon className="size-3.5 shrink-0 opacity-60 transition-opacity group-hover/trigger:opacity-90" />}
         {reasoningPreview ? <ReasoningPreviewLabel preview={reasoningPreview} running /> : <OverflowFade>
@@ -117,9 +117,9 @@ export function ToolTimeline({
         </OverflowFade>}
         {failureLabel && <span className="sr-only" aria-label={failureLabel}>{failureLabel}</span>}
         {canExpand && <ChevronRightIcon data-slot="tool-disclosure-chevron" className="size-3.5 shrink-0 opacity-0 transition-[transform,opacity] duration-150 ease-out group-hover/trigger:opacity-75 group-focus-visible/trigger:opacity-100 group-data-[state=open]/trigger:opacity-100 group-data-[state=open]/trigger:rotate-90 motion-reduce:transition-none" />}
-      </CollapsibleTrigger>
+      </Trigger>
       </div>
-      <MeasuredCollapse id={panelId} open={open && canExpand} className="outline-none">
+      {canExpand && <MeasuredCollapse id={panelId} open={open} className="outline-none">
         <FadeScroll className={cn(regionViewport, "overflow-x-hidden")} autoScrollToBottom={streaming}>
           <div className="flex flex-col gap-2 ps-3 pt-2">
               {children ?? take(steps, visibleSteps).map((step, index, shown) => <ToolTimelineRow key={step.id ?? step.chip} step={step} active={streaming && index === shown.length - 1}>
@@ -149,7 +149,7 @@ export function ToolTimeline({
               )}
           </div>
         </FadeScroll>
-      </MeasuredCollapse>
+      </MeasuredCollapse>}
     </Collapsible>
   );
 }

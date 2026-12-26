@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Globe, KeyRound, MessageCircleQuestion } from "lucide-react";
 import type { McpElicitationContent, McpElicitationField, McpElicitationInfo } from "@qone/protocol";
 import { QoneSelect } from "../ui/Select";
@@ -7,7 +7,7 @@ import { openBrowserInDock } from "../../lib/browser-dock";
 import { useLocale, type MessageKey } from "../../localization";
 import { useStore } from "../../store";
 import { useConversationStore } from "../../lib/conversation-context";
-import { respondToElicitation, useElicitationStore } from "../../lib/elicitation-state";
+import { respondToElicitation, useElicitationStore, visibleElicitation } from "../../lib/elicitation-state";
 import "../settings/servers/servers.css";
 import "./elicitation-panel.css";
 
@@ -75,26 +75,29 @@ function validate(request: McpElicitationInfo, values: Record<string, Value>) {
   return { content, problems, valid: !Object.keys(problems).length };
 }
 
+export function useConversationElicitation() {
+  const sessionId = useConversationStore((state) => state.currentSessionId);
+  const mainSessionId = useStore((state) => state.currentSessionId);
+  return useElicitationStore((state) => visibleElicitation(state.requests, sessionId, mainSessionId));
+}
+
 /**
  * A question an MCP server asks while one of its tools runs. It sits above the
  * composer of the conversation that made the call, so the reply that led to it
  * stays readable.
  */
 export function ElicitationPanel() {
+  const request = useConversationElicitation();
+  return request ? <ElicitationForm key={request.id} request={request} /> : null;
+}
+
+function ElicitationForm({ request }: { request: McpElicitationInfo }) {
   const { t } = useLocale();
   const send = useStore((state) => state.send);
-  // Side chats render their own thread; a question shows only in the conversation that asked it.
   const sessionId = useConversationStore((state) => state.currentSessionId);
-  const mainSessionId = useStore((state) => state.currentSessionId);
-  const request = useElicitationStore((state) => state.requests.find((item) => item.sessionId ? item.sessionId === sessionId : sessionId === mainSessionId));
   const [values, setValues] = useState<Record<string, Value>>({});
   const [attempted, setAttempted] = useState(false);
-  useEffect(() => {
-    setValues(Object.fromEntries(Object.entries(request?.fields ?? {}).map(([name, field]) => [name, initialValue(field)])));
-    setAttempted(false);
-  }, [request?.id]);
-  const result = useMemo(() => request?.mode === "form" ? validate(request, values) : undefined, [request, values]);
-  if (!request) return null;
+  const result = useMemo(() => request.mode === "form" ? validate(request, values) : undefined, [request, values]);
 
   const respond = (action: "accept" | "decline" | "cancel", body?: McpElicitationContent) => void respondToElicitation(send, request.id, action, body);
   const submit = () => {
@@ -119,6 +122,7 @@ export function ElicitationPanel() {
         {secret.env && <li>{secret.server ? t("elicitation.secretServerEnv", { name: secret.env, server: secret.server }) : t("elicitation.secretEnv", { name: secret.env })}</li>}
         {secret.file && <li title={secret.file}>{t("elicitation.secretFile", { file: secret.server ? `${secret.server}:${secret.file}` : secret.file })}</li>}
       </ul>}
+      {secret && <p className="servers-hint">{t("elicitation.secretChatHint")}</p>}
       {request.mode === "url" && safeUrl && <p className="servers-hint">{t("elicitation.urlHint", { host: safeUrl.host })}</p>}
       {request.mode === "form" && <form className="servers-form" noValidate onSubmit={(event) => { event.preventDefault(); submit(); }}>
         {Object.entries(request.fields ?? {}).map(([name, field]) => {
@@ -140,9 +144,9 @@ export function ElicitationPanel() {
                     })}</div>
                   : options
                   ? <QoneSelect value={String(value)} onChange={(next) => set(name, next)} options={options} ariaLabel={field.title ?? name} className="servers-select" triggerClassName="servers-select-trigger" />
-                  : <input type={inputType(field)} value={String(value)} onChange={(event) => set(name, event.target.value)} min={field.minimum} max={field.maximum}
+                  : <input type={inputType(field)} aria-label={field.title ?? name} value={String(value)} onChange={(event) => set(name, event.target.value)} min={field.minimum} max={field.maximum}
                       step={field.type === "integer" ? 1 : "any"} aria-invalid={Boolean(issue) || undefined}
-                      {...field.format === "password" ? { autoComplete: "off", spellCheck: false, autoFocus: true } : {}} />}
+                      {...field.format === "password" ? { autoComplete: "off", spellCheck: false } : {}} />}
               </>}
             {issue ? <small className="elicitation-problem" role="alert">{t(issue.key, issue.values)}</small> : field.description && <small>{field.description}</small>}
           </div>;

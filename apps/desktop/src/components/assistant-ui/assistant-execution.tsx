@@ -64,7 +64,7 @@ const ExecutionStatus: FC<ExecutionStatusProps> = ({ run, messageRunning, waitin
             : duration ? t("chat.executionWorkedFor", { duration })
               : toolCount ? t("chat.executionCompleted", { count: toolCount }) : t("chat.reasoning");
   const finishing = working && !duration && activeToolIndex < 0;
-  return <>{status}{finishing && <span className="q-execution-dots text-primary/70" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>}</>;
+  return <span className={working && waitingForSubagents ? "q-shine-pulse" : undefined}>{status}{finishing && <span className="q-execution-dots text-primary/70" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>}</span>;
 };
 
 export const AssistantExecution: FC<AssistantExecutionProps> = ({ subagentRun, ranges, statusRanges = ranges, finalAnswerStarted, disclosureStartIndex, showStatus = true, statusAtStart = false, children }) => {
@@ -89,7 +89,8 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ subagentRun, r
     return visibleParts;
   }, [parts, statusRanges]);
 
-  const selectTools = useMemo(createPartToolsSelector, []);
+  const selectTools = useMemo(() => createPartToolsSelector((a, b) => a.toolCallId === b.toolCallId
+    && a.status === b.status && a.startedAt === b.startedAt && a.completedAt === b.completedAt), []);
   const toolCalls = useConversationStore((state) => selectTools(state.toolCalls, toolParts));
 
   const toolCallsById = useMemo(
@@ -100,20 +101,11 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ subagentRun, r
   if (messageId === "streaming" && activeRunId) liveRunIdRef.current = activeRunId;
   const runId = messageId === "streaming" ? (activeRunId ?? liveRunIdRef.current) : messageRunId;
   const run = useConversationStore((state) => subagentRun ?? runById(state.runs, runId));
-  const allToolsFinished = toolParts.every((part) => {
-    const call = toolCallsById.get(part.toolCallId);
-    return call?.status === "success"
-      || call?.status === "failed"
-      || call?.status === "cancelled"
-      || part.result !== undefined
-      || part.isError;
-  });
   const reasoningRunning = messageRunning && statusRanges.some((range) => {
     if (range.type !== "reasoning") return false;
     const part = parts[range.index];
     return part?.type === "reasoning" && part.status.type === "running";
   });
-  const activitySettled = allToolsFinished && !reasoningRunning;
   const activeToolIndex = useMemo(() => toolParts.findIndex((part) => {
     const call = toolCallsById.get(part.toolCallId);
     return call?.status === "running"
@@ -132,13 +124,23 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ subagentRun, r
 
   const firstRange = ranges[0];
   const firstIndex = firstRange && ("index" in firstRange ? firstRange.index : firstRange.startIndex);
-  const disclosureKey = JSON.stringify([sessionId, runId ?? messageId, disclosureStartIndex ?? firstIndex]);
+  // A delivered steer starts another reply in the same run. Its user row stays
+  // stable across the streaming → saved ID change; agent notices don't start a reply.
+  const promptId = useAuiState((state) => {
+    for (let i = state.message.index - 1; i >= 0; i--) {
+      const previous = state.thread.messages[i];
+      if (previous?.role === "user" && !previous.metadata?.custom?.qoneAgentCommunication) return previous.id;
+    }
+    return undefined;
+  });
+  const disclosureKey = JSON.stringify([sessionId, runId ?? messageId, promptId, disclosureStartIndex ?? firstIndex]);
   const override = useExecutionDisclosureState((state) => state.overrides[disclosureKey]);
   const setCollapsed = useExecutionDisclosureState((state) => state.setCollapsed);
 
   const cancelled = run?.status === "cancelled" || run?.status === "interrupted";
-  const canCollapse = finalAnswerStarted && !cancelled;
-  const collapsed = executionCollapsed(override, finalAnswerStarted, activitySettled || !messageRunning, cancelled);
+  const canCollapse = !cancelled && (finalAnswerStarted || (messageRunning && override !== undefined));
+  // A tool finishing or a model stop can be followed by more work in the same reply.
+  const collapsed = executionCollapsed(override, finalAnswerStarted, !messageRunning, cancelled);
   const visibleOpen = !canCollapse || !collapsed;
   const disclosureRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -191,7 +193,7 @@ export const AssistantExecution: FC<AssistantExecutionProps> = ({ subagentRun, r
       aria-label={t("chat.executionToggle")}
       className="group/execution-trigger text-muted-foreground/75 hover:text-foreground inline-flex items-center gap-1.5 py-0.5 text-start text-[13px] font-medium tabular-nums transition-colors outline-none bg-transparent"
     >
-      <span>{statusLabel}</span>
+      <span className={messageRunning && !visibleOpen ? "q-shine-pulse" : undefined}>{statusLabel}</span>
       <ChevronRightIcon className="size-3.5 shrink-0 opacity-50 transition-transform duration-200 group-data-[state=open]/execution-trigger:rotate-90 group-hover/execution-trigger:opacity-80 motion-reduce:transition-none" />
     </CollapsibleTrigger> : <div className="text-muted-foreground/75 py-0.5 text-[13px] font-medium tabular-nums">
       {statusLabel}

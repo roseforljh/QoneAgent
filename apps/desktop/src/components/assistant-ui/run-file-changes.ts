@@ -53,13 +53,15 @@ function mergeToolCallsForRun(runId: string, calls: readonly ToolCall[], message
   return [...byId.values()];
 }
 
+type ReadCounts = (presentation: DiffPresentation) => { added: number; removed: number } | undefined;
+
 /** Derive, never accumulate, from the existing run-bound tool results. */
-export function collectRunFileChanges(runId: string, calls: readonly ToolCall[], messages: readonly ChatMessage[]): RunFileChanges {
-  return collectToolFileChanges(mergeToolCallsForRun(runId, calls, messages));
+export function collectRunFileChanges(runId: string, calls: readonly ToolCall[], messages: readonly ChatMessage[], readCounts?: ReadCounts): RunFileChanges {
+  return collectToolFileChanges(mergeToolCallsForRun(runId, calls, messages), readCounts);
 }
 
 /** The same net change calculation also serves a bounded activity group. */
-export function collectToolFileChanges(calls: readonly Pick<ToolCall, "toolName" | "result" | "args" | "status">[]): RunFileChanges {
+export function collectToolFileChanges(calls: readonly Pick<ToolCall, "toolName" | "result" | "args" | "status">[], readCounts: ReadCounts = toolDiffStats): RunFileChanges {
   type Accumulated = { path: string; snapshots: boolean; oldContent?: string; newContent?: string; presentations: DiffPresentation[]; existed?: boolean; exists?: boolean; patchKind?: RunFileNode["changeKind"] };
   const files = new Map<string, Accumulated>();
   for (const call of calls) {
@@ -105,7 +107,7 @@ export function collectToolFileChanges(calls: readonly Pick<ToolCall, "toolName"
     let additions = 0;
     let deletions = 0;
     for (const presentation of file.presentations) {
-      const stats = toolDiffStats(presentation);
+      const stats = readCounts(presentation);
       additions += stats?.added ?? 0;
       deletions += stats?.removed ?? 0;
     }

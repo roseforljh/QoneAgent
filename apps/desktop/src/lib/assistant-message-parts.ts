@@ -79,8 +79,7 @@ export function assistantMessageContent(
         : `pi:${part.messageSequence}`;
       return orderedPart(part, parentId, streaming);
     });
-    // 工具与思考结束后开始流式输出的正文即作为结论展示，触发上方执行过程收起；
-    // 若后续模型继续调用工具，agent-events 会将该段文本归并回 commentary。
+    // 正文即时展示，后续工具仍可能把它归回 commentary；显示正文不代表本轮执行已结束。
     // 仍有工具未结束时（如 Antigravity 的 schedule 等待期间）输出的正文必然还有后续，按 commentary 留在执行过程内。
     if (streaming && message.content) {
       const toolRunning = hasRunningTool(parts);

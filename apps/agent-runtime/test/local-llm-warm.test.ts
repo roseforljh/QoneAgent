@@ -108,6 +108,8 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     let spawns = [];
     let priorityOps = [];
     let timers = [];
+    const idleChecks = [];
+    let quiet = true, busy = false;
     let nextPid = 1000;
 
     const origSetTimeout = globalThis.setTimeout;
@@ -118,6 +120,7 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     globalThis.setTimeout = ((fn, ms, ...args) => {
       const handle = origSetTimeout(fn, ms, ...args);
       if (ms === 5 * 60_000) timers.push({ ms, handle, fire: fn });
+      if (ms === 60_000) idleChecks.push(() => { clearTimeout(handle); fn(); });
       return handle;
     });
 
@@ -126,6 +129,15 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     const weightsMod = path.resolve(root, "apps/agent-runtime/src/local-llm/weights.ts");
     const serverMod = path.resolve(root, "apps/agent-runtime/src/local-llm/server.ts");
 
+    // Never open a real Windows process handle for the synthetic PIDs in this harness.
+    mock.module(path.resolve(root, "apps/agent-runtime/src/local-llm/load-policy.ts"), () => ({
+      quietMs: 60_000, loadProbe: () => () => quiet,
+      loadingPriority: pid => ({
+        update: idle => os.setPriority(pid, idle ? os.constants.priority.PRIORITY_BELOW_NORMAL : os.constants.priority.PRIORITY_LOW),
+        finish: active => os.setPriority(pid, active ? os.constants.priority.PRIORITY_NORMAL : os.constants.priority.PRIORITY_BELOW_NORMAL),
+        close() {},
+      }),
+    }));
     let engineVariant = "vulkan";
     mock.module(engineMod, () => ({
       selectEngineVariant: () => engineVariant,
@@ -139,6 +151,7 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
       localRoot: () => "C:\\\\fake-root",
       weightPath: (m) => "C:\\\\fake-root\\\\models\\\\" + m.file,
       installedModels: () => installed,
+      downloadModel: () => assert.fail("no downloads expected"),
     }));
     mock.module("node:child_process", () => ({
       spawn: (exe, args, opts) => {
@@ -176,7 +189,7 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
 
     const server = await import(serverMod);
     const states = [];
-    server.onLocalServerChange(() => states.push({ loading: server.loadingModel(), running: server.runningModel() }));
+    server.onLocalServerChange(() => states.push({ loading: server.loadingModel(), running: server.runningModel() }), () => busy);
     const waitTick = (ms = 20) => new Promise(r => origSetTimeout(r, ms));
     const waitUntil = async (fn, label) => {
       const end = Date.now() + 2000;
@@ -368,16 +381,95 @@ test("server warm residency, low-priority lifecycle, queuing, and cancellation",
     await temporary;
     assert.equal(server.runningModel(), "qwen3.5-2b");
     timers.at(-1).fire();
+    const checksBeforeIdle = ensureCalls.length;
+    quiet = false;
+    idleChecks.at(-1)();
+    assert.equal(ensureCalls.length, checksBeforeIdle, "input or pressure defers restoration before hashing the engine");
+    quiet = true;
+    busy = true;
+    idleChecks.at(-1)();
+    assert.equal(ensureCalls.length, checksBeforeIdle, "active session defers restoration");
+    busy = false;
+    idleChecks.at(-1)();
     await waitUntil(() => spawns.length === 12, "restored");
     assert.equal(server.loadingModel(), "qwen3.5-4b");
+    quiet = false;
+    await waitUntil(() => priorityOps.at(-1)?.prio === os.constants.priority.PRIORITY_LOW, "input during load reduces priority again");
+    quiet = true;
+    const pendingBackground = server.waitForBackgroundLoad("qwen3.5-2b", new AbortController().signal);
     server.stopLocalServer();
+    await assert.rejects(pendingBackground, { name: "AbortError" });
     assert.ok(states.some(s => s.loading === "qwen3.5-4b" && s.running === undefined));
     assert.ok(states.some(s => s.loading === undefined && s.running === "qwen3.5-4b"));
+    // Restoring a pinned background model must not hash the engine or spawn a process at boot.
+    mock.module(path.resolve(root, "apps/agent-runtime/src/local-llm/provider.ts"), () => ({ localModelConfig: () => ({}) }));
+    const { LocalLlmService } = await import(path.resolve(root, "apps/agent-runtime/src/local-llm/service.ts"));
+    const pinned = "qone.local/qwen3.5-4b";
+    const service = new LocalLlmService(() => {}, async () => {}, () => pinned);
+    const checks = ensureCalls.length;
+    await service.start();
+    await service.handle({ type: "localLlm.manage", action: "status", requestId: "inspect" });
+    assert.equal(ensureCalls.length, checks, "startup must not load the background model");
+    assert.equal(server.loadingModel(), undefined);
+    assert.equal(spawns.length, 12);
+    if (process.platform === "win32" && process.arch === "x64") {
+      const select = (modelId, restore) => service.handle({ type: "localLlm.manage", action: "select", requestId: "select", modelId, restore });
+      await select("qwen3.5-2b", true);
+      const staleCheck = idleChecks.at(-1);
+      await select("qwen3.5-4b", true);
+      staleCheck();
+      const beforeDictation = idleChecks.at(-1);
+      assert.equal(ensureCalls.length, checks, "late reconnect only restores the selected model");
+      const idleBefore = timers.length;
+      await server.warmForDictation("qone.local/qwen3.5-2b");
+      assert.equal(ensureCalls.length, checks);
+      const warm = server.warmForDictation(pinned);
+      const request = server.withLocalServer("qwen3.5-4b", undefined, async () => "ready");
+      await waitUntil(() => spawns.length === 13, "first demand");
+      beforeDictation();
+      await server.waitForBackgroundLoad("qwen3.5-4b", new AbortController().signal);
+      spawns[12].ready = true;
+      assert.equal(await request, "ready");
+      await warm;
+      assert.equal(ensureCalls.length, checks + 1);
+      assert.equal(timers.length, idleBefore, "the selected model stays resident");
+      await service.handle({ type: "localLlm.manage", action: "unload", requestId: "release" });
+      await server.warmForDictation(pinned);
+      await select("qwen3.5-4b", true);
+      await server.warmForDictation(pinned);
+      assert.equal(ensureCalls.length, checks + 1, "manual unload prevents speculative reload");
+      service.dispose();
+      const fresh = new LocalLlmService(() => {}, async () => {}, () => pinned);
+      fresh.start();
+      await fresh.handle({ type: "localLlm.manage", action: "select", requestId: "choose", modelId: "qwen3.5-4b", restore: false });
+      await waitUntil(() => spawns.length === 14, "choosing a deferred model starts it");
+      fresh.dispose();
+      const restored = new LocalLlmService(() => {}, async () => {}, () => pinned);
+      restored.start();
+      const cancelled = idleChecks.at(-1);
+      await restored.handle({ type: "localLlm.manage", action: "unload", requestId: "stop" });
+      cancelled();
+      assert.equal(spawns.length, 14);
+      assert.equal(server.loadingModel(), undefined, "an already queued callback cannot undo manual unload");
+      restored.dispose();
+      const memory = new LocalLlmService(() => {}, async () => {}, () => pinned);
+      memory.start();
+      memory.refreshWarmModel("cloud/other");
+      assert.equal(server.loadingModel(), undefined, "unrelated settings must not promote a deferred model");
+      quiet = false;
+      const pendingTitle = server.waitForBackgroundLoad("qwen3.5-4b", new AbortController().signal);
+      memory.refreshWarmModel(pinned);
+      await waitUntil(() => spawns.length === 15, "explicit memory selection bypasses idle wait");
+      await pendingTitle;
+      assert.equal(spawns.length, 15, "a deferred title reuses the selected model");
+      memory.dispose();
+    }
+    service.dispose();
     os.setPriority = origSetPriority;
     globalThis.setTimeout = origSetTimeout;
     globalThis.fetch = origFetch;
     console.log("WARM_TEST_OK");
-    expect(spawns.length).toBe(12);
+    expect(server.runningModel()).toBeUndefined();
     });
   `;
 

@@ -101,7 +101,11 @@ test("a video-output model completes a Pi run with a streamed generated file", a
     await adapter.setSecret("model.apiKey:video", "test-key");
     await adapter.configureModels([model]);
     expect(adapter.isDirectGenerationModel(model.id)).toBe(true);
-    await adapter.run("session", "A waterfall", { model: model.id, runId: "run-video" }, () => {});
+    const run = adapter.run("session", "A waterfall", { model: model.id, runId: "run-video" }, () => {});
+    expect(adapter.getSessions()).toHaveLength(0);
+    expect(adapter.hasActiveWork).toBe(true);
+    await run;
+    expect(adapter.hasActiveWork).toBe(false);
     expect(saved).toEqual(new Uint8Array([0, 1, 2, 3]));
     expect(events.some((event) => event.type === "message.completed" && JSON.stringify(event.payload).includes("video.mp4"))).toBe(true);
   } finally {
