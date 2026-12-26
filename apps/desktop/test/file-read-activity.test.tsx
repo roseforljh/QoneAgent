@@ -217,7 +217,7 @@ test("read file rows render a non-collapsible file button with a typed icon and 
   }
 });
 
-test("failed file read keeps the error on the single line beside its file link", () => {
+test("failed file read allows expanding error details while keeping the typed file button", () => {
   function FailedFixture() {
     const messages: ThreadMessageLike[] = [{
       id: "failed-read",
@@ -244,8 +244,7 @@ test("failed file read keeps the error on the single line beside its file link",
   const html = renderToStaticMarkup(<FailedFixture />);
   expect(html).toContain('data-slot="file-read-activity"');
   expect(html).toContain('data-status="failed"');
-  expect(html).not.toContain('data-slot="collapsible-trigger"');
-  expect(html).toContain("ENOENT");
+  expect(html).toContain('data-slot="collapsible-trigger"');
   expect(html).toContain("document-pdf-light-16.svg");
   expect(html).toContain("missing.pdf");
 });

@@ -54,7 +54,7 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
     }
     return undefined;
   }, [diffStat, liveStat, name, status, visiblePresentation]);
-  const canExpand = status === "success" && hasAppliedChange(activity);
+  const canExpand = status === "success" ? hasAppliedChange(activity) : status === "failed" && Boolean(fallbackText);
   const completedLabel = locale === "en"
     ? { created: "Created", edited: "Edited", deleted: "Deleted" }[changeKind ?? "edited"]
     : { created: "新建了", edited: "修改了", deleted: "删除了" }[changeKind ?? "edited"];

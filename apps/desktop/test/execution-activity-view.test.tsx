@@ -17,15 +17,15 @@ function Fixture({ content, running = false }: { content: ThreadMessageLike["con
 const read = (id: string) => ({ type: "tool-call" as const, toolName: "read", toolCallId: id, args: { path: `src/${id}.ts` }, result: "done" });
 const stage = (id: string, title: string) => ({ type: "tool-call" as const, toolName: ACTIVITY_TITLE_TOOL, toolCallId: id, args: { title }, result: { title } });
 
-test("read-only stages are single lines and keep the latest operation while running before settling on purpose", () => {
+test("authored stages start collapsed and keep the latest operation while running before settling on purpose", () => {
   const content: ThreadMessageLike["content"] = [stage("inspect", "排查生命周期为何被覆盖"), read("source"),
     { type: "tool-call", toolName: "powershell", toolCallId: "verify", args: { command: "bun test" }, result: "passed" }];
   const active = renderToStaticMarkup(<Fixture running content={content} />);
-  expect(active).toMatch(/<span[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+  expect(active).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
   expect(active).not.toContain('title="排查生命周期为何被覆盖"');
   expect(active).not.toContain("src/source.ts");
   expect(active).not.toContain(ACTIVITY_TITLE_TOOL);
-  expect(active).not.toContain('aria-expanded="false"');
+  expect(active).toContain('aria-expanded="false"');
   const completed = renderToStaticMarkup(<Fixture content={content} />);
   expect(completed).toContain('title="排查生命周期为何被覆盖"');
   expect(completed).not.toContain("已读取文件，运行了一个命令");
@@ -42,20 +42,20 @@ test("a running authored stage shows the latest operation during and right after
   try {
     serverState.toolCalls = [{ toolCallId: "verify", toolName: "powershell", runId: "run", status: "running", args: { command: "bun test" } }];
     const running = renderToStaticMarkup(<Fixture running content={content} />);
-    expect(running).toMatch(/<span[^>]+title="[^"]*bun test/);
+    expect(running).toMatch(/<button[^>]+title="[^"]*bun test/);
 
     serverState.toolCalls = [{ toolCallId: "verify", toolName: "powershell", runId: "run", status: "success", args: { command: "bun test" } }];
     const finishedContent: ThreadMessageLike["content"] = [...content.slice(0, 2), { ...content[2]!, result: "passed" }];
     const betweenTools = renderToStaticMarkup(<Fixture running content={finishedContent} />);
-    expect(betweenTools).toMatch(/<span[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+    expect(betweenTools).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
     expect(betweenTools).not.toContain('title="排查命令执行安全"');
 
     const withBlankTrailingText = renderToStaticMarkup(<Fixture running content={[...finishedContent, { type: "text", text: " \n " }]} />);
-    expect(withBlankTrailingText).toMatch(/<span[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+    expect(withBlankTrailingText).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
     expect(withBlankTrailingText).not.toContain('title="排查命令执行安全"');
 
     const warmingReasoning = renderToStaticMarkup(<Fixture running content={[...finishedContent, { type: "reasoning", text: "我", status: { type: "running" } }]} />);
-    expect(warmingReasoning).toMatch(/<span[^>]+title="(?:运行了 bun test|Ran bun test)"/);
+    expect(warmingReasoning).toMatch(/<button[^>]+title="(?:运行了 bun test|Ran bun test)"/);
     expect(warmingReasoning).not.toContain('title="排查命令执行安全"');
 
     const completed = renderToStaticMarkup(<Fixture content={finishedContent} />);
@@ -139,7 +139,7 @@ test("the real message renderer shows one phase header across reasoning and mult
   expect(active).toMatch(/title="(?:读取了 src\/second\.ts|Read src\/second\.ts)"/);
   expect(active).not.toContain('title="Evaluate"');
   expect(active).not.toContain('data-slot="reasoning"');
-  expect(active).not.toContain('aria-expanded="false"');
+  expect(active).toContain('aria-expanded="false"');
 });
 
 test("the phase title switches to thinking after its tools complete", () => {
@@ -205,12 +205,25 @@ test("a model-authored child acknowledgement stays between the returned child ca
   expect(withoutReceipt).not.toContain("已收到");
 });
 
-test("a group only exposes its disclosure when a real change arrives", () => {
-  const edit = { type: "tool-call" as const, toolName: "edit", toolCallId: "change", args: { path: "file.ts", oldText: "old", newText: "new" } };
-  const snapshot = (newContent: string) => ({ ...edit, result: { details: { fileChanges: [{ path: "file.ts", oldContent: "old", newContent }] } } });
-  for (const action of [edit, snapshot("old"), snapshot("new")]) {
-    const html = renderToStaticMarkup(<Fixture running content={[stage("verify", "Verify files"), read("a"), action]} />);
-    expect(html.includes('data-slot="tool-disclosure-chevron"')).toBe("result" in action && action.result.details.fileChanges[0]?.newContent === "new");
-    expect(html).toContain("q-shine-text");
-  }
+test("drafting or no-op edits stay non-expandable while regular tools such as server_exec remain expandable", () => {
+  const drafting = renderToStaticMarkup(<Fixture running content={[
+    { type: "tool-call", toolName: "edit", toolCallId: "draft", args: {} },
+  ]} />);
+  expect(drafting).not.toContain("aria-expanded");
+  expect(drafting).toContain("q-shine-text");
+
+  const noopEdit = renderToStaticMarkup(<Fixture content={[
+    { type: "tool-call", toolName: "edit", toolCallId: "noop", args: { path: "file.ts", oldText: "old", newText: "old" }, result: { details: { fileChanges: [{ path: "file.ts", oldContent: "old", newContent: "old" }] } } },
+  ]} />);
+  expect(noopEdit).not.toContain("aria-expanded");
+
+  const appliedEdit = renderToStaticMarkup(<Fixture content={[
+    { type: "tool-call", toolName: "edit", toolCallId: "applied", args: { path: "file.ts", oldText: "old", newText: "new" }, result: { details: { fileChanges: [{ path: "file.ts", oldContent: "old", newContent: "new" }] } } },
+  ]} />);
+  expect(appliedEdit).toContain('aria-expanded="false"');
+
+  const serverExec = renderToStaticMarkup(<Fixture content={[
+    { type: "tool-call", toolName: "server_exec", toolCallId: "sql", args: { command: "docker compose exec -T postgres psql -c 'SELECT 1'" }, result: { stdout: "1\n" } },
+  ]} />);
+  expect(serverExec).toContain('aria-expanded="false"');
 });

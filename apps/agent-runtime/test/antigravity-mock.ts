@@ -10,6 +10,7 @@ export type AcpCall = { method: string; params: { sessionId?: string; prompt?: A
  * and each prompt echoed back as the agent's reply with agy's usage_update (used/size).
  * A prompt containing "[long]" keeps working. As agy 1.5+ does, the next prompt then ends it with
  * end_turn at once and carries the work on; with "[asking]" the next prompt is refused instead.
+ * "[hung]" is "[long]" with a background run_command that never ends.
  */
 export async function mockAgy(eligibilityError?: string): Promise<{ launcher: string; calls: () => Promise<AcpCall[]>; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "qone-agy-mock-"));
@@ -84,7 +85,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       setTimeout(() => { say("steered:" + text + ";"); end(msg.id); }, 50);
       return;
     }
-    if (text.includes("[long]") || text.includes("[asking]")) {
+    if (text.includes("[hung]")) send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "hung", name: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: "pg_ctl start" } } } });
+    if (text.includes("[long]") || text.includes("[asking]") || text.includes("[hung]")) {
       open = { id: msg.id, asking: text.includes("[asking]") };
       return say("working;");
     }

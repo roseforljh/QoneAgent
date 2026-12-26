@@ -16,6 +16,7 @@ export { buildAntigravityHistoryContext } from "./history.js";
 import { buildPromptBlocks, buildTurnInput, type TurnDeliveryState, type TurnInputOptions } from "./turn-input.js";
 import { BRIDGE_CALL_TOOL } from "./deferred-tools.js";
 import { TurnPrompts } from "./turn-prompts.js";
+import { BackgroundCommandWatch } from "./background-command-watch.js";
 import {
   AntigravityAcpClient,
   parseAcpConfigOptions,
@@ -144,6 +145,7 @@ interface ActiveTurnState {
   isolated: boolean;
   abortController: AbortController;
   prompts: TurnPrompts;
+  commandWatch: BackgroundCommandWatch;
   messageStarted: boolean;
   contentIndex: number;
   activeBlock: "text" | "reasoning" | null;
@@ -181,8 +183,9 @@ export class AntigravityAcpRuntime {
   private readonly systemPrompt: () => string;
   private readonly maxIdleSessions: number;
   private readonly idleTimeoutMs: number;
+  private readonly commandCheckMs?: number;
 
-  constructor(options: { hooks: AntigravityRuntimeHooks; resolveBinary: () => Promise<string>; getSandbox: () => boolean; store?: AcpSessionStore; systemPrompt?: () => string; maxIdleSessions?: number; idleTimeoutMs?: number }) {
+  constructor(options: { hooks: AntigravityRuntimeHooks; resolveBinary: () => Promise<string>; getSandbox: () => boolean; store?: AcpSessionStore; systemPrompt?: () => string; maxIdleSessions?: number; idleTimeoutMs?: number; commandCheckMs?: number }) {
     this.hooks = options.hooks;
     this.resolveBinary = options.resolveBinary;
     this.getSandbox = options.getSandbox;
@@ -190,6 +193,7 @@ export class AntigravityAcpRuntime {
     this.systemPrompt = options.systemPrompt ?? (() => "");
     this.maxIdleSessions = options.maxIdleSessions ?? MAX_IDLE_ACP_SESSIONS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_ACP_TIMEOUT_MS;
+    this.commandCheckMs = options.commandCheckMs;
   }
 
   private clearIdleTimer(sessionId: string): void {
@@ -368,6 +372,13 @@ export class AntigravityAcpRuntime {
       isolated: Boolean(opts.isolated),
       abortController,
       prompts: new TurnPrompts((blocks) => slot.client.prompt(slot.acpSessionId, blocks)),
+      commandWatch: new BackgroundCommandWatch(
+        () => this.pendingApprovalsBySession.get(sessionId)?.size ? [] : [...turn.tools.values()].filter((tool) => !tool.finished),
+        (prompt) => {
+          this.flushAssistantMessage(turn, "stop");
+          turn.allAssistantText.push("\n\n");
+          void this.steer(sessionId, prompt);
+        }, this.commandCheckMs),
       messageStarted: false,
       contentIndex: 0,
       activeBlock: null,
@@ -427,6 +438,7 @@ export class AntigravityAcpRuntime {
 
       this.hooks.push("turn.completed", {}, opts.eventSessionId, opts.runId);
     } finally {
+      turn.commandWatch.stop();
       opts.signal?.removeEventListener("abort", onExternalAbort);
       if (slot.activeTurn === turn) slot.activeTurn = undefined;
       this.activeTurnsByRun.delete(opts.runId);
@@ -604,6 +616,7 @@ export class AntigravityAcpRuntime {
       return;
     }
 
+    if (kind !== "tool_call_update" || isAcpToolTerminalStatus(String(update.status))) turn.commandWatch.touch();
     if (kind === "agent_thought_chunk") {
       const delta = extractAcpContentText(update.content);
       if (!delta) return;
@@ -874,23 +887,9 @@ export class AntigravityAcpRuntime {
     for (const call of turn.pendingToolCalls) {
       content.push({ type: "toolCall", id: call.id, name: call.name, arguments: call.arguments });
     }
-    const usage = turn.usage
-      ? {
-          input: turn.usage.input,
-          output: turn.usage.output,
-          cacheRead: turn.usage.cacheRead,
-          cacheWrite: turn.usage.cacheWrite,
-          totalTokens: turn.usage.total,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        }
-      : {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        };
+    const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+    const { input, output, cacheRead, cacheWrite, total: totalTokens } = turn.usage ?? none;
+    const usage = { input, output, cacheRead, cacheWrite, totalTokens, cost: none };
     this.hooks.push("message.completed", {
       message: {
         role: "assistant",

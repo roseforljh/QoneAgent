@@ -1,4 +1,3 @@
-import { useShallow } from "zustand/shallow";
 import { useConversationStore } from "../../lib/conversation-context";
 import { CodexBoltIcon as BoltIcon, CodexBrowserIcon as BrowserIcon, CodexChatBubblesIcon as ChatBubblesIcon, CodexFileSearchIcon as FileSearchIcon, CodexPenLineIcon as PenLineIcon, CodexSearchIcon as SearchIcon, CodexTerminalIcon as TerminalIcon, CodexWrenchIcon as WrenchIcon, type ExecutionIcon } from "./execution-icons";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useMemo, useState, type FC } from "react";
@@ -9,9 +8,11 @@ import {
   type TimelineStep,
 } from "./elements/tool-timeline";
 import { ToolCall } from "./elements/tool-call";
-import { toolActivity, toolCallStatus, toolResultText } from "./tool-call-display";
+import { ToolResultView } from "./elements/tool-result";
+import { formatToolPayload, toolActivity, toolCallStatus, toolResultText } from "./tool-call-display";
+import { detectToolPreview } from "./tool-preview";
 import { toolActionSummary, toolFullTarget, toolOperationLabels, toolPreparationLabel, toolTarget } from "./tool-action-summary";
-import { detectToolPresentation, toolPresentationSummary } from "./tool-presentation";
+import { detectToolPresentation, toolDiffStats, toolPresentationSummary, type ToolPresentation } from "./tool-presentation";
 import { useLocale, type Locale } from "../../localization";
 import { latestSummaryStep, toolGroupSummary } from "./tool-group-summary";
 import type { ToolCall as StoreToolCall } from "../../store";
@@ -41,6 +42,62 @@ type ToolMeta = { verb: { zh: string; en: string }; icon: ExecutionIcon };
 type ToolPartState = Extract<PartState, { type: "tool-call" }>;
 type SessionTimelineStep = TimelineStep & { toolName?: string; target: string; fullTarget?: string; filePaths?: string[]; failed?: boolean; integration?: ToolIntegration };
 const GenerativeUISurface = lazy(async () => ({ default: (await import("./generative-ui-block")).GenerativeUISurface }));
+
+function mediaDetails(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const details = (value as { details?: unknown }).details;
+  return details && typeof details === "object" && !Array.isArray(details) ? details as Record<string, unknown> : undefined;
+}
+
+/** 仅当展开面板内确有实际结果、预览或输出可查看时才允许展开，避免展开后只重复显示状态标题。 */
+function hasExpandablePresentation(presentation: ToolPresentation | undefined): boolean {
+  if (!presentation) return false;
+  switch (presentation.kind) {
+    case "diff":
+      return Boolean(presentation.patch?.trim() || presentation.oldFile?.content !== presentation.newFile?.content);
+    case "file":
+      return Boolean(presentation.content);
+    case "terminal":
+      return Boolean(presentation.output.trim() || presentation.stderr?.trim() || presentation.command?.trim() || presentation.exitCode !== undefined || presentation.timedOut || presentation.truncated);
+    case "search":
+      return Boolean(presentation.items.length || presentation.text?.trim());
+    case "image":
+      return Boolean(presentation.src);
+    case "script":
+      return Boolean(presentation.code.trim() || presentation.calls.length || presentation.output.trim() || presentation.images.length);
+    case "text":
+      return Boolean(presentation.text.trim());
+    case "unknown": {
+      if (presentation.text?.trim()) return true;
+      const json = presentation.debugJson.trim();
+      if (!json || json === '""' || json === "null" || json === "{}" || json === "[]") return false;
+      try {
+        const parsed = JSON.parse(json) as { content?: unknown };
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length === 1 && Array.isArray(parsed.content)
+          && parsed.content.every((block) => !block || (typeof block === "object" && (block as { type?: unknown }).type === "text" && !String((block as { text?: unknown }).text ?? "").trim()))) {
+          return false;
+        }
+      } catch { /* 非 JSON 原文保持可展开 */ }
+      return true;
+    }
+  }
+}
+
+function MediaExecutionInfo({ toolName, result, call, locale }: { toolName: string; result: unknown; call?: StoreToolCall; locale: Locale }) {
+  if (!toolName.startsWith("qone_video_") && !toolName.startsWith("qone_media_")) return null;
+  const details = mediaDetails(result);
+  if (!details?.transport) return null;
+  const duration = call?.startedAt !== undefined && call.completedAt !== undefined ? `${Math.max(0, call.completedAt - call.startedAt)} ms` : undefined;
+  const values = [
+    locale === "en" ? `route=${String(details.transport)}` : `链路=${String(details.transport)}`,
+    locale === "en" ? `fullVideo=${String(details.fullVideoAttached)}` : `完整视频=${String(details.fullVideoAttached)}`,
+    locale === "en" ? `frames=${String(details.framesExtracted)}` : `帧数=${String(details.framesExtracted)}`,
+    locale === "en" ? `audio=${String(details.audioExtracted)}` : `音频=${String(details.audioExtracted)}`,
+    locale === "en" ? `timestamps=${String(details.timestampsApplied)}` : `时间点=${String(details.timestampsApplied)}`,
+    duration ? (locale === "en" ? `time=${duration}` : `耗时=${duration}`) : undefined,
+  ].filter(Boolean);
+  return <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 px-1 font-mono text-[11px] text-foreground/50">{values.map((value) => <span key={value}>{value}</span>)}</div>;
+}
 
 const TOOL_META: Record<string, ToolMeta> = {
   dispatch_subagent: { verb: { zh: "创建子代理", en: "Create subagent" }, icon: WrenchIcon },
@@ -166,6 +223,7 @@ const ToolCallEntry: FC<ToolCallEntryProps> = (props) => {
 
 const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = ({ part, step, prepared = false, showIcon = false, messageRunning, shimmer = false, awaitingLabel, call }) => {
   const { locale, t } = useLocale();
+  const [open, setOpen] = useState(false);
   const status = toolActivity(part, call, prepared, messageRunning);
   const failed = status === "failed";
   const result = call?.result !== undefined ? call.result : part.result !== undefined ? part.result : call?.summary;
@@ -174,7 +232,12 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   // A failed batch edit may still have written some files: disk evidence shows those as applied,
   // and the call row below reports the error for the files that were not written.
   const partiallyApplied = failed && fileActivities.length > 0 && toolFileChanges(result).length > 0;
-  const editing = step.category === "file-change";
+  const normalizedResult = useMemo(() => result !== undefined
+    ? detectToolPresentation(part.toolName, partiallyApplied ? failureResult(result) : result, failed ? undefined : args)
+    : undefined, [part.toolName, result, args, failed, partiallyApplied]);
+  const livePresentation = useMemo(() => detectToolPreview(part.toolName, args), [part.toolName, args]);
+  const presentation = normalizedResult ?? (status !== "success" && status !== "failed" ? livePresentation : undefined);
+  const editing = livePresentation?.kind === "diff" || livePresentation?.kind === "file" || step.category === "file-change" || step.icon === PenLineIcon;
   const operationLabels = toolOperationLabels(part, step.verb, locale);
   const activeLabel = status === "generating"
     ? editing ? t("chat.toolGeneratingEdit") : toolPreparationLabel(part, step, locale)
@@ -183,11 +246,23 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
         : editing ? t("chat.toolApplyingEdit")
           : step.integration ? t("chat.toolUsingIntegration", { name: step.integration.name })
             : operationLabels.active;
-  // Ordinary activity rows never need a serialized request or a parsed result panel.
-  const error = partiallyApplied ? failureResult(result) : result;
-  const errorText = failed ? toolResultText(toolPresentationSummary(detectToolPresentation(part.toolName, error), locale), error, t("chat.toolFailed")) : undefined;
+  const preview = editing && status !== "success" && status !== "failed";
+  const presentationText = presentation ? toolPresentationSummary(presentation, locale) : undefined;
+  const resultText = toolResultText(
+    presentationText,
+    result,
+    status === "waiting" ? t("chat.toolApprovalPending")
+      : status === "failed" ? t("chat.toolFailed")
+        : status === "success" ? t("chat.toolNoResult") : t("chat.toolResultPending"),
+  );
+  const stat = useMemo(() => presentation && status === "success" ? toolDiffStats(presentation) : undefined, [presentation, status]);
+  const visiblePresentation = failed && presentation?.kind === "diff" ? undefined : presentation;
+  const visibleResultText = failed && !visiblePresentation && presentation?.kind === "diff"
+    ? t("chat.toolFailed") : resultText;
+  const rawResult = partiallyApplied ? failureResult(result) : result;
+  const hasRawResult = Boolean((status === "success" || failed) && !visiblePresentation && formatToolPayload(rawResult).trim());
   const fileRows = fileActivities.map((activity, index) => <FileChangeActivityRow key={`${part.toolCallId}-${activity.path}-${index}`} activity={activity}
-    status={partiallyApplied ? "success" : status} operation={part.toolName} activeLabel={activeLabel} fallbackText={errorText} showIcon={showIcon}
+    status={partiallyApplied ? "success" : status} operation={part.toolName} activeLabel={activeLabel} fallbackText={failed && formatToolPayload(rawResult).trim() ? resultText : undefined} showIcon={showIcon}
     shimmer={shimmer && index === fileActivities.length - 1} />);
   if (fileActivities.length && !partiallyApplied) return <div className="flex min-w-0 flex-1 flex-col gap-2">{fileRows}</div>;
 
@@ -195,6 +270,12 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
   const baseLabel = status === "cancelled" ? t("servers.view.cancelled") : status === "queued" || status === "waiting" ? activeLabel : failed ? t("chat.toolActionFailed", { operation: step.integration?.name ?? step.verb })
     : step.integration ? (step.integration.id === "web" ? t("chat.toolReadWeb") : t("chat.toolGroupSource", { sources: step.integration.name })) : operationLabels.completed;
   const label = !failed && !running && shimmer && !step.chip && awaitingLabel ? awaitingLabel : baseLabel;
+  const hasMediaInfo = Boolean((part.toolName.startsWith("qone_video_") || part.toolName.startsWith("qone_media_")) && mediaDetails(result)?.transport);
+  const hasResultBody = hasMediaInfo || hasExpandablePresentation(visiblePresentation) || hasRawResult;
+  // 构思改动、无实际变更的编辑以及尚无任何可展示内容的运行中/空结果工具行均不提供展开。
+  const canExpand = editing
+    ? (failed && hasResultBody) || (status === "success" && Boolean(stat && (stat.added > 0 || stat.removed > 0)))
+    : hasResultBody;
 
   const toolCall = (
     <ToolCall
@@ -202,17 +283,26 @@ const GenericToolCallEntry: FC<ToolCallEntryProps & { call?: StoreToolCall }> = 
       label={label}
       activeLabel={activeLabel}
       query={partiallyApplied ? "" : step.chip}
-      fullTarget={failed ? [!partiallyApplied && step.fullTarget, errorText].filter(Boolean).join(" · ") : step.fullTarget}
-      canExpand={false}
-      result={null}
+      fullTarget={partiallyApplied ? undefined : step.fullTarget}
+      stat={stat && (stat.added > 0 || stat.removed > 0) ? stat : undefined}
+      request={formatToolPayload(call?.argsText || call?.args || part.argsText || part.args)}
+      resultHasOwnFrame={visiblePresentation !== undefined && visiblePresentation.kind !== "text"}
+      canExpand={canExpand}
+      result={<>
+        <MediaExecutionInfo toolName={part.toolName} result={result} call={call} locale={locale} />
+        {preview && <p className="mb-2 text-xs text-foreground/50">{t("chat.toolPreview")}</p>}
+        {visiblePresentation ? <ToolResultView presentation={visiblePresentation} running={running} emptyText={status === "success" ? t("chat.toolNoResult") : failed ? t("chat.toolFailed") : status === "waiting" ? t("chat.toolApprovalPending") : t("chat.toolResultPending")} /> : <span className="px-1 py-1 text-xs text-foreground/70">{status === "success" || failed ? visibleResultText : activeLabel}</span>}
+      </>}
       running={running}
       shimmer={shimmer}
       pending={status === "queued" || status === "generating"}
       waiting={status === "waiting"}
       cancelled={status === "cancelled"}
       failed={failed}
-      open={false}
-      onOpenChange={() => {}}
+      requestLabel={t("chat.toolRequest")}
+      resultLabel={t("chat.toolResult")}
+      open={open}
+      onOpenChange={setOpen}
       className="min-w-0 max-w-none flex-1"
     />
   );
@@ -262,10 +352,6 @@ const SessionTimelineImpl: FC<{ startIndex: number; endIndex: number; activityRa
     () => visibleTimelineToolParts(parts, startIndex, endIndex, liveCallsById, subagents, conversationMessages, sessionId, parentRunId),
     [conversationMessages, endIndex, liveCallsById, parentRunId, parts, sessionId, startIndex, subagents],
   );
-  // A non-expandable summary must not swallow a destination, sent message or failure.
-  const nestedIds = useConversationStore(useShallow((state) => executedToolParts.flatMap((part) =>
-    part.toolName === "codemode" && (backgroundJobLinks(state.toolCalls).byParentCallId.has(part.toolCallId)
-      || nestedBrowserActivitiesByParent(state.toolCalls).has(part.toolCallId)) ? [part.toolCallId] : [])));
   const steps = useMemo(
     () => executedToolParts.map((part) => toStep(part, locale, liveCallsById.get(part.toolCallId), mcpServers)),
     [executedToolParts, liveCallsById, locale, mcpServers],
@@ -320,14 +406,7 @@ const SessionTimelineImpl: FC<{ startIndex: number; endIndex: number; activityRa
     : thinking ? (fullSummary || title || t("chat.reasoningActive")) : "";
 
   const stepsById = useMemo(() => new Map(steps.map((step, index) => [step.id, index])), [steps]);
-  const canExpand = steps.some((step) => step.filePaths?.length) || Boolean(activityRanges?.some((range) => range.type === "compaction" || range.type === "agent-message"));
-  const keepVisible = (part: ToolPartState, index: number) => {
-    const call = liveCallsById.get(part.toolCallId);
-    return steps[index].failed || isSubagentTool(part.toolName) || isBuiltInBrowserTool(part.toolName)
-      || part.toolName === "message_session" || part.toolName === "project_sessions"
-      || nestedIds.includes(part.toolCallId) || backgroundJobLink(call?.args ?? part.args, call?.result ?? part.result);
-  };
-  const details = canExpand && activityRanges?.flatMap((range) => {
+  const details = activityRanges?.flatMap((range) => {
     if (range.type === "reasoning") return [<MessagePrimitive.PartByIndex key={`reasoning-${range.index}`} index={range.index} components={{ Reasoning }} />];
     if (range.type === "compaction") return [<ContextCompactionMarker key={range.marker.id} {...range.marker} />];
     if (range.type === "agent-message") return [<InlineAgentMessage key={range.message.id} message={range.message} />];
@@ -357,8 +436,9 @@ const SessionTimelineImpl: FC<{ startIndex: number; endIndex: number; activityRa
   const liveActiveLabel = activeLabel || awaitingFallbackLabel || restingLabel || title || "";
   const liveFullActiveLabel = fullActiveLabel || awaitingFallbackLabel || fullSummary || title || "";
   const showSummaryIcon = working ? Boolean(restingLabel) : !title;
+  const canExpand = steps.length > 0 || Boolean(details?.length);
 
-  return <>
+  return (
     <ToolTimeline
       steps={steps}
       visibleSteps={steps.length}
@@ -378,9 +458,7 @@ const SessionTimelineImpl: FC<{ startIndex: number; endIndex: number; activityRa
       reasoningPreview={showingReasoningPreview ? reasoningPreview : undefined}
       failureLabel={title && failedCount ? t(failedCount === 1 ? "chat.toolGroupFailedOne" : "chat.toolGroupFailedMany", { count: failedCount }) : undefined}
     />
-    {!canExpand && executedToolParts.map((part, index) => keepVisible(part, index) &&
-      <ToolCallEntry key={part.toolCallId} showIcon part={part} step={steps[index]} prepared={preparedIds.has(part.toolCallId)} messageRunning={messageRunning} />)}
-  </>;
+  );
 };
 
 export const SessionTimeline = memo(SessionTimelineImpl);

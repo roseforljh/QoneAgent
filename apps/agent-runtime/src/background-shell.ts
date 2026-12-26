@@ -16,6 +16,8 @@ const PUBLISHED_OUTPUT_CHARS = 20_000;
 const CARD_COMMAND_LENGTH = 300;
 /** A call holding its turn this long moves to the background: the "about a minute" the shell guideline names. */
 const DETACH_AFTER_MS = 60_000;
+/** A background command this long without a sign of life may never end, and only its end wakes the model; have it checked. */
+export const QUIET_COMMAND_MS = 3 * 60_000;
 
 export interface BackgroundRunOptions { model?: string; permissionMode?: RunPermissionMode; thinking?: RunThinkingLevel; serverIds?: string[] }
 
@@ -71,6 +73,9 @@ interface Job {
   readSilently?: boolean;
   finished?: Promise<void>;
   retry?: ReturnType<typeof setTimeout>;
+  /** Pending look at a silent command. */
+  quietTimer?: ReturnType<typeof setTimeout>;
+  lastOutputAt: number;
   publishTimer?: ReturnType<typeof setTimeout>;
   publishedAt: number;
 }
@@ -112,7 +117,7 @@ export class BackgroundShellJobs {
 
   /** `settings` keeps each conversation's options across restarts, so a woken turn sends the same model, thinking and servers and the cached prefix still matches. */
   constructor(private readonly host: BackgroundShellHost, private readonly settings?: Pick<SettingsRepo, "get" | "set" | "deletePrefix">,
-    private readonly detachAfterMs = DETACH_AFTER_MS) {}
+    private readonly detachAfterMs = DETACH_AFTER_MS, private readonly quietMs = QUIET_COMMAND_MS) {}
 
   /** The options a woken turn reuses: those of the turn that started the command. */
   noteRun(sessionId: string, options: BackgroundRunOptions): void {
@@ -186,7 +191,7 @@ export class BackgroundShellJobs {
             : this.attend(tool, sessionId, false, options, [toolCallId, input as never, signal, onUpdate, ctx]);
         }
         const { job, result } = this.launch(tool, sessionId, false, [toolCallId, { ...options.backgroundDefaults, ...input } as never, undefined, undefined, ctx]);
-        this.adopt(job, result);
+        this.adopt(job, result, options.blocked);
         const text = `Started in background as jobId=${job.id}. Do NOT sleep, wait, or poll for it (sleeping blocks automatic delivery). ${DELIVERY_NOTE}`;
         return { content: [{ type: "text", text }], details: { jobId: job.id }, structuredContent: shellPlaceholder(text) } as never;
       },
@@ -296,6 +301,7 @@ export class BackgroundShellJobs {
       job.stopped = true;
       job.controller.abort();
       clearTimeout(job.retry);
+      clearTimeout(job.quietTimer);
       clearTimeout(job.publishTimer);
       this.jobs.delete(job.id);
       this.scripts.delete(job);
@@ -314,7 +320,7 @@ export class BackgroundShellJobs {
     try {
       while (!await settledWithin(result, this.detachAfterMs)) {
         if (options.auto === false || signal?.aborted || options.blocked?.()) continue;
-        this.adopt(job, result);
+        this.adopt(job, result, options.blocked);
         const text = `Still running after ${Math.round((Date.now() - job.startedAt) / 1000)}s, so it moved to the background as jobId=${job.id}. It was not stopped: do NOT run it again, sleep, wait, or poll for it. ${DELIVERY_NOTE}`;
         return { content: [{ type: "text", text }], details: { jobId: job.id, detached: true }, ...(script ? {} : { structuredContent: shellPlaceholder(text) }) } as never;
       }
@@ -327,11 +333,13 @@ export class BackgroundShellJobs {
     const { command, code } = input as CallInput;
     const job: Job = {
       id: randomUUID().slice(0, 8), sessionId, toolCallId, toolName: tool.name, script, command: (script ? code : command) ?? "", startedAt: Date.now(),
-      options: this.runOptions.get(sessionId) ?? {}, controller: new AbortController(), output: "", publishedAt: 0,
+      options: this.runOptions.get(sessionId) ?? {}, controller: new AbortController(), output: "", publishedAt: 0, lastOutputAt: Date.now(),
     };
     if (script) this.scripts.add(job);
     const result = Promise.resolve().then(() => tool.execute(toolCallId, input, job.controller.signal, (update) => {
-      job.output = textOf(update as CallResult) || (script ? scriptProgress(update as CallResult) : "") || job.output;
+      const output = textOf(update as CallResult) || (script ? scriptProgress(update as CallResult) : "") || job.output;
+      if (output !== job.output) job.lastOutputAt = Date.now();
+      job.output = output;
       if (job.detached) this.schedulePublish(job);
       else onUpdate?.(update);
     }, ctx)).finally(() => { this.scripts.delete(job); });
@@ -339,9 +347,10 @@ export class BackgroundShellJobs {
   }
 
   /** Tracks launched work as a background command and delivers its result. */
-  private adopt(job: Job, work: ReturnType<Execute>): void {
+  private adopt(job: Job, work: ReturnType<Execute>, blocked?: () => boolean): void {
     job.detached = true;
     this.jobs.set(job.id, job);
+    this.watchQuiet(job, this.quietMs, blocked);
     this.host.lifecycle?.(this.info(job), job.toolName);
     this.publish(job);
     job.finished = work
@@ -353,6 +362,7 @@ export class BackgroundShellJobs {
       .then((result) => {
         job.result = { ...result, seconds: Math.round((Date.now() - job.startedAt) / 100) / 10 };
         clearTimeout(job.publishTimer);
+        clearTimeout(job.quietTimer);
         if (this.jobs.has(job.id)) {
           this.host.lifecycle?.(this.info(job), job.toolName);
           this.publish(job);
@@ -362,6 +372,26 @@ export class BackgroundShellJobs {
           this.deliver(job);
         }
       });
+  }
+
+  /** Has the model look once at a command that went silent. Only once: a server may stay silent for good. */
+  private watchQuiet(job: Job, delay: number, blocked?: () => boolean): void {
+    job.quietTimer = setTimeout(async () => {
+      const wait = job.lastOutputAt + this.quietMs - Date.now();
+      if (wait > 0 || blocked?.()) return this.watchQuiet(job, Math.max(wait, DELIVERY_RETRY_MS), blocked);
+      const seconds = Math.round((Date.now() - job.lastOutputAt) / 1000);
+      const prompt = [
+        BACKGROUND_SHELL_MARKER,
+        `Background command still running (${this.status(job)}) with no new output for ${seconds}s: jobId=${job.id}`,
+        "Command:", this.label(job),
+        "Output so far:", job.output.slice(-2000) || "(none)",
+        "This is an automatic check, sent once. Find out now whether the command is stuck, for example waiting for input or for a process it started that never exits. If so, stop it with shell_job and continue the work another way. If it is meant to keep running or is really making progress, leave it and briefly say so.",
+      ].join("\n");
+      const notice = { jobId: job.id, title: runtimeText("background-shell.title"), content: `${runtimeText("background-shell.quiet", { seconds })}\n\n${this.commandBlock(job)}`, prompt };
+      const sent = !this.hasWakingJob(job.sessionId) && (this.host.queueLive(job.sessionId, prompt)
+        || await Promise.resolve(this.host.wake(job.sessionId, notice, job.options)).catch(() => false));
+      if (!sent && !job.result && !job.stopped && this.jobs.has(job.id)) this.watchQuiet(job, DELIVERY_RETRY_MS, blocked);
+    }, delay);
   }
 
   private info(job: Job): BackgroundShellJobInfo {

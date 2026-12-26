@@ -19,6 +19,7 @@ export const runtimeCopy = {
   "localLlm.missing": { en: "Download this model in Local deployment first.", "zh-CN": "请先在「本地部署」中下载该模型。" },
   "localLlm.start": { en: "Could not start the local model: {detail}", "zh-CN": "本地模型启动失败：{detail}" },
   "background-shell.exited": { en: "Finished with exit code {code} after {seconds}s", "zh-CN": "已结束，退出码 {code}，用时 {seconds} 秒" },
+  "background-shell.quiet": { en: "Still running with no new output for {seconds}s; checking it", "zh-CN": "仍在运行，已 {seconds} 秒没有新输出，正在检查" },
   "background-shell.ended": { en: "Ended without an exit code after {seconds}s", "zh-CN": "未正常结束，用时 {seconds} 秒" },
   "skills.builtin.reserved": { en: "{name} is a built-in skill. Use its switch and update button to manage it.", "zh-CN": "{name} 是内置技能，请通过开关和更新按钮管理，不能重复安装或覆盖。" },
   "skills.builtin.unknown": { en: "Unknown built-in skill", "zh-CN": "未知的内置技能" },

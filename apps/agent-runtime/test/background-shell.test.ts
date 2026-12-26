@@ -89,6 +89,25 @@ describe("background shell commands", () => {
     expect(events).toHaveLength(0);
   }, 20_000);
 
+  test("a command that goes silent without ending wakes the conversation once, and its result still arrives", async () => {
+    const prompts: string[] = [];
+    let refuse = true;
+    const jobs = new BackgroundShellJobs({
+      queueLive: () => false,
+      wake: (_sessionId, notice) => { if (refuse) { refuse = false; return false; } prompts.push(notice.prompt); return true; },
+      publish: () => {},
+    }, undefined, undefined, 1500);
+    const shell = jobs.wrap(createPowerShellTool(os.tmpdir()) as unknown as ToolDefinition, "s1");
+    await shell.execute("call", { command: "'BEFORE_HANG'; Start-Sleep -Seconds 8; 'AFTER_HANG'", background: true } as never, undefined, undefined, undefined as never);
+    for (let i = 0; i < 600 && prompts.length < 2; i++) await Bun.sleep(25);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toStartWith(BACKGROUND_SHELL_MARKER);
+    expect(prompts[0]).toContain("still running");
+    expect(prompts[0]).toContain("BEFORE_HANG");
+    expect(prompts[1]).toContain("exited with code 0");
+    expect(prompts[1]).toContain("AFTER_HANG");
+  }, 20_000);
+
   test("without background the command runs in the call", async () => {
     const { run, events } = setup({});
     expect(text(await run({ command: "'inline'" }))).toContain("inline");

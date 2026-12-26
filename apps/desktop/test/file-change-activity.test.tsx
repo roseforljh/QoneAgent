@@ -95,7 +95,17 @@ test("live edit and write stream colored rolling line counts while coding", () =
     "generating",
   );
   const writeHtml = renderToStaticMarkup(<FileChangeActivityRow activity={liveWrite[0]!} status="generating" operation="write" onOpenFile={() => {}} />);
+  expect(writeHtml).not.toContain("aria-expanded");
   expect(writeHtml).toContain('data-live="true"');
   expect(writeHtml).toContain('aria-label="+3"');
   expect(writeHtml).toContain('aria-label="−0"');
+
+  const unchanged = toolFileActivities(
+    "edit",
+    { details: { fileChanges: [{ path: "src/App.tsx", oldContent: "same\n", newContent: "same\n" }] } },
+    { path: "src/App.tsx" },
+    "success",
+  );
+  const unchangedHtml = renderToStaticMarkup(<FileChangeActivityRow activity={unchanged[0]!} onOpenFile={() => {}} />);
+  expect(unchangedHtml).not.toContain("aria-expanded");
 });

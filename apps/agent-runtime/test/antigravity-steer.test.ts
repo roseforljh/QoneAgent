@@ -2,6 +2,7 @@ import os from "node:os";
 import type { MessageAttachmentInfo } from "@qone/protocol";
 import { afterEach, expect, test } from "bun:test";
 import { AntigravityAcpRuntime } from "../src/antigravity/acp-runtime.js";
+import { BackgroundCommandWatch } from "../src/antigravity/background-command-watch.js";
 import { memoryStore, mockAgy, promptText } from "./antigravity-mock.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -17,7 +18,7 @@ async function steeredTurn(message: string, steers: string[], attachments?: Mess
   let working = () => {};
   const started = new Promise<void>((resolve) => { working = resolve; });
   const runtime = new AntigravityAcpRuntime({
-    resolveBinary: async () => mock.launcher, getSandbox: () => false, store: memoryStore(),
+    resolveBinary: async () => mock.launcher, getSandbox: () => false, store: memoryStore(), commandCheckMs: 100,
     hooks: {
       push: (type) => { events.push(type); },
       onMessage: () => working(),
@@ -41,6 +42,31 @@ test("a message steered into a running turn keeps the turn open until agy has ha
   expect(events.filter((type) => type === "turn.completed")).toHaveLength(1);
   // agy bills each prompt separately, so the turn costs both.
   expect(usage).toEqual([{ input: 200, output: 20 }]);
+});
+
+test("a background command that never ends is put to the idle model instead of holding the turn forever", async () => {
+  const { events, final, prompts } = await steeredTurn("[hung] task", []);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain("pg_ctl start");
+  expect(final).toStartWith("working;\n\nsteered:");
+  expect(events.filter((type) => type === "turn.completed")).toHaveLength(1);
+});
+
+test("the idle check backs off, and stays quiet while another tool runs or nothing is open", async () => {
+  let open: Array<{ name: string; args: unknown; startedAt: number }> = [];
+  let reminders = 0;
+  const watch = new BackgroundCommandWatch(() => open, () => { reminders++; }, 40);
+  const command = { name: "run_command", args: { command: "x" }, startedAt: Date.now() };
+  watch.touch();
+  await Bun.sleep(100);
+  open = [command, { ...command, name: "server_exec" }];
+  await Bun.sleep(100);
+  expect(reminders).toBe(0);
+  open = [command];
+  await Bun.sleep(500); // About 40, 80, 160 ms apart, not every 40.
+  watch.stop();
+  expect(reminders).toBeGreaterThanOrEqual(2);
+  expect(reminders).toBeLessThanOrEqual(4);
 });
 
 test("a chat attachment survives a steer held while agy waits for an answer", async () => {
