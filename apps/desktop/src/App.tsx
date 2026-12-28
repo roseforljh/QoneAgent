@@ -18,7 +18,7 @@ import { sameUserInput, type MessageAttachmentInfo, type MessageQuoteInfo } from
 import { convertedMessage } from "./lib/runtime-message-converter";
 import { createSubagentImagesSelector } from "./lib/subagent-images";
 import { createSidebarSessionsSelector } from "./lib/sidebar-sessions";
-import { sessionById } from "./lib/store-indexes";
+import { sessionById, workspaceById } from "./lib/store-indexes";
 import { serializeMessageAttachments } from "./lib/message-attachments";
 import { extractComposerPrompt, withGoalDirective } from "./lib/composer-prompt";
 import { clearComposerGoalMode, consumeComposerGoalMode, getComposerGoalMode, setComposerGoalMode } from "./lib/composer-goal-mode";
@@ -39,7 +39,7 @@ import { BackgroundTasks } from "./components/assistant-ui/background-tasks";
 import { ProjectSection } from "./components/assistant-ui/project-section";
 import { ConversationLoadingSkeleton, ComposerLoadingSkeleton, SidebarLoadingSkeleton } from "./components/assistant-ui/loading-skeleton";
 import { TooltipIconButton } from "./components/assistant-ui/tooltip-icon-button";
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useParams } from "@tanstack/react-router";
 import { Moon, Sun, X } from "lucide-react";
 import { CodexIcon } from "./components/ui/CodexIcon";
 import sidebarIcon from "./assets/codex-icons/sidebar-light-16.svg";
@@ -379,20 +379,18 @@ function PendingRunDispatcher({ pendingRun }: { pendingRun: React.MutableRefObje
   return null;
 }
 
-/** 仅在访问 /chat/:id 或 /workspaces/:id 路由时同步激活态，避免根 App 订阅高频会话列表。 */
-function RouteSessionSync({ pathname }: { pathname: string }) {
-  const sessionMatch = pathname.match(/^\/chat\/([^/]+)/);
-  const workspaceMatch = pathname.match(/^\/workspaces\/([^/]+)/);
-  const routeSessionId = sessionMatch ? decodeURIComponent(sessionMatch[1]!) : undefined;
-  const routeWorkspaceId = workspaceMatch ? decodeURIComponent(workspaceMatch[1]!) : undefined;
-  const canSelectSession = useStore((s) => Boolean(routeSessionId && s.currentSessionId !== routeSessionId && sessionById(s.sessions, routeSessionId)));
-  const canSelectWorkspace = useStore((s) => Boolean(routeWorkspaceId && s.currentWorkspaceId !== routeWorkspaceId && s.workspaces.some((w) => w.id === routeWorkspaceId)));
-  const selectSession = useStore((s) => s.selectSession);
-  const selectWorkspace = useStore((s) => s.selectWorkspace);
+/** 深链只负责定位一次。等目标加载后回到普通聊天路由，不能用旧地址覆盖之后的手动选择。 */
+export function RouteSessionSync() {
+  const { sessionId, workspaceId } = useParams({ strict: false });
+  const navigate = useNavigate();
+  const ready = useStore((s) => Boolean(sessionById(s.sessions, sessionId) || workspaceById(s.workspaces, workspaceId)));
   useEffect(() => {
-    if (routeSessionId && canSelectSession) selectSession(routeSessionId);
-    if (routeWorkspaceId && canSelectWorkspace) selectWorkspace(routeWorkspaceId);
-  }, [routeSessionId, canSelectSession, routeWorkspaceId, canSelectWorkspace, selectSession, selectWorkspace]);
+    if (!ready) return;
+    const state = useStore.getState();
+    if (sessionId && sessionId !== state.currentSessionId) state.selectSession(sessionId);
+    if (workspaceId && workspaceId !== state.currentWorkspaceId) state.selectWorkspace(workspaceId);
+    void navigate({ to: "/", replace: true, resetScroll: false });
+  }, [sessionId, workspaceId, ready, navigate]);
   return null;
 }
 
@@ -660,7 +658,7 @@ export default function App() {
   const pageKey = pageTransitionKey(pathname);
 
   return <AppChrome path={pathname}>
-    <RouteSessionSync pathname={pathname} />
+    <RouteSessionSync />
     <PageTransitionStage pageKey={pageKey}>
       {pageKey === "browser"
         ? <Suspense fallback={<ConversationLoadingSkeleton />}><BrowserPage /></Suspense>

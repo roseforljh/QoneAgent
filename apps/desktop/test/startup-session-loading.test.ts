@@ -13,6 +13,7 @@ import {
   scheduleDeferredHandshakeCommands,
 } from "../src/lib/session-prefetch";
 import { emptySessionState, sessionStore } from "../src/lib/session-execution-state";
+import { MAX_RETAINED_IDLE_DOCKS, pruneRetainedDocks, type DockOwner } from "../src/components/assistant-ui/scoped-workspace-docks";
 import type { AgentState } from "../src/store";
 import { ProjectResources } from "../../agent-runtime/src/project-resources";
 import { closeDb, openDb, SessionRepo, WorkspaceRepo } from "../../../packages/database/src/index";
@@ -174,6 +175,46 @@ describe("startup & session switching optimizations", () => {
     }
     expect(state.backgroundSessions["active-side"]?.queueLoadedSessionId).toBe("active-side");
     expect(state.backgroundSessions["other-side"]).toBeUndefined();
+  });
+
+  test("sessionStore skips cloning backgroundSessions on global-only patches", () => {
+    const originalBackground = {
+      cached: { ...emptySessionState(), messages: [{ id: "m1", role: "assistant" as const, content: "ok" }] },
+    };
+    let state = {
+      ...emptySessionState(),
+      currentSessionId: "active",
+      backgroundSessions: originalBackground,
+      runningSessionIds: [],
+      sessions: [],
+      sideChats: {},
+      runOptionsBySession: {},
+    } as unknown as AgentState;
+    const store = {
+      getState: () => state,
+      setState: (update: AgentState | Partial<AgentState> | ((prev: AgentState) => AgentState | Partial<AgentState>)) => {
+        const patch = typeof update === "function" ? update(state) : update;
+        state = { ...state, ...patch };
+      },
+    };
+    sessionStore(store as never, "other-bg").setState({ runningSessionIds: ["other-bg"] });
+    expect(state.runningSessionIds).toEqual(["other-bg"]);
+    expect(state.backgroundSessions).toBe(originalBackground);
+    expect(state.backgroundSessions["other-bg"]).toBeUndefined();
+  });
+
+  test("pruneRetainedDocks caps idle static docks via LRU while preserving live docks", () => {
+    const owners: DockOwner[] = [
+      { key: "k1", sessionId: "s1", hasTabs: true, keepAlive: false },
+      { key: "k2", sessionId: "s2", hasTabs: true, keepAlive: true },
+      { key: "k3", sessionId: "s3", hasTabs: true, keepAlive: false },
+      { key: "k4", sessionId: "s4", hasTabs: true, keepAlive: false },
+      { key: "k5", sessionId: "s5", hasTabs: true, keepAlive: false },
+      { key: "active", sessionId: "s6", hasTabs: true, keepAlive: false },
+    ];
+    const kept = pruneRetainedDocks(owners, "active", () => true);
+    expect(MAX_RETAINED_IDLE_DOCKS).toBe(2);
+    expect(kept.map((item) => item.key)).toEqual(["k2", "k4", "k5", "active"]);
   });
 
   test("bootstrap defers both reads and writes, and reads the next page after yielding", async () => {

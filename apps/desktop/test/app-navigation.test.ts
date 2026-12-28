@@ -45,4 +45,24 @@ describe("app titlebar navigation", () => {
     expect(backHome.target).toEqual({ path: "/", sessionId: "s2" });
     expect(backHome.next.entries).toEqual([{ path: "/", sessionId: "s2" }, { path: "/teams" }]);
   });
+
+  test("normalizes chat and workspace deep links onto home history without leaving transient entries", () => {
+    let state = createInitialNavigationState("/chat/s1", undefined);
+    expect(state).toEqual({ entries: [{ path: "/", sessionId: "s1" }], index: 0 });
+    expect(canNavigateBack(state, "/chat/s1")).toBe(false);
+
+    state = pushNavigationState(state, { path: "/", sessionId: "s1" });
+    expect(state.entries).toEqual([{ path: "/", sessionId: "s1" }]);
+
+    state = pushNavigationState(state, { path: "/schedules", sessionId: "s1" });
+    state = pushNavigationState(state, { path: "/chat/s2", sessionId: "s1" });
+    state = pushNavigationState(state, { path: "/", sessionId: "s2" });
+    expect(state.entries).toEqual([{ path: "/", sessionId: "s1" }, { path: "/schedules" }, { path: "/", sessionId: "s2" }]);
+
+    const back = stepNavigationState(state, -1, "s2");
+    expect(back.target).toEqual({ path: "/schedules" });
+
+    const workspaceLink = pushNavigationState(back.next, { path: "/workspaces/w2", sessionId: "s2" });
+    expect(workspaceLink.entries).toEqual([{ path: "/", sessionId: "s1" }, { path: "/schedules" }, { path: "/", sessionId: "s2" }]);
+  });
 });

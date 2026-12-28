@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { closeDb, ConfigFile, EventRepo, MessageRepo, openDb, PreferencesRepo, RunRepo, SessionRepo, SettingsRepo, ToolCallRepo, WorkspaceRepo } from "../src/index";
+import { closeDb, ConfigFile, EventRepo, MessageRepo, openDb, PreferencesRepo, RunRepo, SessionRepo, SettingsRepo, SubagentRunRepo, ToolCallRepo, WorkspaceRepo } from "../src/index";
 import { persistedToolResult, toolFileChanges } from "@qone/protocol";
 
 describe("disk I/O hygiene", () => {
@@ -195,9 +195,74 @@ describe("disk I/O hygiene", () => {
       expect(crossMsgHits[0]?.session.id).toBe(oldRelevant.id);
       expect(crossMsgHits[0]?.content).toContain("16KB");
       expect(crossMsgHits[0]?.content).toContain("412-de");
+
+      // 3. 含通信标记的 extra 消息：普通 search() 可命中，scoped 记忆检索自动排除
+      const commSession = sessions.create("协作通知", wsA.id);
+      messages.add(commSession.id, "user", "独有通信暗号XYZ99", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+        fromId: "peer-1", fromTitle: "Peer", toId: commSession.id, toTitle: "协作通知",
+      });
+      expect(sessions.search("XYZ99").map((r) => r.session.id)).toContain(commSession.id);
+      expect(sessions.searchForMemory("XYZ99", { excludeId: active.id, limit: 10 })).toEqual([]);
     } finally {
       closeDb(db);
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hot DB queries return exact results without full-session scans or N+1 subagent lookups", () => {
+    const db = openDb(":memory:");
+    try {
+      const workspaces = new WorkspaceRepo(db);
+      const sessions = new SessionRepo(db);
+      const messages = new MessageRepo(db);
+      const runs = new RunRepo(db);
+      const subagents = new SubagentRunRepo(db);
+      const ws = workspaces.upsert("Hot", "C:/hot");
+      const session = sessions.create("Long session", ws.id);
+
+      const main1 = runs.create(session.id);
+      runs.setModel(main1.id, "gpt-5");
+      runs.finish(main1.id, "completed");
+
+      const childRun = runs.create(session.id);
+      runs.setModel(childRun.id, "subagent-model");
+      subagents.create({ runId: childRun.id, parentSessionId: session.id, parentRunId: main1.id, toolCallId: "tc-1", title: "child", task: "work" });
+
+      // 仅子代理处于 running 时，主会话不算活跃且 latestMainModel 跳过子代理模型
+      expect(runs.hasActiveMainRun(session.id)).toBe(false);
+      expect(runs.latestMainModel(session.id)).toBe("gpt-5");
+
+      const main2 = runs.create(session.id);
+      expect(runs.hasActiveMainRun(session.id)).toBe(true);
+
+      const u1 = messages.add(session.id, "user", "hello", main1.id, undefined, undefined, [{ type: "image", name: "a.png", mimeType: "image/png", localPath: "/tmp/a.png" }]);
+      messages.add(session.id, "assistant", "world", main1.id);
+      const u2 = messages.add(session.id, "user", "retry me", main2.id);
+      messages.add(session.id, "user", "child note", main2.id, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+        fromId: "c1", fromTitle: "child", toId: session.id, toTitle: "main",
+      });
+      const u3 = messages.add(session.id, "user", "retry me", main2.id);
+
+      expect(messages.latestUserMessageIdForRun(session.id, main2.id)).toBe(u3.id);
+      expect(messages.latestMessageId(session.id)).toBe(u3.id);
+      expect(messages.findRepeatedTailUserMessageId(session.id, { content: "retry me" })).toBe(u3.id);
+      expect(messages.findRepeatedTailUserMessageId(session.id, { content: "different" })).toBeUndefined();
+      // 末尾连续重复普通用户消息（无通信消息阻隔）应回溯到最早那条
+      const u4 = messages.add(session.id, "user", "retry me", main2.id);
+      expect(messages.findRepeatedTailUserMessageId(session.id, { content: "retry me" })).toBe(u3.id);
+      expect(messages.latestMessageId(session.id)).toBe(u4.id);
+
+      expect(messages.listRecentText(session.id, 2).map((m) => m.content)).toEqual(["retry me", "retry me"]);
+      expect(messages.listRunUserAttachments(session.id, main1.id).map((a) => a.name)).toEqual(["a.png"]);
+      expect(u1.id).toBeTruthy();
+      expect(u2.id).toBeTruthy();
+
+      subagents.appendMessage(childRun.id, "user", "m0");
+      subagents.appendMessage(childRun.id, "assistant", "m1");
+      subagents.appendMessage(childRun.id, "assistant", "m2");
+      expect(subagents.listRecentMessages(childRun.id, 2).map((m) => m.content)).toEqual(["m1", "m2"]);
+    } finally {
+      closeDb(db);
     }
   });
 });

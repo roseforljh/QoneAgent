@@ -11,8 +11,30 @@ export interface AppNavigationHistory {
 
 const HOME_PATH = "/";
 
-const normalizeDestination = (destination: AppDestination): AppDestination =>
-  destination.path === HOME_PATH ? { path: HOME_PATH, sessionId: destination.sessionId } : { path: destination.path };
+const decodeSegment = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+const chatSessionIdFromPath = (path: string): string | undefined => {
+  const match = path.match(/^\/chat\/([^/]+)\/?$/);
+  return match ? decodeSegment(match[1]!) : undefined;
+};
+
+const isWorkspaceDeepLink = (path: string) => /^\/workspaces\/[^/]+\/?$/.test(path);
+
+/** 将 /chat/:id 与 /workspaces/:id 深链归一到主页记录，避免后退按钮再跳回临时深链。 */
+const normalizeDestination = (destination: AppDestination): AppDestination => {
+  const chatSessionId = chatSessionIdFromPath(destination.path);
+  if (chatSessionId) return { path: HOME_PATH, sessionId: chatSessionId };
+  if (destination.path === HOME_PATH || isWorkspaceDeepLink(destination.path)) {
+    return { path: HOME_PATH, sessionId: destination.sessionId };
+  }
+  return { path: destination.path };
+};
 
 const sameDestination = (a: AppDestination, b: AppDestination) => {
   const left = normalizeDestination(a);
@@ -48,7 +70,7 @@ export function pushNavigationState(previous: AppNavigationHistory, destination:
 }
 
 export function canNavigateBack(history: AppNavigationHistory, currentPath: string): boolean {
-  return history.index > 0 || currentPath !== HOME_PATH;
+  return history.index > 0 || normalizeDestination({ path: currentPath }).path !== HOME_PATH;
 }
 
 export function stepNavigationState(

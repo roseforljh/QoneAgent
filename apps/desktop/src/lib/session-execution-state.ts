@@ -130,15 +130,30 @@ export function sessionStore(store: Store, sessionId?: string): Store {
     store.setState((state) => {
       const previous = getState();
       const patch = typeof update === "function" ? update(previous) : update;
-      if (patch === previous) return state;
+      if (patch === previous || !patch) return state;
       if (state.currentSessionId === sessionId) return patch;
-      const local = Object.fromEntries(Object.entries(patch).filter(([key]) => sessionStateKeys.has(key)));
-      const global = Object.fromEntries(Object.entries(patch).filter(([key]) => !sessionStateKeys.has(key) && key !== "currentSessionId"));
+      const local: Record<string, unknown> = {};
+      const global: Record<string, unknown> = {};
+      let hasLocal = false;
+      let hasGlobal = false;
+      for (const key in patch) {
+        if (!Object.hasOwn(patch, key) || key === "currentSessionId") continue;
+        const value = (patch as Record<string, unknown>)[key];
+        if (sessionStateKeys.has(key)) {
+          local[key] = value;
+          hasLocal = true;
+        } else {
+          global[key] = value;
+          hasGlobal = true;
+        }
+      }
+      // 仅含全局字段时直接返回，避免无意义拷贝 backgroundSessions 或写入空壳后台会话。
+      if (!hasLocal) return hasGlobal ? (global as Partial<AgentState>) : state;
       const backgroundSessions = { ...state.backgroundSessions };
       delete backgroundSessions[sessionId];
       backgroundSessions[sessionId] = { ...emptySessionState(), ...state.backgroundSessions[sessionId], ...local };
       pruneIdleBackgroundSessions(backgroundSessions, state.sideChats, state.currentSessionId);
-      return { ...global, backgroundSessions };
+      return hasGlobal ? { ...(global as Partial<AgentState>), backgroundSessions } : { backgroundSessions };
     });
   };
   return { getState, setState };

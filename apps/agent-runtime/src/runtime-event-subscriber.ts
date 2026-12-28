@@ -369,19 +369,19 @@ export function handleRuntimeEvent(
         // The initial user row was written before the run started; attach the
         // native Pi message so a restart rebuilds the exact provider turn.
         // A child's message to this run shares the run id but is not the prompt.
-        const row = rawUser && typeof rawUser === "object"
-          ? ctx.messageRepo.listMetaBySession(agentEvent.sessionId).filter((message) => message.role === "user" && message.runId === agentEvent.runId && !message.communication).at(-1)
+        const userMessageId = rawUser && typeof rawUser === "object"
+          ? ctx.messageRepo.latestUserMessageIdForRun(agentEvent.sessionId, agentEvent.runId)
           : undefined;
-        if (row) ctx.messageRepo.setRawMessage(row.id, rawUser);
+        if (userMessageId) ctx.messageRepo.setRawMessage(userMessageId, rawUser);
       }
     }
   }
   if ((agentEvent.type === "compaction_start" || agentEvent.type === "compaction_end") && agentEvent.sessionId && agentEvent.runId && !ctx.subagentRunRepo.get(agentEvent.runId)) {
     const payload = agentEvent.payload as { reason?: string; result?: unknown };
     if (payload.reason === "threshold" || payload.reason === "overflow") {
-      const history = ctx.messageRepo.listMetaBySession(agentEvent.sessionId);
       // A delivered steer starts a new assistant segment without changing the run id.
-      const throughMessageId = history.filter((message) => message.role === "user" && message.runId === agentEvent.runId && !message.communication).at(-1)?.id ?? history.at(-1)?.id;
+      const throughMessageId = ctx.messageRepo.latestUserMessageIdForRun(agentEvent.sessionId, agentEvent.runId)
+        ?? ctx.messageRepo.latestMessageId(agentEvent.sessionId);
       if (throughMessageId) {
         const position = ctx.compactionPositions.update(agentEvent.runId, agentEvent.eventId, agentEvent.timestamp, agentEvent.type === "compaction_start", throughMessageId, ctx.assistantPartsByRun.get(agentEvent.runId) ?? []);
         if (agentEvent.type === "compaction_start") {

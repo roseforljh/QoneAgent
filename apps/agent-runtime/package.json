@@ -10,9 +10,9 @@
   },
   "dependencies": {
     "@assistant-ui/react-generative-ui": "^0.1.10",
-    "@earendil-works/pi-agent-core": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "@qone/database": "*",
     "@qone/mcp": "*",
     "@qone/plugin-sdk": "*",

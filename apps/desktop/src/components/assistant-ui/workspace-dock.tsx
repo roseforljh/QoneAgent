@@ -86,7 +86,7 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
   sessionId?: string;
   workspaceId?: string;
   onViewChange?: (view: DockView | undefined) => void;
-  onTabsChange?: (scopeKey: string, hasTabs: boolean, sessionId?: string, workspaceId?: string) => void;
+  onTabsChange?: (scopeKey: string, hasTabs: boolean, sessionId?: string, workspaceId?: string, keepAlive?: boolean) => void;
 }) {
   const { t } = useLocale();
   const workspaces = useStore((state) => state.workspaces);
@@ -110,8 +110,9 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
   activeTabRef.current = scopeActive && !collapsed ? activeTab : undefined;
   const openTabsRef = useRef(openTabs);
   openTabsRef.current = openTabs;
+  const hasLiveTabs = openTabs.some((tab) => tab.view === "terminal" || tab.view === "browser" || tab.view === "sideChat");
   useLayoutEffect(() => onViewChange?.(view), [view, onViewChange]);
-  useEffect(() => onTabsChange?.(scopeKey, openTabs.length > 0, sessionId, workspaceId), [scopeKey, openTabs.length, sessionId, workspaceId, onTabsChange]);
+  useEffect(() => onTabsChange?.(scopeKey, openTabs.length > 0, sessionId, workspaceId, hasLiveTabs), [scopeKey, openTabs.length, hasLiveTabs, sessionId, workspaceId, onTabsChange]);
   useEffect(() => {
     if (!serversLoaded) return;
     const removed = openTabsRef.current.filter(tab => tab.serverId && !servers.some(server => server.id === tab.serverId));

@@ -2,22 +2,25 @@ import type { SqliteClient } from "./sqlite-client.js";
 
 /**
  * 基于 UTF-16 码元（经 toLocaleLowerCase 折叠）的会话级 1-gram/2-gram 紧凑倒排索引。
- * 使用有序 number[] 替代海量 Set 对象以大幅降低堆内存；命中候选按序回表精确验证，零漏报零误报。
+ * 单会话命中直接内联存储为 number，仅多会话共享时升级为有序 number[]；
+ * 同时拆分 scoped 与 extra 表消除 2x 重复存储，显著降低常驻堆内存。
  */
 const MAX_POSTING_ENTRIES = 1_000_000;
 const MAX_QUERY_TERMS = 24;
 const MAX_SESSION_EXCERPT_MESSAGES = 2;
 const MAX_SESSION_EXCERPT_CHARS = 1_600;
 
+type Posting = number | number[];
+
 interface SearchIndexState {
   messagesGeneration: number;
   overflowed: boolean;
   postingEntries: number;
   sessionToSlot: Map<string, number>;
-  unigramsAll: Map<number, number[]>;
-  bigramsAll: Map<number, number[]>;
-  unigramsScoped: Map<number, number[]>;
-  bigramsScoped: Map<number, number[]>;
+  unigramsScoped: Map<number, Posting>;
+  bigramsScoped: Map<number, Posting>;
+  unigramsExtra: Map<number, Posting>;
+  bigramsExtra: Map<number, Posting>;
 }
 
 const indexByClient = new WeakMap<SqliteClient, SearchIndexState>();
@@ -28,10 +31,10 @@ function createEmptyIndex(messagesGeneration: number): SearchIndexState {
     overflowed: false,
     postingEntries: 0,
     sessionToSlot: new Map(),
-    unigramsAll: new Map(),
-    bigramsAll: new Map(),
     unigramsScoped: new Map(),
     bigramsScoped: new Map(),
+    unigramsExtra: new Map(),
+    bigramsExtra: new Map(),
   };
 }
 
@@ -48,36 +51,111 @@ function hasSorted(arr: readonly number[], target: number): boolean {
   return false;
 }
 
+function postingLength(posting: Posting): number {
+  return typeof posting === "number" ? 1 : posting.length;
+}
+
+function postingHas(posting: Posting, target: number): boolean {
+  return typeof posting === "number" ? posting === target : hasSorted(posting, target);
+}
+
+/** 合并 scoped 与 extra 有序 posting；绝大多数会话库无 extra 记录时直接零分配返回 scoped。 */
+function mergePostings(scoped: Posting | undefined, extra: Posting | undefined): Posting | undefined {
+  if (extra === undefined) return scoped;
+  if (scoped === undefined) return extra;
+  if (typeof scoped === "number" && typeof extra === "number") {
+    if (scoped === extra) return scoped;
+    return scoped < extra ? [scoped, extra] : [extra, scoped];
+  }
+  const a = typeof scoped === "number" ? [scoped] : scoped;
+  const b = typeof extra === "number" ? [extra] : extra;
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const va = a[i]!;
+    const vb = b[j]!;
+    if (va === vb) { out.push(va); i++; j++; }
+    else if (va < vb) { out.push(va); i++; }
+    else { out.push(vb); j++; }
+  }
+  while (i < a.length) out.push(a[i++]!);
+  while (j < b.length) out.push(b[j++]!);
+  return out;
+}
+
+function lookupPosting(
+  scopedMap: Map<number, Posting>,
+  extraMap: Map<number, Posting>,
+  key: number,
+  scoped: boolean,
+): Posting | undefined {
+  const base = scopedMap.get(key);
+  if (scoped || extraMap.size === 0) return base;
+  return mergePostings(base, extraMap.get(key));
+}
+
+function intersectPostings(lists: Posting[]): number[] {
+  if (lists.length === 0) return [];
+  if (lists.length === 1) {
+    const only = lists[0]!;
+    return typeof only === "number" ? [only] : only;
+  }
+  lists.sort((a, b) => postingLength(a) - postingLength(b));
+  const smallest = lists[0]!;
+  if (typeof smallest === "number") {
+    for (let i = 1; i < lists.length; i++) {
+      if (!postingHas(lists[i]!, smallest)) return [];
+    }
+    return [smallest];
+  }
+  const result: number[] = [];
+  outer: for (let s = 0; s < smallest.length; s++) {
+    const slot = smallest[s]!;
+    for (let i = 1; i < lists.length; i++) {
+      if (!postingHas(lists[i]!, slot)) continue outer;
+    }
+    result.push(slot);
+  }
+  return result;
+}
+
 function addPosting(
-  map: Map<number, number[]>,
+  map: Map<number, Posting>,
   key: number,
   slot: number,
   state: SearchIndexState,
 ): void {
-  const arr = map.get(key);
-  if (!arr) {
-    map.set(key, [slot]);
+  const existing = map.get(key);
+  if (existing === undefined) {
+    map.set(key, slot);
     state.postingEntries++;
     return;
   }
-  const last = arr[arr.length - 1]!;
+  if (typeof existing === "number") {
+    if (existing === slot) return;
+    map.set(key, existing < slot ? [existing, slot] : [slot, existing]);
+    state.postingEntries++;
+    return;
+  }
+  const last = existing[existing.length - 1]!;
   if (last === slot) return;
   if (slot > last) {
-    arr.push(slot);
+    existing.push(slot);
     state.postingEntries++;
     return;
   }
   // 仅增量更新老会话时进入二分插入，维持有序去重。
   let lo = 0;
-  let hi = arr.length - 1;
+  let hi = existing.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >>> 1;
-    const val = arr[mid]!;
+    const val = existing[mid]!;
     if (val === slot) return;
     if (val < slot) lo = mid + 1;
     else hi = mid - 1;
   }
-  arr.splice(lo, 0, slot);
+  existing.splice(lo, 0, slot);
   state.postingEntries++;
 }
 
@@ -99,26 +177,23 @@ function indexMessageIntoState(
   if (len === 0) return;
 
   const isScoped = !hasCommunication && (role === "user" || role === "assistant");
+  const unigrams = isScoped ? state.unigramsScoped : state.unigramsExtra;
+  const bigrams = isScoped ? state.bigramsScoped : state.bigramsExtra;
   let prev = folded.charCodeAt(0);
-  addPosting(state.unigramsAll, prev, slot, state);
-  if (isScoped) addPosting(state.unigramsScoped, prev, slot, state);
+  addPosting(unigrams, prev, slot, state);
 
   for (let i = 1; i < len; i++) {
     const code = folded.charCodeAt(i);
-    addPosting(state.unigramsAll, code, slot, state);
+    addPosting(unigrams, code, slot, state);
     const bigram = ((prev << 16) | code) >>> 0;
-    addPosting(state.bigramsAll, bigram, slot, state);
-    if (isScoped) {
-      addPosting(state.unigramsScoped, code, slot, state);
-      addPosting(state.bigramsScoped, bigram, slot, state);
-    }
+    addPosting(bigrams, bigram, slot, state);
     prev = code;
     if (state.postingEntries > MAX_POSTING_ENTRIES) {
       state.overflowed = true;
-      state.unigramsAll.clear();
-      state.bigramsAll.clear();
       state.unigramsScoped.clear();
       state.bigramsScoped.clear();
+      state.unigramsExtra.clear();
+      state.bigramsExtra.clear();
       return;
     }
   }
@@ -171,40 +246,25 @@ export function findCandidateSessionSlots(
   const state = ensureSearchIndex(client);
   if (state.overflowed) return null;
 
-  const unigrams = scoped ? state.unigramsScoped : state.unigramsAll;
-  const bigrams = scoped ? state.bigramsScoped : state.bigramsAll;
-
-  const lists: number[][] = [];
+  const lists: Posting[] = [];
   for (const token of tokens) {
     const len = token.length;
     if (len === 0) continue;
     if (len === 1) {
-      const list = unigrams.get(token.charCodeAt(0));
-      if (!list || list.length === 0) return { slots: new Set(), sessionToSlot: state.sessionToSlot };
-      lists.push(list);
+      const posting = lookupPosting(state.unigramsScoped, state.unigramsExtra, token.charCodeAt(0), scoped);
+      if (posting === undefined) return { slots: new Set(), sessionToSlot: state.sessionToSlot };
+      lists.push(posting);
       continue;
     }
     for (let i = 0; i + 1 < len; i++) {
       const key = ((token.charCodeAt(i) << 16) | token.charCodeAt(i + 1)) >>> 0;
-      const list = bigrams.get(key);
-      if (!list || list.length === 0) return { slots: new Set(), sessionToSlot: state.sessionToSlot };
-      lists.push(list);
+      const posting = lookupPosting(state.bigramsScoped, state.bigramsExtra, key, scoped);
+      if (posting === undefined) return { slots: new Set(), sessionToSlot: state.sessionToSlot };
+      lists.push(posting);
     }
   }
 
-  if (lists.length === 0) return { slots: new Set(), sessionToSlot: state.sessionToSlot };
-  lists.sort((a, b) => a.length - b.length);
-
-  const result = new Set<number>();
-  const smallest = lists[0]!;
-  outer: for (let s = 0; s < smallest.length; s++) {
-    const slot = smallest[s]!;
-    for (let i = 1; i < lists.length; i++) {
-      if (!hasSorted(lists[i]!, slot)) continue outer;
-    }
-    result.add(slot);
-  }
-  return { slots: result, sessionToSlot: state.sessionToSlot };
+  return { slots: new Set(intersectPostings(lists)), sessionToSlot: state.sessionToSlot };
 }
 
 export interface SearchableSessionRow {
@@ -308,29 +368,19 @@ export function extractSearchTerms(query: string): { needle: string; phrases: st
 }
 
 function postingsForTerm(state: SearchIndexState, term: string, scoped: boolean): number[] {
-  const unigrams = scoped ? state.unigramsScoped : state.unigramsAll;
-  const bigrams = scoped ? state.bigramsScoped : state.bigramsAll;
   const len = term.length;
   if (len === 0) return [];
-  if (len === 1) return unigrams.get(term.charCodeAt(0)) ?? [];
-  const lists: number[][] = [];
+  if (len === 1) {
+    const posting = lookupPosting(state.unigramsScoped, state.unigramsExtra, term.charCodeAt(0), scoped);
+    return posting === undefined ? [] : typeof posting === "number" ? [posting] : posting;
+  }
+  const lists: Posting[] = [];
   for (let i = 0; i + 1 < len; i++) {
-    const list = bigrams.get(((term.charCodeAt(i) << 16) | term.charCodeAt(i + 1)) >>> 0);
-    if (!list || list.length === 0) return [];
-    lists.push(list);
+    const posting = lookupPosting(state.bigramsScoped, state.bigramsExtra, ((term.charCodeAt(i) << 16) | term.charCodeAt(i + 1)) >>> 0, scoped);
+    if (posting === undefined) return [];
+    lists.push(posting);
   }
-  if (lists.length === 1) return lists[0]!;
-  lists.sort((a, b) => a.length - b.length);
-  const result: number[] = [];
-  const smallest = lists[0]!;
-  outer: for (let s = 0; s < smallest.length; s++) {
-    const slot = smallest[s]!;
-    for (let i = 1; i < lists.length; i++) {
-      if (!hasSorted(lists[i]!, slot)) continue outer;
-    }
-    result.push(slot);
-  }
-  return result;
+  return intersectPostings(lists);
 }
 
 function scoreMessageForTerms(

@@ -590,12 +590,11 @@ subagentController = registerSubagentDispatcher({
   config: () => subagentConfig,
   partsByRun: assistantPartsByRun, messageSequenceByRun: assistantMessageSequenceByRun,
   assistantBuffers, streamBuffers: assistantStreamBuffers, subagentStreams, activeSubagents,
-  contextProvider: (sessionId, limit) => messageRepo.listMetaBySession(sessionId).slice(-limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
-  subagentContextProvider: (runId, limit) => subagentRunRepo.listMessages(runId).slice(-limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
+  contextProvider: (sessionId, limit) => messageRepo.listRecentText(sessionId, limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
+  subagentContextProvider: (runId, limit) => subagentRunRepo.listRecentMessages(runId, limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
   // Inside the session folder, so deleting the conversation removes it.
   contextFile: (sessionId, runId) => path.join(projectResources.sessionDirectory(sessionRepo.get(sessionId)?.workspaceId, sessionId), "subagent-context", `${runId}.md`),
-  attachmentsProvider: (sessionId, runId) => messageRepo.listMetaBySession(sessionId).flatMap((message) =>
-    message.runId === runId && message.role === "user" && message.attachments ? JSON.parse(message.attachments) as MessageAttachmentInfo[] : []),
+  attachmentsProvider: (sessionId, runId) => messageRepo.listRunUserAttachments(sessionId, runId),
   runtime: () => subagentConfig.runtime,
   acknowledge: (runId) => subagentNotificationCoordinator?.acknowledge(runId),
   appendParentMessage: (sessionId, runId, content, communication, rawMessage) => {
@@ -643,7 +642,7 @@ const peerSessions: PeerSessions = new PeerSessions({
   // Same options as its last turn. Without saved ones: its own last model and the sender's permissions.
   wake: (sessionId, fromSessionId, message, content, communication) => runInternal({
     type: "agent.run", requestId: crypto.randomUUID(), sessionId, message, continuation: true,
-    ...backgroundShell.lastRunOptions(sessionId) ?? restartedRunOptions(backgroundShell.lastRunOptions(fromSessionId), runRepo.listBySession(sessionId).find((run) => run.model && !subagentRunRepo.get(run.id))?.model),
+    ...backgroundShell.lastRunOptions(sessionId) ?? restartedRunOptions(backgroundShell.lastRunOptions(fromSessionId), runRepo.latestMainModel(sessionId)),
     notice: { content, communication },
   }),
   publish: (sessionId) => sendMessages(sessionId),

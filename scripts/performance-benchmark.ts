@@ -19,9 +19,11 @@ import { contentFingerprint } from "../apps/desktop/src/lib/content-fingerprint"
 import { createMessageConverter, type MessageConversionContext } from "../apps/desktop/src/lib/runtime-message-converter";
 import { measureConversationRail } from "../apps/desktop/src/lib/conversation-rail-layout";
 import { splitMarkdownBlocks, type MarkdownBlockState } from "../apps/desktop/src/lib/markdown-blocks";
-import { emptySessionState, switchSessionState } from "../apps/desktop/src/lib/session-execution-state";
+import { emptySessionState, sessionStore, switchSessionState } from "../apps/desktop/src/lib/session-execution-state";
+import { pruneRetainedDocks, type DockOwner } from "../apps/desktop/src/components/assistant-ui/scoped-workspace-docks";
 import { toolDiffStats } from "../apps/desktop/src/components/assistant-ui/tool-presentation";
 import { collectEvictableIdleSessions } from "../apps/agent-runtime/src/session-lru";
+import { repeatedUserMessageId } from "../packages/protocol/src/index";
 import type { AgentState, ChatMessage } from "../apps/desktop/src/store";
 
 // Synthetic, local measurements. This script opens no browser and changes no
@@ -376,12 +378,12 @@ const largeFiles = Array.from({ length: 64 }, (_, i) => `// file-${i}\n${"const 
 const keyBeforeBytes = largeFiles.reduce((sum, text) => sum + text.length, 0);
 const keyAfterBytes = largeFiles.reduce((sum, text) => sum + contentFingerprint(text).length, 0);
 
-// 内存优化 3：PiAdapter 空闲会话池上限回收（24 个空闲会话 -> 保留 6 个）
+// 内存优化 3：PiAdapter 空闲会话池上限回收（24 个空闲会话 -> 保留 3 个）
 const fakePiSessions = new Map(Array.from({ length: 24 }, (_, i) => [`pi-${i}`, { isIdle: true } as never]));
 const evictedPi = collectEvictableIdleSessions(fakePiSessions, "pi-23", () => false);
-assert.equal(evictedPi.length, 17);
+assert.equal(evictedPi.length, 20);
 
-// 内存优化 4：倒排索引桶结构（Set<number> vs 紧凑有序 number[]，10,000 个 2-gram 桶）
+// 内存优化 4：倒排索引桶结构（Set<number> vs number[] vs 单会话内联 number | number[]，10,000 个 2-gram 桶，其中 80% 单会话命中）
 const measureHeapBytes = (build: () => unknown) => {
   Bun.gc(true);
   const before = process.memoryUsage().heapUsed;
@@ -393,14 +395,94 @@ const measureHeapBytes = (build: () => unknown) => {
 };
 const indexSetBytes = measureHeapBytes(() => {
   const m = new Map<number, Set<number>>();
-  for (let k = 0; k < 10_000; k++) m.set(k, new Set([k % 200, (k + 1) % 200, (k + 2) % 200]));
+  for (let k = 0; k < 10_000; k++) m.set(k, k % 5 === 0 ? new Set([k % 200, (k + 1) % 200, (k + 2) % 200]) : new Set([k % 200]));
   return m;
 });
 const indexArrayBytes = measureHeapBytes(() => {
   const m = new Map<number, number[]>();
-  for (let k = 0; k < 10_000; k++) m.set(k, [k % 200, (k + 1) % 200, (k + 2) % 200]);
+  for (let k = 0; k < 10_000; k++) m.set(k, k % 5 === 0 ? [k % 200, (k + 1) % 200, (k + 2) % 200] : [k % 200]);
   return m;
 });
+const indexInlineBytes = measureHeapBytes(() => {
+  const m = new Map<number, number | number[]>();
+  for (let k = 0; k < 10_000; k++) m.set(k, k % 5 === 0 ? [k % 200, (k + 1) % 200, (k + 2) % 200] : (k % 200));
+  return m;
+});
+
+// 内存优化 5：后台静态 Dock 挂载数上限回收（25 个已开文件/Git 标签的空闲会话 -> 仅保留 2 个）
+const manyDocks: DockOwner[] = Array.from({ length: 25 }, (_, i) => ({
+  key: `session-${i}`, sessionId: `s-${i}`, hasTabs: true, keepAlive: false,
+}));
+const keptDocks = pruneRetainedDocks(manyDocks, "active", () => true);
+assert.equal(keptDocks.length, 2);
+
+// 热路径 SQL 优化：1,000 条消息 + 500 个历史回合的会话，对比全量扫描/N+1 vs 单条索引/流式游标查询
+const hotDb = openDb(":memory:");
+const hotWs = new WorkspaceRepo(hotDb).upsert("hot", "C:/hot");
+const hotSession = new SessionRepo(hotDb).create("hot-session", hotWs.id);
+const hotMsgs = new MessageRepo(hotDb);
+const hotRuns = new RunRepo(hotDb);
+const hotSubs = new SubagentRunRepo(hotDb);
+let lastHotRunId = "";
+hotDb.$client.transaction(() => {
+  for (let i = 0; i < 500; i++) {
+    const r = hotRuns.create(hotSession.id);
+    hotRuns.setModel(r.id, "gpt-5");
+    hotRuns.finish(r.id, "completed");
+    lastHotRunId = r.id;
+    hotMsgs.add(hotSession.id, "user", `user turn ${i} ${"payload ".repeat(20)}`, r.id);
+    hotMsgs.add(hotSession.id, "assistant", `assistant reply ${i} ${"answer ".repeat(30)}`, r.id);
+  }
+})();
+const hotActiveRunBeforeMs = measure(() => {
+  for (let i = 0; i < 50; i++) {
+    const active = hotRuns.listBySession(hotSession.id).some((run) => !hotSubs.get(run.id) && ["created", "running", "waiting_approval", "paused"].includes(run.status));
+    assert.equal(active, false);
+  }
+});
+const hotActiveRunAfterMs = measure(() => {
+  for (let i = 0; i < 50; i++) {
+    assert.equal(hotRuns.hasActiveMainRun(hotSession.id), false);
+  }
+});
+const hotRepeatedTailBeforeMs = measure(() => {
+  for (let i = 0; i < 50; i++) {
+    const id = repeatedUserMessageId(hotMsgs.listMetaBySession(hotSession.id).map((m) => ({
+      ...m, attachments: m.attachments ? JSON.parse(m.attachments) : undefined,
+    })), { content: "new prompt" });
+    assert.equal(id, undefined);
+  }
+});
+const hotRepeatedTailAfterMs = measure(() => {
+  for (let i = 0; i < 50; i++) {
+    assert.equal(hotMsgs.findRepeatedTailUserMessageId(hotSession.id, { content: "new prompt" }), undefined);
+  }
+});
+const hotLatestUserBeforeMs = measure(() => {
+  for (let i = 0; i < 50; i++) {
+    const row = hotMsgs.listMetaBySession(hotSession.id).filter((m) => m.role === "user" && m.runId === lastHotRunId && !m.communication).at(-1);
+    assert(row?.id);
+  }
+});
+const hotLatestUserAfterMs = measure(() => {
+  for (let i = 0; i < 50; i++) {
+    assert(hotMsgs.latestUserMessageIdForRun(hotSession.id, lastHotRunId));
+  }
+});
+hotDb.$client.close();
+
+// 桌面端后台全局更新零克隆验证
+const bgGlobalRef = { cached: { ...emptySessionState(), messages: [] } };
+let bgGlobalState = { ...emptySessionState(), currentSessionId: "active", backgroundSessions: bgGlobalRef, runningSessionIds: [], sessions: [], sideChats: {}, runOptionsBySession: {} } as unknown as AgentState;
+const bgGlobalStore = {
+  getState: () => bgGlobalState,
+  setState: (u: AgentState | Partial<AgentState> | ((p: AgentState) => AgentState | Partial<AgentState>)) => {
+    const patch = typeof u === "function" ? u(bgGlobalState) : u;
+    bgGlobalState = { ...bgGlobalState, ...patch };
+  },
+};
+sessionStore(bgGlobalStore as never, "other").setState({ runningSessionIds: ["other"] });
+assert.equal(bgGlobalState.backgroundSessions, bgGlobalRef);
 
 // 启动与会话切换优化 1：Windows 环境变量与系统代理探测（PowerShell 启动 vs 并发原生 reg.exe）
 const execFileAsync = promisify(execFile);
@@ -449,9 +531,15 @@ const bootSyncBeforeMs = (() => {
 })();
 const bootDeferredTmpDir = mkdtempSync(path.join(os.tmpdir(), "qone-bench-boot-async-"));
 const bootDeferredPr = new ProjectResources(bootDeferredTmpDir);
+const pageArray = <T extends { id: string }>(items: readonly T[]) => ({
+  pageById: (after: string | undefined, limit: number) =>
+    items.filter((item) => after === undefined || item.id > after).slice(0, limit),
+});
+const sortedBootWorkspaces = [...bootWorkspaces].sort((a, b) => a.id.localeCompare(b.id));
+const sortedBootSessions = [...bootSessions].sort((a, b) => a.id.localeCompare(b.id));
 const bootDeferredAfterMs = (() => {
   const start = performance.now();
-  bootDeferredPr.scheduleBootstrap(bootWorkspaces, bootSessions);
+  bootDeferredPr.scheduleBootstrap(pageArray(sortedBootWorkspaces), pageArray(sortedBootSessions), (row) => row);
   return Number((performance.now() - start).toFixed(4));
 })();
 await Bun.sleep(150);
@@ -538,8 +626,14 @@ console.log(JSON.stringify({
     backgroundSessions: { beforeSessions: bgBeforeCount, afterSessions: bgAfterCount, beforeBytes: bgBeforeBytes, afterBytes: bgAfterBytes },
     cacheKeys: { files: largeFiles.length, beforeBytes: keyBeforeBytes, afterBytes: keyAfterBytes },
     piIdleSessionPool: { beforeSessions: fakePiSessions.size, afterSessions: fakePiSessions.size - evictedPi.length },
-    searchIndexBuckets: { buckets: 10_000, beforeHeapBytes: indexSetBytes, afterHeapBytes: indexArrayBytes },
+    searchIndexBuckets: { buckets: 10_000, setHeapBytes: indexSetBytes, arrayHeapBytes: indexArrayBytes, inlineHeapBytes: indexInlineBytes },
+    retainedIdleDocks: { beforeDocks: manyDocks.length, afterDocks: keptDocks.length },
     sqlitePageCacheBytes: { beforeBytes: 32_000 * 1024, afterBytes: 12_000 * 1024 },
+  },
+  hotDbQueries: {
+    hasActiveMainRun: { runs: 500, calls: 50, beforeMs: hotActiveRunBeforeMs, afterMs: hotActiveRunAfterMs },
+    repeatedTailUserCheck: { messages: 1_000, calls: 50, beforeMs: hotRepeatedTailBeforeMs, afterMs: hotRepeatedTailAfterMs },
+    latestUserForRun: { messages: 1_000, calls: 50, beforeMs: hotLatestUserBeforeMs, afterMs: hotLatestUserAfterMs },
   },
   startupAndSwitching: {
     windowsRegistryProbe: { beforeMs: winProbeBeforeMs, afterMs: winProbeAfterMs },

@@ -3,8 +3,8 @@ import { runtimeText, runtimeError, runtimeErrorInfo } from "./runtime-localizat
 import { syncClaudeCode } from "./claude-code/sync";
 import { resendMcpIcons } from "./mcp-icons";
 import { acknowledgeClaudeCredentials } from "./claude-code/credentials";
-import { repeatedUserMessageId, mcpCredentialKeys } from "@qone/protocol";
-import type { RuntimeCommand, PermissionDecision, MessageAttachmentInfo } from "@qone/protocol";
+import { mcpCredentialKeys } from "@qone/protocol";
+import type { RuntimeCommand, PermissionDecision } from "@qone/protocol";
 import { thinkingLevelsForApi, composerRuntimePrompt, parseMcpCommand } from "@qone/protocol";
 import path from "node:path";
 import { createLocalSkill, createResourceLoader, deleteLocalSkill, installLocalSkill, readLocalSkill, updateLocalSkill } from "./skills.js";
@@ -23,7 +23,7 @@ import { handleMemoryCommand } from "./memory/memory-commands.js";
 /** A conversation turn is starting, running or compacting; a new turn must wait. */
 export function sessionHasActiveRun(services: ReturnType<typeof runtimeCommandServices>, sessionId: string): boolean {
   return services.startingRunSessions.has(sessionId) || services.adapter.isRunning(sessionId)
-    || services.runRepo.listBySession(sessionId).some((run) => !services.subagentRunRepo.get(run.id) && ["created", "running", "waiting_approval", "paused"].includes(run.status));
+    || services.runRepo.hasActiveMainRun(sessionId);
 }
 
 /** The English message stays stable for internal callers; clients recognise the code. */
@@ -694,10 +694,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
       const userInput = !cmd.goal && !cmd.notice && !cmd.origin;
       if (!scheduledRun) services.backgroundShell.noteRun(cmd.sessionId, { model: cmd.model, permissionMode: cmd.permissionMode, thinking: cmd.thinking, serverIds: cmd.serverIds });
       if (!cmd.notice && !cmd.goalContinuation && !cmd.replaceFromMessageId) {
-        cmd.replaceFromMessageId = repeatedUserMessageId(services.messageRepo.listMetaBySession(cmd.sessionId).map(message => ({
-          ...message,
-          attachments: message.attachments ? JSON.parse(message.attachments) as MessageAttachmentInfo[] : undefined,
-        })), { content: cmd.message, attachments: cmd.attachments });
+        cmd.replaceFromMessageId = services.messageRepo.findRepeatedTailUserMessageId(cmd.sessionId, { content: cmd.message, attachments: cmd.attachments });
       }
       if (cmd.replaceFromMessageId) {
         services.startingRunSessions.add(cmd.sessionId);
