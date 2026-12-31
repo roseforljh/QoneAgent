@@ -10,7 +10,7 @@ import folderIcon from "../../assets/codex-icons/folder-light-16.svg";
 import folderOpenIcon from "../../assets/codex-icons/folder-open-light-16.svg";
 import plusIcon from "../../assets/codex-icons/plus-md-light-16.svg";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
-import { createSidebarSessionsSelector, isSidebarSessionRunning, RECENT_SIDEBAR_SESSION_LIMIT, recentSidebarSessions } from "../../lib/sidebar-sessions";
+import { createSidebarSessionsSelector, isSidebarSessionRunning, RECENT_SIDEBAR_SESSION_LIMIT, RECENT_SIDEBAR_SESSION_VISIBLE, recentSidebarSessions } from "../../lib/sidebar-sessions";
 import { SidebarContextMenu, SidebarEntityMenu, SidebarMenu } from "./sidebar-menu";
 import { useLocale } from "../../localization";
 import { groupProjectSidebarSessions, sortSidebarWorkspaces, useSidebarPreferences, useSidebarSort } from "../../lib/sidebar-preferences";
@@ -101,23 +101,26 @@ const PROJECT_SESSION_PREVIEW = 5;
 
 // MeasuredCollapse keeps this mounted through its closing animation. A collapsed
 // preview must not allocate elements (or even slice the array) for hidden chats.
-function OlderSessions({ sessions, start, lifted, dragGroup, toggle }: {
-  sessions: SessionInfo[]; start: number; lifted?: SessionInfo; dragGroup: string; toggle: ReactNode;
+function OlderSessions({ sessions, start, lifted, dragGroup, locatable, toggle }: {
+  sessions: SessionInfo[]; start: number; lifted?: SessionInfo; dragGroup?: string; locatable?: boolean; toggle: ReactNode;
 }) {
   const older = sessions.slice(start).filter((session) => session !== lifted);
   return <div className="flex flex-col gap-0.5 pt-0.5">{older.map((session, index) => (
-    <SessionRow key={session.id} session={session} dragGroup={dragGroup} accessory={index === older.length - 1 ? toggle : undefined} />
+    <SessionRow key={session.id} session={session} dragGroup={dragGroup} locatable={locatable} accessory={index === older.length - 1 ? toggle : undefined} />
   ))}</div>;
 }
 
-/** Shows the latest chats plus a faded next one; the toggle fades in on the last visible row. */
-export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[]; openHistories?: Set<string> }> = ({ workspaceId, sessions, openHistories }) => {
+/**
+ * Shows the latest chats plus a faded next one; the toggle fades in on the last visible row.
+ * `locatable`: the rows repeat chats that live elsewhere, so they cannot be dragged or located here.
+ */
+export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[]; openHistories?: Set<string>; preview?: number; locatable?: boolean }> = ({ workspaceId, sessions, openHistories, preview = PROJECT_SESSION_PREVIEW, locatable }) => {
   const { t } = useLocale();
   const [showAll, setShowAll] = useState(() => openHistories?.has(workspaceId) ?? false);
   const locateTarget = useSidebarLocate((s) => s.target);
   useEffect(() => {
-    if (showAll || !freshLocateTarget(locateTarget)) return;
-    if (sessions.findIndex((session) => session.id === locateTarget.sessionId) >= PROJECT_SESSION_PREVIEW) {
+    if (showAll || locatable || !freshLocateTarget(locateTarget)) return;
+    if (sessions.findIndex((session) => session.id === locateTarget.sessionId) >= preview) {
       openHistories?.add(workspaceId);
       setShowAll(true);
     }
@@ -131,11 +134,11 @@ export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[];
   const active = useSidebarRows((s) => showAll ? undefined : sessionById(sessions, s.currentSessionId));
   if (!sessions.length) return <p className="text-muted-foreground px-2 py-1 text-xs">{t("sidebar.noChatsInProject")}</p>;
   // Collapsed, an older open chat is lifted into the preview; expanded, every chat keeps its own place.
-  const lifted = active && !sessions.slice(0, PROJECT_SESSION_PREVIEW).includes(active) ? active : undefined;
-  const limit = PROJECT_SESSION_PREVIEW - (lifted ? 1 : 0);
+  const lifted = active && !sessions.slice(0, preview).includes(active) ? active : undefined;
+  const limit = preview - (lifted ? 1 : 0);
   const next = sessions[limit];
-  const hasOlder = sessions.length > PROJECT_SESSION_PREVIEW + 1;
-  const dragGroup = `session:workspace:${workspaceId}`;
+  const hasOlder = sessions.length > preview + 1;
+  const dragGroup = locatable ? undefined : `session:workspace:${workspaceId}`;
   const toggle = (
     <button type="button" aria-expanded={showAll} className="q-sidebar-session-toggle" onClick={toggleHistory}
       aria-label={t(showAll ? "sidebar.collapseChats" : "sidebar.showAllChats")} title={t(showAll ? "sidebar.collapseChats" : "sidebar.showAllChats")}>
@@ -143,13 +146,13 @@ export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[];
     </button>
   );
   const row = (session: SessionInfo, accessory?: ReactNode, fade?: "on" | "off") => (
-    <SessionRow key={session.id} session={session} dragGroup={dragGroup} accessory={accessory} fade={fade} />
+    <SessionRow key={session.id} session={session} dragGroup={dragGroup} locatable={locatable} accessory={accessory} fade={fade} />
   );
   // Don't animate through thousands of rows. One keyed window also allows a
   // drag across the preview boundary without unmounting the dragged session.
   if (showAll && sessions.length > SIDEBAR_WINDOW_THRESHOLD) {
     return <SidebarWindow count={sessions.length} itemKey={itemKey}>
-      {(index) => row(sessions[index], index === sessions.length - 1 ? toggle : undefined, index === PROJECT_SESSION_PREVIEW ? "off" : undefined)}
+      {(index) => row(sessions[index], index === sessions.length - 1 ? toggle : undefined, index === preview ? "off" : undefined)}
     </SidebarWindow>;
   }
   return (
@@ -161,7 +164,7 @@ export const ProjectSessions: FC<{ workspaceId: string; sessions: SessionInfo[];
           {row(next, showAll && hasOlder ? undefined : toggle, showAll ? "off" : "on")}
           {hasOlder && (
             <MeasuredCollapse open={showAll} unmountOnClose>
-              <OlderSessions sessions={sessions} start={limit + 1} lifted={lifted} dragGroup={dragGroup} toggle={toggle} />
+              <OlderSessions sessions={sessions} start={limit + 1} lifted={lifted} dragGroup={dragGroup} locatable={locatable} toggle={toggle} />
             </MeasuredCollapse>
           )}
         </div>
@@ -283,15 +286,13 @@ interface ProjectGroupProps {
   emptyText: string;
   leadingSessions?: SessionInfo[];
   actions?: ReactNode;
-  /** Rows repeat chats that live elsewhere, so they offer "locate" instead of "pin". */
-  locatable?: boolean;
   /** Replaces the default session and project rows. */
   children?: ReactNode;
 }
 
 const EMPTY_SESSIONS: SessionInfo[] = [];
 
-function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_SESSIONS, dragGroup, locatable }: Pick<ProjectGroupProps, "workspaces" | "sessionsByWorkspace" | "leadingSessions" | "dragGroup" | "locatable">) {
+function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_SESSIONS, dragGroup }: Pick<ProjectGroupProps, "workspaces" | "sessionsByWorkspace" | "leadingSessions" | "dragGroup">) {
   const count = leadingSessions.length + workspaces.length;
   // Scrolling a project out of the window must not reset its expanded history.
   const openHistories = useRef(new Set<string>());
@@ -299,18 +300,18 @@ function ProjectRows({ workspaces, sessionsByWorkspace, leadingSessions = EMPTY_
     ? `session:${leadingSessions[index].id}` : `workspace:${workspaces[index - leadingSessions.length].id}`, [leadingSessions, workspaces]);
   if (count > SIDEBAR_WINDOW_THRESHOLD) {
     return <SidebarWindow measure count={count} itemKey={itemKey}>{(index) => {
-      if (index < leadingSessions.length) return <SessionRow session={leadingSessions[index]} dragGroup={dragGroup} locatable={locatable} />;
+      if (index < leadingSessions.length) return <SessionRow session={leadingSessions[index]} dragGroup={dragGroup} />;
       const workspace = workspaces[index - leadingSessions.length];
       return <ProjectRow workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? EMPTY_SESSIONS} openHistories={openHistories.current} />;
     }}</SidebarWindow>;
   }
   return <AnimatePresence initial={false} mode="popLayout">
-    {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} locatable={locatable} />)}
+    {leadingSessions.map((session) => <SessionRow key={session.id} session={session} dragGroup={dragGroup} />)}
     {workspaces.map((workspace) => <ProjectRow key={workspace.id} workspace={workspace} sessions={sessionsByWorkspace.get(workspace.id) ?? EMPTY_SESSIONS} />)}
   </AnimatePresence>;
 }
 
-const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = EMPTY_SESSIONS, actions, locatable, children }) => {
+const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId, dragGroup, label, workspaces, sessionsByWorkspace, emptyText, leadingSessions = EMPTY_SESSIONS, actions, children }) => {
   const expandedSectionIds = useSidebarPreferences((s) => s.expandedSectionIds);
   const expandedStateInitialized = useSidebarPreferences((s) => s.sectionExpandedStateInitialized);
   const setSectionExpanded = useSidebarPreferences((s) => s.setSectionExpanded);
@@ -330,7 +331,7 @@ const ProjectGroup: FC<ProjectGroupProps & { sectionId: string }> = ({ sectionId
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="flex flex-col gap-0.5 pb-1">
               {children ?? <>
-              <ProjectRows workspaces={workspaces} sessionsByWorkspace={sessionsByWorkspace} leadingSessions={leadingSessions} dragGroup={dragGroup} locatable={locatable} />
+              <ProjectRows workspaces={workspaces} sessionsByWorkspace={sessionsByWorkspace} leadingSessions={leadingSessions} dragGroup={dragGroup} />
               {workspaces.length === 0 && leadingSessions.length === 0 && <p className="q-sidebar-empty text-muted-foreground px-2.5 py-1 text-xs">{emptyText}</p>}
               </>}
             </div>
@@ -374,8 +375,10 @@ export const ProjectSection: FC = () => {
           sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={sessionGroups.pinned} emptyText={t("sidebar.noPinnedProjects")} />
       )}
       {recent.length > 0 && (
-        <ProjectGroup sectionId="recent" label={t("sidebar.recentSection")} workspaces={[]}
-          sessionsByWorkspace={sessionGroups.byWorkspace} leadingSessions={recent} emptyText="" locatable />
+        <ProjectGroup sectionId="recent" label={t("sidebar.recentSection")} workspaces={[]} sessionsByWorkspace={sessionGroups.byWorkspace} emptyText="">
+          {/* The last resident row is the faded one that carries the toggle. */}
+          <ProjectSessions workspaceId="recent" sessions={recent} preview={RECENT_SIDEBAR_SESSION_VISIBLE - 1} locatable />
+        </ProjectGroup>
       )}
       {(chats || sessionGroups.unassigned.length > 0) && (
         <ProjectGroup sectionId="chats" label={t("sidebar.chats")} workspaces={[]} sessionsByWorkspace={sessionGroups.byWorkspace} emptyText=""

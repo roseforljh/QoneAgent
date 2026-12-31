@@ -3,8 +3,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { isEmbeddedOnlySite, isSecureServiceUrl, type BrowserDownload, type BrowserSyncStatus } from "@qone/protocol";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -15,6 +14,7 @@ import { currentBrowserSessionId, withBrowserSessionId, type AppOpenCliBridge } 
 import { pinPageScript, scrollAreaScript, scrollScript, type ScrollAreaView, type ScrollDirection } from "./browser-page-scripts.js";
 import { OpenCliWorkerPool } from "./opencli-worker.js";
 import { decodePng, encodePng } from "./png-strips.js";
+import { toolOutputDirectory } from "./tool-session.js";
 import { compactBrowserState } from "./shell-output-filter.js";
 
 // Source directory in development; the bundle's own directory (binaries) when packaged.
@@ -827,9 +827,7 @@ export class BrowserSyncService {
     }
     const png = encodePng(pixels, strips);
     const rows = png.readUInt32BE(20);
-    const directory = path.join(tmpdir(), "qone-screenshots");
-    await mkdir(directory, { recursive: true });
-    const file = path.join(directory, `long-screenshot-${Date.now()}.png`);
+    const file = path.join(toolOutputDirectory(), `long-screenshot-${Date.now()}.png`);
     await writeFile(file, png);
     return {
       stdout: rows <= MAX_INLINE_IMAGE_HEIGHT && png.length <= MAX_WEB_IMAGE_BYTES ? png.toString("base64") : "",

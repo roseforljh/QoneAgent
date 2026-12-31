@@ -330,7 +330,8 @@ export class AntigravityAcpClient {
     } catch { /* ignore */ }
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
-        try { child.kill(); } catch { /* ignore */ }
+        // Its files stay locked until it has exited, so only give up if it cannot be stopped.
+        try { if (child.kill("SIGKILL")) return; } catch { /* ignore */ }
         resolve();
       }, 1500);
       child.once("exit", () => { clearTimeout(timer); resolve(); });

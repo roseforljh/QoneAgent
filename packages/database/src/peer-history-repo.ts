@@ -23,10 +23,15 @@ export class PeerHistoryRepo {
   /** Messages whose text or tool calls contain `text`, oldest first. */
   mentioning(sessionId: string, text: string) {
     const like = (value: string) => `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+    const inParts = JSON.stringify(text).slice(1, -1);
+    const contains = (value: string | null, part: string) => Boolean(value?.toLowerCase().includes(part.toLowerCase()));
     return this.db.select({ content: messages.content, parts: messages.parts }).from(messages)
       .where(and(eq(messages.sessionId, sessionId), or(
         sql`${messages.content} LIKE ${like(text)} ESCAPE '\\'`,
-        sql`${messages.parts} LIKE ${like(JSON.stringify(text).slice(1, -1))} ESCAPE '\\'`,
-      ))).orderBy(messages.createdAt, sql`rowid`).all();
+        // SQL cannot look inside compressed parts; those rows are checked below.
+        sql`typeof(${messages.parts}) = 'blob'`,
+        sql`${messages.parts} LIKE ${like(inParts)} ESCAPE '\\'`,
+      ))).orderBy(messages.createdAt, sql`rowid`).all()
+      .filter((row) => contains(row.content, text) || contains(row.parts, inParts));
   }
 }

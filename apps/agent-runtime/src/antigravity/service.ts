@@ -1,5 +1,4 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type {
   AntigravityAuthMethodInfo,
@@ -12,7 +11,7 @@ import type {
 } from "@qone/protocol";
 import { ANTIGRAVITY_PROVIDER_ID, antigravityContextWindow, antigravityVerificationLink, googleVerificationUrl } from "@qone/protocol";
 import type { ModelConfigRepo, PreferencesRepo } from "@qone/database";
-import { createLogger } from "@qone/shared";
+import { createLogger, qoneTemporaryDir } from "@qone/shared";
 import {
   AntigravityAcpClient,
   isAcpAuthRequiredError,
@@ -658,7 +657,7 @@ export class AntigravityService {
     models: AntigravityModelOption[];
     currentModelId?: string;
   }> {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), "qone-agy-probe-"));
+    const tempDir = await mkdtemp(path.join(qoneTemporaryDir(), "qone-agy-probe-"));
     const logFile = path.join(tempDir, "acp.log");
     const client = new AntigravityAcpClient({
       binaryPath,
@@ -711,7 +710,7 @@ export class AntigravityService {
       };
     } finally {
       await client.close();
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
     }
   }
 }

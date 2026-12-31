@@ -27,6 +27,7 @@ import type {
 import { cn } from "../../../lib/utils";
 import { useStore } from "../../../store";
 import { ImageContextMenu } from "../dock-context-menu";
+import { actualSizeScale, FITTED_VIEW, moveImage, scaleImage } from "../../../lib/image-view";
 
 const extensionForMimeType = (mimeType?: string): string => {
   switch (mimeType) {
@@ -335,6 +336,28 @@ export function ImageLightbox({ src, alt, filename, onClose, children }: {
   const { t } = useLocale();
   const overlayRef = useRef<HTMLDivElement>(null);
   const [failedSrc, setFailedSrc] = useState<string>();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const [view, setView] = useState(FITTED_VIEW);
+
+  const sizes = () => {
+    const image = imageRef.current, stage = stageRef.current;
+    if (!image || !stage) return;
+    return {
+      natural: { width: image.naturalWidth, height: image.naturalHeight },
+      fitted: { width: image.offsetWidth, height: image.offsetHeight },
+      stage: { width: stage.clientWidth, height: stage.clientHeight },
+    };
+  };
+  const zoomTo = (event: React.MouseEvent, target: (scale: number, actual: number) => number) => {
+    const size = sizes();
+    if (!size) return;
+    const rect = stageRef.current!.getBoundingClientRect();
+    const point = { x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 };
+    const actual = actualSizeScale(size.natural, size.fitted);
+    setView((current) => scaleImage(current, target(current.scale, actual), point, size.natural, size.fitted, size.stage));
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -380,6 +403,13 @@ export function ImageLightbox({ src, alt, filename, onClose, children }: {
       aria-label={t("image.preview")}
       className="aui-image-zoom-overlay fade-in animate-in fixed inset-0 z-50 flex flex-col gap-3 bg-black/90 p-4 duration-200 sm:p-6"
       onClick={onClose}
+      onWheel={(event) => {
+        // React bubbles through the portal, so the list that opened the preview must not scroll.
+        event.stopPropagation();
+        // A touchpad pinch arrives as Ctrl + wheel with much smaller steps.
+        const factor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.002));
+        zoomTo(event, (scale) => scale * factor);
+      }}
     >
       <div className="flex h-10 w-full shrink-0 items-center justify-end gap-2" onClick={(event) => event.stopPropagation()}>
         {children && <div className="me-auto text-xs tabular-nums text-white/55">{children}</div>}
@@ -395,16 +425,36 @@ export function ImageLightbox({ src, alt, filename, onClose, children }: {
           <XIcon className="size-5" />
         </button>
       </div>
-      <div className="flex min-h-0 w-full flex-1 items-center justify-center">
+      <div ref={stageRef} className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
         {failedSrc === src
           ? <ImageOffIcon className="size-10 text-white/40" aria-label={t("image.loadFailed")} />
           : <ImageContextMenu src={src} onSave={() => saveImageFromContextMenu(src, filename)}>
               <img
+                ref={imageRef}
                 data-slot="image-zoom-content"
                 src={src}
                 alt={alt ?? t("image.content")}
-                className="aui-image-zoom-content max-h-full max-w-full object-contain"
+                className={cn(
+                  "aui-image-zoom-content max-h-full max-w-full object-contain",
+                  view.scale > 1 && "cursor-grab touch-none active:cursor-grabbing",
+                )}
+                style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+                draggable={view.scale <= 1}
                 onClick={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => zoomTo(event, (scale, actual) => scale !== 1 ? 1 : actual > 1.05 ? actual : 2)}
+                onPointerDown={(event) => {
+                  if (event.button !== 0 || view.scale <= 1) return;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  dragRef.current = { x: event.clientX - view.x, y: event.clientY - view.y };
+                }}
+                onPointerMove={(event) => {
+                  const drag = dragRef.current, size = drag && sizes();
+                  if (!drag || !size) return;
+                  const x = event.clientX - drag.x, y = event.clientY - drag.y;
+                  setView((current) => moveImage(current, x, y, size.fitted, size.stage));
+                }}
+                onPointerUp={() => { dragRef.current = null; }}
+                onPointerCancel={() => { dragRef.current = null; }}
                 onError={() => setFailedSrc(src)}
               />
             </ImageContextMenu>}

@@ -56,3 +56,16 @@ index 495f1adb782e9e428af28019852f18d63568082f..53609e4ebd91585d763ad178c3e48c11
  
  ## Next Steps
  1. [Update based on current state]
+diff --git a/dist/utils/output-files.js b/dist/utils/output-files.js
+--- a/dist/utils/output-files.js
++++ b/dist/utils/output-files.js
+@@ -13,7 +13,8 @@ import { join } from "node:path";
+ const OUTPUT_FILE_MODE = 0o600;
+ /** A new, unused path: `<dir>/<prefix>-<random hex><extension>`. `extension` includes the dot. */
+ function createOutputFilePath(prefix, extension) {
+-    return join(tmpdir(), `${prefix}-${randomBytes(8).toString("hex")}${extension}`);
++    // Qone patch: keep output files with their conversation.
++    return join(globalThis[Symbol.for("qone.toolOutputDirectory")]?.() ?? tmpdir(), `${prefix}-${randomBytes(8).toString("hex")}${extension}`);
+ }
+ /** Write `data` to a new output file and return its path. */
+ export async function writeOutputFile(prefix, extension, data) {

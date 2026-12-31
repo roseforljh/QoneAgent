@@ -70,7 +70,7 @@ const threadModulePromise = import("./components/assistant-ui/Thread");
 const Thread = lazy(async () => ({ default: (await threadModulePromise).Thread }));
 import type { SettingsSectionId } from "./components/settings/SettingsDialog";
 const SettingsDialog = lazy(async () => ({ default: (await import("./components/settings/SettingsDialog")).SettingsDialog }));
-const SETTINGS_SECTION_IDS = new Set<SettingsSectionId>(["general", "personalization", "memory", "execution", "servers", "configuration", "models", "mcp", "skills", "subagents", "compaction"]);
+const SETTINGS_SECTION_IDS = new Set<SettingsSectionId>(["general", "personalization", "memory", "execution", "servers", "configuration", "models", "mcp", "skills", "subagents", "compaction", "sessions", "storage"]);
 const BrowserPage = lazy(async () => ({ default: (await loadBrowserPage()).BrowserPage }));
 const TeamPage = lazy(async () => ({ default: (await loadTeamPage()).TeamPage }));
 const SchedulesPage = lazy(async () => ({ default: (await loadSchedulesPage()).SchedulesPage }));

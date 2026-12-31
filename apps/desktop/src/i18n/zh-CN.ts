@@ -1,6 +1,7 @@
 import { zhNavigation } from "./navigation";
 import { zhAutomation } from "./automation";
 import { zhTeam } from "./team";
+import { zhStorage } from "./storage";
 
 export const zh = {
   "servers.view.operations": "操作记录",
@@ -1659,6 +1660,7 @@ export const zh = {
   ...zhNavigation,
   ...zhAutomation,
   ...zhTeam,
+  ...zhStorage,
 };
 
 export type MessageKey = keyof typeof zh;

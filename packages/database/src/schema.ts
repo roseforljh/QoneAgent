@@ -1,4 +1,5 @@
 import { sqliteTable, text, integer, index, primaryKey } from "drizzle-orm/sqlite-core";
+import { packedText } from "./packed-text.js";
 
 export const sessions = sqliteTable(
   "sessions",
@@ -25,8 +26,8 @@ export const messages = sqliteTable(
     content: text("content").notNull(),
     quote: text("quote"), // JSON: selected text annotation metadata
     communication: text("communication"), // JSON: structured agent sender and recipient
-    parts: text("parts"), // ordered visible Pi assistant parts; null for legacy messages
-    rawMessage: text("raw_message"), // JSON: native Pi transcript messages for restart fidelity
+    parts: packedText("parts"), // ordered visible Pi assistant parts; null for legacy messages
+    rawMessage: packedText("raw_message"), // JSON: native Pi transcript messages for restart fidelity
     attachments: text("attachments"),
     model: text("model"),
     goalId: text("goal_id"),
@@ -77,7 +78,7 @@ export const subagentRuns = sqliteTable("subagent_runs", {
   tools: text("tools"),
   serverIds: text("server_ids"),
   content: text("content").notNull().default(""),
-  parts: text("parts").notNull().default("[]"),
+  parts: packedText("parts").notNull().default("[]"),
   turnCount: integer("turn_count").notNull().default(1),
   retryCount: integer("retry_count").notNull().default(0),
   requiredBeforeFinal: integer("required_before_final", { mode: "boolean" }).notNull().default(true),
@@ -115,8 +116,8 @@ export const subagentMessages = sqliteTable("subagent_messages", {
   sequence: integer("sequence").notNull(),
   role: text("role").notNull(),
   content: text("content").notNull(),
-  parts: text("parts"),
-  rawMessage: text("raw_message"),
+  parts: packedText("parts"),
+  rawMessage: packedText("raw_message"),
   communication: text("communication"),
   createdAt: integer("created_at").notNull(),
 }, (t) => [index("idx_subagent_messages_run").on(t.subagentRunId, t.sequence)]);
@@ -130,7 +131,7 @@ export const toolCalls = sqliteTable(
       .references(() => runs.id, { onDelete: "cascade" }),
     toolName: text("tool_name").notNull(),
     arguments: text("arguments"), // JSON
-    resultSummary: text("result_summary"),
+    resultSummary: packedText("result_summary"),
     // queued | running | success | failed | cancelled | waiting_approval
     status: text("status").notNull().default("queued"),
     startedAt: integer("started_at"),

@@ -8,6 +8,7 @@ import {
   ChartNoAxesColumn,
   CircleUserRound,
   Command,
+  HardDrive,
   MonitorCog,
   Settings2,
   SlidersHorizontal,
@@ -18,6 +19,7 @@ import brainIcon from "../../assets/codex-icons/brain-light-16.svg";
 import desktopIcon from "../../assets/codex-icons/desktop-light-16.svg";
 import microphoneIcon from "../../assets/codex-icons/microphone-light-16.svg";
 import searchIcon from "../../assets/codex-icons/magnifying-glass-lg-light-16.svg";
+import chatsIcon from "../../assets/codex-icons/chat-bubbles-on-bubble-light-16.svg";
 import { getConfirmationRequest } from "../../lib/confirm-action";
 import { cn } from "../../lib/utils";
 import { useLocale, type MessageKey } from "../../localization";
@@ -31,7 +33,9 @@ import { MemorySection } from "./memory/memory-section";
 import { ModelsSection } from "./models-section";
 import { PersonalizationSection } from "./personalization-section";
 import { ServersSection } from "./servers/servers-section";
+import { SessionsSection } from "./sessions-section";
 import { SkillsSection } from "./SkillsSection";
+import { StorageSection } from "./storage-section";
 import { SubagentsSection } from "./subagents-section";
 import { VoiceSection } from "./voice-section";
 import "./model-layout.css";
@@ -40,8 +44,10 @@ import "./settings-fullscreen.css";
 export type SettingsSectionId =
   | "general"
   | "personalization"
+  | "sessions"
   | "memory"
   | "execution"
+  | "storage"
   | "servers"
   | "configuration"
   | "models"
@@ -62,6 +68,8 @@ type SettingsSection = {
 };
 
 const MemoryIcon = ({ size }: { size?: number }) => <CodexIcon src={brainIcon} style={{ width: size, height: size }} />;
+const SessionsIcon = ({ size }: { size?: number }) => <CodexIcon src={chatsIcon} style={{ width: size, height: size }} />;
+const StorageIcon = ({ size }: { size?: number }) => <HardDrive size={size ?? 16} />;
 const ChartIcon = ({ size }: { size?: number }) => <ChartNoAxesColumn size={size ?? 16} />;
 const ServersIcon = ({ size }: { size?: number }) => <CodexIcon src={desktopIcon} style={{ width: size, height: size }} />;
 const VoiceIcon = ({ size }: { size?: number }) => <CodexIcon src={microphoneIcon} style={{ width: size, height: size }} />;
@@ -92,9 +100,11 @@ const SETTINGS_GROUPS: readonly { key: SettingsGroupKey; titleKey?: MessageKey }
 const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "general", group: "primary", labelKey: "nav.general", keywords: "theme appearance language contrast accent update 主题 外观 语言 对比度 强调色 更新 常规 通用 管理员", icon: Settings2 },
   { id: "personalization", group: "primary", labelKey: "nav.personalization", keywords: "prompt profile avatar global system 提示词 全局 个人资料 头像 偏好", icon: CircleUserRound },
+  { id: "sessions", group: "data", labelKey: "nav.sessions", keywords: "chat session history delete manage clean 会话 聊天 历史 删除 管理 清理", icon: SessionsIcon },
   { id: "memory", group: "data", labelKey: "nav.memory", keywords: "memory notes recall experience 记忆 笔记 回忆 经验 反思", icon: MemoryIcon },
   { id: "execution", group: "data", labelKey: "nav.execution", keywords: "stats usage token cost analytics 执行 统计 用量 费用", icon: ChartIcon },
   { id: "compaction", group: "data", labelKey: "nav.compaction", keywords: "context compact threshold auto 上下文 压缩 阈值 自动压缩", icon: SlidersHorizontal },
+  { id: "storage", group: "data", labelKey: "nav.storage", keywords: "storage disk space cache clean backup 存储 空间 磁盘 缓存 清理 备份", icon: StorageIcon },
   { id: "servers", group: "integrations", labelKey: "nav.servers", keywords: "ssh remote host terminal linux 服务器 远程 主机 终端 密钥", icon: ServersIcon },
   { id: "mcp", group: "integrations", labelKey: "nav.mcp", keywords: "mcp server oauth tool google github 插件 集成 工具", icon: Command },
   { id: "skills", group: "integrations", labelKey: "nav.skills", keywords: "skill workflow claude 技能 工作流 扩展", icon: BrainCircuit },
@@ -130,11 +140,13 @@ function loadSectionOrder(): SettingsSectionId[] {
   }
 }
 
-function SectionContent({ activeSection, onClose, onOpenExecution }: { activeSection: SettingsSectionId; onClose: () => void; onOpenExecution: () => void }) {
+function SectionContent({ activeSection, onClose, onOpenSection }: { activeSection: SettingsSectionId; onClose: () => void; onOpenSection: (id: SettingsSectionId) => void }) {
   switch (activeSection) {
     case "general": return <GeneralSection />;
     case "personalization": return <PersonalizationSection />;
-    case "memory": return <MemorySection onOpenExecution={onOpenExecution} onResumed={onClose} />;
+    case "memory": return <MemorySection onOpenExecution={() => onOpenSection("execution")} onResumed={onClose} />;
+    case "sessions": return <SessionsSection onClose={onClose} />;
+    case "storage": return <StorageSection onOpenSection={onOpenSection} />;
     case "execution": return <ExecutionSection />;
     case "servers": return <ServersSection onClose={onClose} />;
     case "configuration": return <ConfigurationSection />;
@@ -508,7 +520,7 @@ export function SettingsDialog({ open, onClose, initialSection }: { open: boolea
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
                   transition={reduceMotion ? { duration: 0 } : { duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                 >
-                  <SectionContent activeSection={activeSection} onClose={onClose} onOpenExecution={() => setActiveSection("execution")} />
+                  <SectionContent activeSection={activeSection} onClose={onClose} onOpenSection={setActiveSection} />
                 </motion.div>
               </AnimatePresence>
             </main>

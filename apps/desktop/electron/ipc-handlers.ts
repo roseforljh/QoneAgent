@@ -1,5 +1,5 @@
 import type { AppWindow } from "./app-window";
-import { ipcMain, shell, type Tray } from "electron";
+import { app, ipcMain, shell, type Tray } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { SidecarManager } from "./sidecar";
@@ -12,6 +12,7 @@ import { administratorLaunchEnabled, setAdministratorLaunchEnabled } from "./win
 import { updateNativeCopy } from "./native-menus";
 import { showDesktopNotification } from "./desktop-notifications";
 import { logCrash } from "./crash-log";
+import { browserCacheSize, clearBrowserCache } from "./browser-cache";
 
 export function registerIpcHandlers(
   getMainWindow: () => AppWindow | null,
@@ -207,6 +208,8 @@ export function registerIpcHandlers(
         await revealPathInFolder(args.path);
         return;
       }
+      case "browser_cache_size": return browserCacheSize(app.getPath("sessionData"));
+      case "browser_cache_clear": return clearBrowserCache();
       case "show_desktop_notification": {
         return showDesktopNotification(
           {

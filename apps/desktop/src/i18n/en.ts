@@ -2,6 +2,7 @@ import type { Messages } from "./zh-CN";
 import { enNavigation } from "./navigation";
 import { enAutomation } from "./automation";
 import { enTeam } from "./team";
+import { enStorage } from "./storage";
 
 export const en: Messages = {
   "servers.view.operations": "Operations",
@@ -1660,4 +1661,5 @@ export const en: Messages = {
   ...enNavigation,
   ...enAutomation,
   ...enTeam,
+  ...enStorage,
 };

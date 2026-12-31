@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   DEFAULT_MAX_BYTES, formatSize, truncateHead, type CodemodeToolDetails, type ExtensionFactory, type ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
 import { sharedOutputSpillIndex, SPILL_SEARCH_TOOL, type IndexedSpillSummary, type OutputSpillIndex } from "./output-spill-index.js";
 import { compactBrowserState, compactGrepOutput, filterShellOutput, foldPassedTests } from "./shell-output-filter.js";
+import { toolOutputDirectory } from "./tool-session.js";
 import { compactJsonOutput, stripInlineBase64DataUris } from "./toon-encoder.js";
 
 export { foldPassedTests };
@@ -290,12 +290,13 @@ function compactServerExecEvent(
  */
 export function mcpOutputLimitExtension(
   maxBytes = DEFAULT_MAX_BYTES,
-  directory = path.join(tmpdir(), "qone-tool-output"),
+  fixedDirectory?: string,
   spillIndex: OutputSpillIndex = sharedOutputSpillIndex,
 ): ExtensionFactory {
   return (pi) => {
     pi.on("tool_result", (event) => {
       if (event.parentToolCallId) return;
+      const directory = fixedDirectory ?? toolOutputDirectory();
 
       if (event.toolName === "powershell" || event.toolName === "bash" || event.toolName === "codemode") {
         return compactShellEvent(event, maxBytes, directory, spillIndex);

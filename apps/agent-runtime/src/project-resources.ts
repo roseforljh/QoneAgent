@@ -52,7 +52,7 @@ export class ProjectResources {
     this.written.delete(path.join(directory, "session.json"));
     this.ensuredDirs.delete(directory);
     // The path comes from encoded IDs under our own root, never from the source workspace.
-    return rm(directory, { recursive: true, force: true });
+    return rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 
   removeProjectMetadata(projectId: string): void {

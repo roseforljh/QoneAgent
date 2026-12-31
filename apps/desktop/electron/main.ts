@@ -70,6 +70,9 @@ protocol.registerSchemesAsPrivileged([
 // AI 操作内置浏览器时会被它挡住。关掉原生接口后请求静默挂起、不再弹窗，需要登录由用户在右侧栏用账号密码等方式完成。
 app.commandLine.appendSwitch("disable-features", "WebAuthenticationUseNativeWinApi");
 
+// Chromium 默认按磁盘剩余空间决定网页缓存上限，大硬盘上会一直涨；这里固定为 256 MB。
+app.commandLine.appendSwitch("disk-cache-size", String(256 * 1024 * 1024));
+
 // CDP 端口：0 让 Chromium 自己绑定空闲端口，并把实际端口写入 DevToolsActivePort。
 // 预先探测端口不可行：Node 的 listen 是异步的，探测结果总是落回固定端口，被占用时 DevTools 直接起不来。
 const devtoolsPortFile = path.join(app.getPath("userData"), "DevToolsActivePort");

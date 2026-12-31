@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { unpackText } from "../packages/database/src/index";
 import { mcpOutputLimitExtension } from "../apps/agent-runtime/src/mcp-output-limit.js";
 import { OutputSpillIndex } from "../apps/agent-runtime/src/output-spill-index.js";
 
@@ -272,7 +273,7 @@ function runRealDbReplay() {
     for (const row of rows) {
       let text = "";
       try {
-        const parsed = JSON.parse(row.result_summary);
+        const parsed = JSON.parse(unpackText(row.result_summary));
         if (Array.isArray(parsed?.content)) {
           text = parsed.content
             .filter((p: { type?: string; text?: unknown }) => p?.type === "text" && typeof p.text === "string")

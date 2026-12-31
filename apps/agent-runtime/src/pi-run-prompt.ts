@@ -8,6 +8,7 @@ import { imageContent, materializeModelInputs, promptWithAttachments } from "./p
 import { parseAutomaticMediaDelegation } from "./pi-message-utils";
 import { withMediaPhaseReporter } from "./media-phase";
 import { withBrowserSessionId } from "./app-opencli-bridge";
+import { withToolSession } from "./tool-session";
 import type { PiAdapter } from "./pi-adapter";
 
 const log = createLogger("pi-adapter");
@@ -66,7 +67,8 @@ export async function promptPiRun(input: {
   const webContext = input.webContext();
   const memoryContext = input.memoryContext();
   signal.throwIfAborted();
-  await withBrowserSessionId(opts.eventSessionId ?? sessionId, () =>
+  const owner = opts.eventSessionId ?? sessionId;
+  await withToolSession(owner, () => withBrowserSessionId(owner, () =>
     withMediaPhaseReporter(phase => { if (isGoogle) input.phase(phase); }, () => session.prompt([
       webContext, capabilities ? mediaCapabilitiesContext(capabilities) : "", routingNotice,
       delegation ? "" : input.videoNotice,
@@ -75,5 +77,5 @@ export async function promptPiRun(input: {
     ].filter(Boolean).join("\n"), {
       images: isGoogle ? googleMediaContent(modelInputs, capabilities?.input)
         : [...imageContent(modelInputs, capabilities?.input), ...(isCompletions ? googleMediaContent(modelInputs?.filter(item => item.mimeType.startsWith("audio/")), capabilities?.input) : [])],
-    })));
+    }))));
 }

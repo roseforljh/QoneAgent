@@ -34,6 +34,8 @@ export {
 export type Db = ReturnType<typeof openDb>;
 
 export { SqliteClient } from "./sqlite-client.js";
+export { backupDatabase, databaseFile, isHistoryPacked, packHistory, purgeDeletedSessions, releaseFreePages, sessionStorageBytes } from "./maintenance.js";
+export { unpackText } from "./packed-text.js";
 
 export interface SqliteDriver {
   open(path: string): DatabaseSync;

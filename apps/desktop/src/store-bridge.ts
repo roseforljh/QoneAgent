@@ -20,6 +20,7 @@ import { dispatchFilePreview, dispatchFilePreviewError, disconnectFilePreviews }
 import { dispatchMemoryError, dispatchMemoryState, resetMemoryRequests } from "./lib/memory-state";
 import { dispatchExecutionStatsError, dispatchExecutionStatsSession, dispatchExecutionStatsState, markExecutionStatsChanged, resetExecutionStatsRequests } from "./lib/execution-stats-state";
 import { dispatchServerError, dispatchServerEvent } from "./lib/server-state";
+import { dispatchStorageState, finishStorageRequest } from "./lib/storage-state";
 import { dispatchServerTerminal, dispatchServerTerminalError } from "./lib/server-terminal";
 import { clearTrackedWorkspaceRequests, dispatchFileRead, dispatchWorkspaceError, dispatchWorkspaceFiles, dispatchWorkspaceGit, dispatchWorkspaceGitDiff } from "./lib/workspace-view-state";
 import { pruneSidebarGoalRunning, resetSidebarActivity, setSidebarGoalRunning } from "./lib/sidebar-sessions";
@@ -230,6 +231,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         dispatchExecutionStatsState(msg);
         break;
       case "stats.changed": markExecutionStatsChanged(); break;
+      case "storage.state": dispatchStorageState(msg); break;
       case "stats.session": dispatchExecutionStatsSession(msg); break;
       case "servers.state": {
         const liveIds = new Set(msg.servers.map(server => server.id));
@@ -846,6 +848,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         eventStore.setState((st) => ({ permissionRules: [msg.rule, ...st.permissionRules.filter((r) => !(r.subjectId === msg.rule.subjectId && r.permission === msg.rule.permission))] }));
         break;
       case "error":
+        finishStorageRequest(msg.requestId);
         if (dispatchClaudeSyncError(msg.requestId, msg.message)) break;
         // Notification snapshots are an optional UI enhancement. A sidecar
         // from before this command was added must not turn that compatibility

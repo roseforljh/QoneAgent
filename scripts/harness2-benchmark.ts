@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { unpackText } from "../packages/database/src/index";
 import { auditInstalledSkills, measureHarness, ALWAYS_ON_BUDGET_BYTES } from "../apps/agent-runtime/src/harness-surface";
 import { createResourceLoader } from "../apps/agent-runtime/src/skills";
 import { SYSTEM_PROMPT_MODULES } from "../apps/agent-runtime/src/system-prompt";
@@ -47,7 +48,7 @@ try {
   let eligible = 0, withAnyFailure = 0, pairsTotal = 0;
   const inputs: number[] = [];
   for (const { id, ws } of sessions) {
-    const calls = db.query(`SELECT t.tool_name AS tool, t.status, t.arguments AS args, t.result_summary AS result, t.run_id AS runId FROM tool_calls t JOIN runs r ON r.id = t.run_id WHERE r.session_id = ? ORDER BY t.started_at`).all(id) as TrajectoryCall[];
+    const calls = db.query(`SELECT t.tool_name AS tool, t.status, t.arguments AS args, t.result_summary AS result, t.run_id AS runId FROM tool_calls t JOIN runs r ON r.id = t.run_id WHERE r.session_id = ? ORDER BY t.started_at`).all(id).map((row: any) => ({ ...row, result: row.result === null ? null : unpackText(row.result) })) as TrajectoryCall[];
     if (calls.some((c) => c.status === "failed")) withAnyFailure++;
     const pairs = contrastPairs(calls);
     pairsTotal += pairs.length;

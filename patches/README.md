@@ -8,6 +8,8 @@ built separately as described below.
 
 Ask Pi to keep the checkpoint around 2,000 tokens and merge or remove details that no longer matter. This limits summary growth across repeated compactions without imposing a hard output cap. The patch applies to Pi's SDK compaction prompt, not Qone's session storage.
 
+The same patch lets Qone choose the folder for Pi's output files (full command output, images from scripts), so they are kept in the conversation's folder and deleted with it. Without Qone's hook they go to the system temp folder as before.
+
 ## Viewport restoration — `@assistant-ui/react@0.15.36`
 
 The additive `ThreadPrimitive.Viewport.scrollRestoration` prop accepts a stable

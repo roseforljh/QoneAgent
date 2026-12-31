@@ -5,6 +5,8 @@ import { loadSearchableSessions, notifyMessageInserted, searchConversationsRanke
 import { ACTIVITY_TITLE_TOOL, persistedToolResult, type AgentCommunicationInfo, type CompactionMarkerInfo, type AssistantMessagePart, type GoalInfo, type GoalStatus, type MessageAttachmentInfo, type QueueItemInfo, type RunPermissionMode, type RunThinkingLevel, type SubagentNotificationInfo, type SubagentDependencyState, type SubagentFailureKind } from "@qone/protocol";
 
 import { listCompactions } from "./compaction-markers.js";
+import { deleteSessionRecords } from "./maintenance.js";
+import { textBytes } from "./packed-text.js";
 import {
   findRepeatedTailUserMessageId,
   hasActiveMainRun,
@@ -125,6 +127,7 @@ export class SessionRepo {
     const childIds = this.db.select({ runId: subagentRuns.runId }).from(subagentRuns).where(eq(subagentRuns.parentSessionId, id)).all().map((row) => row.runId);
     if (childIds.length) this.db.delete(runs).where(inArray(runs.id, childIds)).run();
     this.db.delete(sessions).where(eq(sessions.id, id)).run();
+    deleteSessionRecords(this.db, id);
   }
 }
 
@@ -205,9 +208,9 @@ export class MessageRepo {
       const rows = this.displayRows().where(range).orderBy(...order).limit(limit + 1).all();
       return { rows: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
     }
-    // SQLite reads octet_length(column) from record headers without fetching overflow pages.
+    // The budget is about what the window receives, so compressed parts count at their original size.
     const sizes = this.db.select({ role: messages.role, run: messages.runId,
-      bytes: sql<number>`octet_length(${messages.content}) + coalesce(octet_length(${messages.parts}),0) + coalesce(octet_length(${messages.attachments}),0)`,
+      bytes: sql<number>`octet_length(${messages.content}) + ${textBytes(messages.parts)} + coalesce(octet_length(${messages.attachments}),0)`,
     }).from(messages).where(range).orderBy(...order).limit(limit + 1).all();
     let count = 0, bytes = 0, hasAnswer = false;
     for (const row of sizes) {
@@ -839,7 +842,7 @@ export class ToolCallRepo {
       id: toolCalls.id, runId: toolCalls.runId, toolName: toolCalls.toolName,
       parentToolCallId: toolCalls.parentToolCallId, serverOperation: toolCalls.serverOperation,
       arguments: covered ? sql<string | null>`CASE WHEN ${covered} THEN NULL ELSE ${toolCalls.arguments} END` : toolCalls.arguments,
-      resultSummary: covered ? sql<string | null>`CASE WHEN ${covered} THEN NULL ELSE ${toolCalls.resultSummary} END` : toolCalls.resultSummary,
+      resultSummary: covered ? sql<string | null>`CASE WHEN ${covered} THEN NULL ELSE ${toolCalls.resultSummary} END`.mapWith(toolCalls.resultSummary) : toolCalls.resultSummary,
       status: toolCalls.status, startedAt: toolCalls.startedAt, completedAt: toolCalls.completedAt, durationMs: toolCalls.durationMs,
     }).from(toolCalls).where(and(child ? sql`(NOT (${child}) OR ${toolCalls.toolName} GLOB 'server_*')` : undefined, runIds
       ? sql`${toolCalls.runId} IN (SELECT value FROM json_each(${JSON.stringify(runIds)})) AND EXISTS

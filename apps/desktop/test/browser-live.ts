@@ -22,7 +22,8 @@ if (!process.versions.electron) {
     code ||= await child.exited;
     clearTimeout(timer);
   }
-  try { rmSync(directory, { recursive: true, force: true }); } catch { /* Chromium may hold its cache for a moment. */ }
+  // Chromium may hold its cache for a moment.
+  try { rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* ignore */ }
   process.exit(code);
 }
 

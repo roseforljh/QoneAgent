@@ -30,6 +30,7 @@ import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { GeneratedArtifacts } from "./generated-artifacts.js";
 import { FileDelivery } from "./file-delivery.js";
+import { cleanUpLeftovers } from "./leftover-cleanup.js";
 import { ProjectResources } from "./project-resources.js";
 import { GOAL_BLOCKED_TURNS, goalContinuationPrompt, recordGoalBlocker } from "./goal-policy.js";
 
@@ -69,7 +70,7 @@ import { recoverInterruptedRuns, restoreModelKeys, resumeInterruptedRuns } from 
 import { ScheduleService } from "./schedules/schedule-service.js";
 import { McpElicitations } from "./mcp-elicitation.js";
 import { SecretInputs } from "./secret-input.js";
-import { currentToolSession } from "./tool-session.js";
+import { currentToolSession, keepToolOutputWithSessions } from "./tool-session.js";
 
 installDesktopSystemProxy();
 const log = createLogger("runtime");
@@ -186,14 +187,9 @@ if (Array.isArray(storedSubagentConfig?.profiles) && storedSubagentConfig.profil
 const eventRepo = new EventRepo(db);
 const artifactRepo = new ArtifactRepo(db);
 const projectResources = new ProjectResources();
-const generatedArtifacts = new GeneratedArtifacts(
-  artifactRepo,
-  projectResources.root,
-  (sessionId) => {
-    const session = sessionRepo.get(sessionId);
-    return projectResources.sessionDirectory(session?.workspaceId, sessionId);
-  },
-);
+const sessionDirectory = (sessionId: string) => projectResources.sessionDirectory(sessionRepo.get(sessionId)?.workspaceId, sessionId);
+const generatedArtifacts = new GeneratedArtifacts(artifactRepo, projectResources.root, sessionDirectory);
+keepToolOutputWithSessions((sessionId) => sessionRepo.get(sessionId) && sessionDirectory(sessionId));
 // Files are referenced where the agent made them; events go through the shared bus.
 const fileDelivery = new FileDelivery(artifactRepo, (type, payload, sessionId, runId) => emit(type, payload, sessionId, runId), (event) => send(event));
 const permissionRepo = new PermissionRepo(settingsFile);
@@ -593,7 +589,7 @@ subagentController = registerSubagentDispatcher({
   contextProvider: (sessionId, limit) => messageRepo.listRecentText(sessionId, limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
   subagentContextProvider: (runId, limit) => subagentRunRepo.listRecentMessages(runId, limit).map((message) => `${message.role}: ${message.content}`).join("\n\n"),
   // Inside the session folder, so deleting the conversation removes it.
-  contextFile: (sessionId, runId) => path.join(projectResources.sessionDirectory(sessionRepo.get(sessionId)?.workspaceId, sessionId), "subagent-context", `${runId}.md`),
+  contextFile: (sessionId, runId) => path.join(sessionDirectory(sessionId), "subagent-context", `${runId}.md`),
   attachmentsProvider: (sessionId, runId) => messageRepo.listRunUserAttachments(sessionId, runId),
   runtime: () => subagentConfig.runtime,
   acknowledge: (runId) => subagentNotificationCoordinator?.acknowledge(runId),
@@ -1086,6 +1082,7 @@ function startBackgroundBoot() {
     ).catch((error) => log.warn("stored model keys unavailable", { err: String(error) }))).then(() => {
       resumeInterruptedRuns(recoveredRuns, { sessions: sessionRepo, goals: goalRepo, busy: (sessionId) => sessionHasActiveRun(runtimeCommandServices(), sessionId), continueGoal: scheduleGoalContinuation, run: runInternal, warn: (message, meta) => log.warn(message, meta) });
       schedules.start();
+      void cleanUpLeftovers(db);
     });
   void localLlm.start();
   void modelsReady.then(() => {

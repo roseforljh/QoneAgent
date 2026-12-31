@@ -12,6 +12,7 @@ import { artifactInfo } from "./file-delivery.js";
 import { sessionBusyError, sessionHasActiveRun, truncateSessionFromMessage } from "./runtime-commands.js";
 import type { runtimeCommandServices } from "./index.js";
 import { goalContinuationPrompt } from "./goal-policy.js";
+import { removeStorageArea, storageState } from "./storage-overview.js";
 
 // The built-in chats workspace is named in the requesting client's language.
 const workspaceInfo = (workspace: WorkspaceInfo): WorkspaceInfo =>
@@ -445,6 +446,16 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "artifact.delete":
       try {
         await services.fileDelivery.delete(cmd.sessionId, cmd.artifactId, cmd.requestId);
+      } catch (error) {
+        services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
+      }
+      return true;
+
+    case "storage.get":
+    case "storage.remove":
+      try {
+        if (cmd.type === "storage.remove") await removeStorageArea(services.db, cmd.area);
+        services.send({ type: "storage.state", requestId: cmd.requestId, ...await storageState(services.db) });
       } catch (error) {
         services.send({ type: "error", requestId: cmd.requestId, ...runtimeErrorInfo(error) });
       }
