@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fileReferenceDirectory, resolveFileReferencePath, workspaceRelativeFilePath } from "../src/lib/workspace-file-navigation";
+import { fileReferenceDirectory, resolveFileReferencePath, resolveToolFilePath, workspaceRelativeFilePath } from "../src/lib/workspace-file-navigation";
 
 test("maps absolute and relative file evidence within the workspace", () => {
   expect(workspaceRelativeFilePath("C:\\Repo\\src\\A.ts", "c:/repo")).toBe("src/A.ts");
@@ -11,6 +11,15 @@ test("rejects external paths and parent traversal", () => {
   expect(workspaceRelativeFilePath("D:/repo/A.ts", "C:/repo")).toBeUndefined();
   expect(workspaceRelativeFilePath("../A.ts", "C:/repo")).toBeUndefined();
   expect(workspaceRelativeFilePath("C:/repo/../outside/A.ts", "C:/repo")).toBeUndefined();
+});
+
+test("tool paths resolve against the runtime drive and home, not a Markdown document", () => {
+  const base = { root: "D:/", home: "C:/Users/test" };
+  expect(resolveToolFilePath("/docs/a.md", "C:/Repo", base)).toBe("D:/docs/a.md");
+  expect(resolveToolFilePath("/mnt/e/docs/a.md", "C:/Repo", base)).toBe("E:/docs/a.md");
+  expect(resolveToolFilePath("~/a.md", "C:/Repo", base)).toBe("C:/Users/test/a.md");
+  expect(resolveToolFilePath("file:///E:/docs/a%20b.md", "C:/Repo", base)).toBe("E:/docs/a b.md");
+  expect(resolveToolFilePath("/mnt/e/docs/a.md", "/repo", { root: "/", home: "/home/test" })).toBe("/mnt/e/docs/a.md");
 });
 
 test("resolves root relative document links inside a Windows workspace", () => {

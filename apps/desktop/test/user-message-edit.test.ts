@@ -5,7 +5,7 @@ import type { MessageAttachmentInfo, RuntimeCommand } from "@qone/protocol";
 import { getDraftComposer } from "../src/lib/composer-draft-runtime";
 import { composerDrafts } from "../src/lib/composer-drafts";
 import { clearComposerGoalMode, consumeComposerGoalMode, getComposerGoalMode, setComposerGoalMode } from "../src/lib/composer-goal-mode";
-import { addComposerQuote, clearComposerQuotes, consumeComposerQuotes, getComposerQuotes, mergeComposerQuotes } from "../src/lib/composer-quotes";
+import { clearComposerQuotes, consumeComposerQuotes, getComposerQuotes, mergeComposerQuotes, setComposerQuotes } from "../src/lib/composer-quotes";
 import { extractComposerPrompt } from "../src/lib/composer-prompt";
 import { createQoneMessageQueue } from "../src/lib/qone-message-queue";
 import { beginQueueComposerEdit } from "../src/lib/queue-composer-edit";
@@ -127,8 +127,7 @@ test("returnUserMessageToComposer restores goal kickoff and quote into top/botto
 test("queue enqueue freezes bottom goal mode and top quotes, and queue edit restores them cleanly", async () => {
   const runtime = createRuntime();
   setComposerGoalMode("queue-goal", true);
-  addComposerQuote("queue-goal", { text: "第一段引用", messageId: "m-1" });
-  addComposerQuote("queue-goal", { text: "第二段引用", messageId: "m-2" });
+  setComposerQuotes("queue-goal", [{ text: "第一段引用", messageId: "m-1" }, { text: "第二段引用", messageId: "m-2" }]);
   const queue = createQoneMessageQueue({
     sessionId: "queue-goal",
     isRunning: () => true,

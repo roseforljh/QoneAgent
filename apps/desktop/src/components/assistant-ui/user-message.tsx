@@ -17,7 +17,7 @@ import { InlineQuoteChip } from "./composer-quote";
 import { ComposerToolChip } from "./composer-tools";
 import { AgentCommunication, useAgentCommunication } from "./agent-communication";
 import { PROMPT_CHIP_HREF, promptChipsToMarkdown, type PromptChip } from "../../lib/composer-command";
-import { extractLeadingInlineQuotes, inlineQuoteLabel } from "../../lib/inline-quote";
+import { inlineQuoteLabel } from "../../lib/inline-quote";
 import { markdownUrlTransform } from "../../lib/markdown-file-reference";
 import { remarkLineBreaks } from "../../lib/markdown-gfm";
 
@@ -47,15 +47,12 @@ function UserMarkdownContent({ text, leadingChips }: { text: string; leadingChip
 function FirstUserMarkdownText() {
   const { t } = useLocale();
   const { text } = useMessagePartText();
-  const quote = useMessageQuote();
   const goalKickoff = useAuiState((state) => Boolean(state.message.metadata?.custom?.qoneGoalKickoff));
-  // 历史消息前导 <selected-text> 已提升到气泡上方胶囊，此处剥离前导引用避免重复渲染。
-  const displayText = useMemo(() => (quote ? text : extractLeadingInlineQuotes(text).rest), [quote, text]);
   const leadingChips = useMemo<readonly PromptChip[] | undefined>(
-    () => goalKickoff && !composerRuntimePrompt(displayText).goal ? [{ kind: "directive", directiveId: "qone-goal", directiveType: "qone-tool", label: t("composer.toolGoal") }] : undefined,
-    [goalKickoff, t, displayText],
+    () => goalKickoff && !composerRuntimePrompt(text).goal ? [{ kind: "directive", directiveId: "qone-goal", directiveType: "qone-tool", label: t("composer.toolGoal") }] : undefined,
+    [goalKickoff, t, text],
   );
-  return <UserMarkdownContent text={displayText} leadingChips={leadingChips} />;
+  return <UserMarkdownContent text={text} leadingChips={leadingChips} />;
 }
 
 function UserMarkdownText() {
@@ -76,15 +73,8 @@ export function userMessageNeedsCollapse(contentHeight: number, lineHeight: numb
 
 function UserMessageText({ paired = false }: { paired?: boolean }) {
   const { t } = useLocale();
-  const quote = useMessageQuote();
   const parts = useAuiState((state) => state.message.parts);
   const textPartIndexes = parts.flatMap((part, index) => part.type === "text" && part.text.length > 0 ? [index] : []);
-  const hasVisibleText = textPartIndexes.some((index, position) => {
-    const part = parts[index];
-    if (!part || part.type !== "text") return false;
-    if (position === 0 && !quote) return extractLeadingInlineQuotes(part.text).rest.length > 0;
-    return part.text.length > 0;
-  });
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -103,7 +93,7 @@ function UserMessageText({ paired = false }: { paired?: boolean }) {
     observer.observe(content);
     return () => observer.disconnect();
   }, []);
-  if (!hasVisibleText) return null;
+  if (!textPartIndexes.length) return null;
   const collapsed = overflows && !expanded;
   return (
     <div
@@ -141,27 +131,18 @@ function UserMessageText({ paired = false }: { paired?: boolean }) {
   );
 }
 
+/** Messages sent while quotes were kept above the composer carry one quote for the whole message. */
 function UserMessageAnnotation() {
   const { t } = useLocale();
-  const quote = useMessageQuote();
-  const firstText = useAuiState((state) => {
-    const part = state.message.parts.find((item) => item.type === "text" && item.text.length > 0);
-    return part && part.type === "text" ? part.text : "";
-  });
+  const quote = useMessageQuote()?.text.trim();
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancelClose = () => clearTimeout(closeTimer.current);
   const show = () => { cancelClose(); setOpen(true); };
   const scheduleClose = () => { cancelClose(); closeTimer.current = setTimeout(() => setOpen(false), 100); };
   useEffect(() => () => clearTimeout(closeTimer.current), []);
-  const quotes = useMemo(() => {
-    if (quote?.text.trim()) return [quote.text.trim()];
-    return extractLeadingInlineQuotes(firstText).quotes;
-  }, [quote, firstText]);
-  if (quotes.length === 0) return null;
-  const label = quotes.length === 1
-    ? (inlineQuoteLabel(quotes[0]!) || t("chat.annotationLabel"))
-    : t("chat.selectedTextCount", { count: quotes.length });
+  if (!quote) return null;
+  const label = inlineQuoteLabel(quote);
   return <Popover.Root open={open} onOpenChange={(next) => { cancelClose(); setOpen(next); }}>
     <div className="q-message-annotation" onMouseEnter={show} onMouseLeave={scheduleClose}>
       <Popover.Trigger asChild>
@@ -176,9 +157,7 @@ function UserMessageAnnotation() {
         side="top" align="end" sideOffset={4} collisionPadding={8}
         onMouseEnter={show} onMouseLeave={scheduleClose}
         onOpenAutoFocus={(event) => event.preventDefault()} onCloseAutoFocus={(event) => event.preventDefault()}>
-        <div className="q-message-annotation-preview-list">
-          {quotes.map((item, index) => <span key={index} className="q-message-annotation-preview-item">{item}</span>)}
-        </div>
+        <span className="q-message-annotation-preview-item">{quote}</span>
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>;

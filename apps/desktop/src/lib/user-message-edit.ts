@@ -7,7 +7,6 @@ import { composerDrafts, type ComposerDraft } from "./composer-drafts";
 import { getComposerGoalMode, setComposerGoalMode } from "./composer-goal-mode";
 import { clearComposerQuotes, getComposerQuotes, setComposerQuotes } from "./composer-quotes";
 import { localizeError } from "./error-localization";
-import { extractLeadingInlineQuotes } from "./inline-quote";
 import { attachmentsFromMessageInfo } from "./message-attachments";
 import { withoutMessageQuote } from "./message-quote";
 import { sessionStore } from "./session-execution-state";
@@ -90,14 +89,7 @@ export function userMessageDraft(
   }
   const hasInlineGoal = composerRuntimePrompt(text).goal;
   const goal = Boolean(options?.goalKickoff && message.goalId) && !hasInlineGoal;
-  let quote = message.quote?.text.trim() ? message.quote : undefined;
-  if (!quote) {
-    const leading = extractLeadingInlineQuotes(text);
-    if (leading.quotes.length > 0) {
-      text = leading.rest;
-      quote = { text: leading.quotes.join("\n\n"), messageId: "" };
-    }
-  }
+  const quote = message.quote?.text.trim() ? message.quote : undefined;
   return { text, attachments: attachmentsFromMessageInfo(message.attachments), quote, goal };
 }
 

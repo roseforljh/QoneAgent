@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
+import type { LexicalEditor } from "lexical";
 
 const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true, url: "https://qone.local" });
 const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -32,7 +33,7 @@ const { ComposerDirectiveChip } = await import("../src/components/assistant-ui/c
 const { composerLinkFormatter } = await import("../src/components/assistant-ui/composer-link-formatter");
 const { serializeInlineQuote } = await import("../src/lib/inline-quote");
 const { clearComposerGoalMode, getComposerGoalMode } = await import("../src/lib/composer-goal-mode");
-const { addComposerQuote, clearComposerQuotes, getComposerQuotes } = await import("../src/lib/composer-quotes");
+const { clearComposerQuotes } = await import("../src/lib/composer-quotes");
 const { ModelPicker } = await import("../src/components/assistant-ui/model-picker");
 const { useStore } = await import("../src/store");
 const originalState = useStore.getState();
@@ -493,15 +494,25 @@ test("plus menu, @ and / triggers, and selected-text quotes insert chips at the 
     expect(threadRuntime.thread.composer.getState().text).toBe(expected);
   }
 
-  // 5. 划选会话文本添加到顶部引用附件区：不改写正文，多条合并为计数胶囊，支持一键移除。
-  await act(async () => threadRuntime.thread.composer.setText("缺依赖的话"));
-  await act(async () => addComposerQuote(undefined, { text: "设置界面里的技能列表还不显示依赖安装中", messageId: "a-1" }));
-  expect(threadRuntime.thread.composer.getState().text).toBe("缺依赖的话");
-  const topAttachments = host.querySelector(".aui-composer-attachments")!;
-  expect(topAttachments.querySelector(".q-composer-quote-attachment")?.textContent).toContain("设置界面里的技能列表还不显示依赖安装中");
-  await act(async () => addComposerQuote(undefined, { text: "第二段引用内容", messageId: "a-2" }));
-  expect(topAttachments.querySelector(".q-composer-quote-attachment")?.textContent).toMatch(/2 处所选文本|2 selections/);
-  await act(async () => topAttachments.querySelector<HTMLButtonElement>(".q-composer-quote-attachment-remove")!.click());
-  expect(getComposerQuotes(undefined)).toEqual([]);
-  expect(topAttachments.querySelector(".q-composer-quote-attachment")).toBeNull();
+  // 5. 连续添加两段引用并各自提问：每段引用与自己的问题同处一行，顶部不再出现引用胶囊。
+  await act(async () => threadRuntime.thread.composer.setText(""));
+  for (const [text, question] of [["第一段", "问题甲"], ["第二段", "问题乙"]] as const) {
+    await act(async () => threadRuntime.thread.composer.setQuote({ text, messageId: "user" }));
+    await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
+    const editor = (input as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    await act(async () => { editor.update(() => { const selection = $getSelection(); if ($isRangeSelection(selection)) selection.insertText(question); }, { discrete: true }); });
+  }
+  expect(threadRuntime.thread.composer.getState().text).toBe(`${serializeInlineQuote("第一段")} 问题甲\n${serializeInlineQuote("第二段")} 问题乙`);
+  expect(host.querySelector(".q-composer-quote-attachment")).toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  // 6. 输入框暂不可编辑时引用不丢失，恢复可编辑后插入。
+  const editor = (input as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+  await act(async () => threadRuntime.thread.composer.setText(""));
+  await act(async () => editor.setEditable(false));
+  await act(async () => threadRuntime.thread.composer.setQuote({ text: "等待", messageId: "user" }));
+  expect(threadRuntime.thread.composer.getState().text).toBe("");
+  await act(async () => editor.setEditable(true));
+  await act(async () => { await new Promise((resolve) => dom.window.setTimeout(resolve, 0)); });
+  expect(threadRuntime.thread.composer.getState().text).toBe(`${serializeInlineQuote("等待")} `);
 });

@@ -1,7 +1,7 @@
 import { openAsBlob } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { filePreviewKind, fileMimeTypeFromName, type FilePreviewInfo } from "@qone/protocol";
+import { filePreviewKind, fileMimeTypeFromName, type FilePreviewResult } from "@qone/protocol";
 import { decide } from "./permissions";
 import { MAX_PREVIEW_BYTES } from "./workspace";
 import { runtimeError } from "./runtime-localization";
@@ -28,17 +28,31 @@ export function decodePreviewText(bytes: Uint8Array, truncated: boolean): string
 }
 
 /** A user-selected, read-only preview is separate from workspace-scoped tools. */
-export async function readFilePreview(input: string, cwd?: string, full = false): Promise<FilePreviewInfo> {
+export async function readFilePreview(input: string, cwd?: string, full = false, ifVersion?: string): Promise<FilePreviewResult> {
+  try {
+    return await readSnapshot(input, cwd, full, ifVersion);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "missing";
+    // openAsBlob rejects a read if the writer changed the file during the read.
+    if (code === "EBUSY" || code === "ETXTBSY" || (error instanceof Error && error.name === "NotReadableError")) return "busy";
+    throw error;
+  }
+}
+
+async function readSnapshot(input: string, cwd: string | undefined, full: boolean, ifVersion?: string): Promise<FilePreviewResult> {
   const absolutePath = await resolveFilePreviewPath(input, cwd);
   if (decide({ toolName: "read", workspacePath: cwd, args: { path: absolutePath } }) === "deny") throw runtimeError("file-preview.permissionDenied");
   const info = await stat(absolutePath);
   if (!info.isFile()) throw runtimeError("file-preview.notRegularFile");
+  const version = JSON.stringify([absolutePath, info.ino, info.ctimeMs, info.mtimeMs, info.size, full]);
+  if (version === ifVersion) return "unchanged";
   const mimeType = fileMimeTypeFromName(absolutePath) ?? "application/octet-stream";
   const mediaKind = filePreviewKind(absolutePath, mimeType, true);
-  if (mediaKind !== "binary" && mimeType !== "image/svg+xml") return { absolutePath, kind: mediaKind, mimeType, size: info.size, truncated: false };
+  if (mediaKind !== "binary" && mimeType !== "image/svg+xml") return { absolutePath, version, kind: mediaKind, mimeType, size: info.size, truncated: false };
   const bytes = new Uint8Array(await (full ? await openAsBlob(absolutePath) : (await openAsBlob(absolutePath)).slice(0, MAX_PREVIEW_BYTES)).arrayBuffer());
   const truncated = !full && info.size > bytes.length;
   const content = decodePreviewText(bytes, truncated);
   const kind = filePreviewKind(absolutePath, mimeType, content === undefined);
-  return { absolutePath, kind, mimeType, size: info.size, ...(content === undefined ? {} : { content }), truncated: content !== undefined && truncated };
+  return { absolutePath, version, kind, mimeType, size: info.size, ...(content === undefined ? {} : { content }), truncated: content !== undefined && truncated };
 }

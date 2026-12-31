@@ -47,6 +47,8 @@ function focusMainWindow(getMainWindow: () => AppWindow | null, sessionId?: stri
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+  // Windows 可能拒绝焦点请求，单独把窗口提到前面，不改变常驻置顶状态。
+  if (process.platform === "win32") win.moveTop();
   if (sessionId) win.webContents.send("notification:clicked", { sessionId });
 }
 

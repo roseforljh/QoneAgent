@@ -79,7 +79,7 @@ export interface ExecutionPhaseState {
   toolName?: string;
 }
 
-export interface AgentState {
+export interface AgentState extends Pick<Extract<RuntimeEvent, { type: "pong" }>, "toolPaths"> {
   backgroundSessions: Record<string, SessionExecutionState>;
   connected: boolean;
   sessionsLoaded: boolean;

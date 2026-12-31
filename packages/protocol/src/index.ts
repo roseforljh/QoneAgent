@@ -17,7 +17,7 @@ import type { DouyinBridgeFailure } from "./douyin";
 import { PROVIDER_API_TYPES, type ModelMetadata, type ProviderApiType } from "./model-metadata";
 import type { AssistantMessagePart } from "./assistant-parts";
 export { ACTIVITY_TITLE_TOOL, ACTIVITY_TITLE_MAX_LENGTH, activityTitleFromArgs } from "./activity-title";
-import type { FilePreviewInfo } from "./file-preview";
+import type { FilePreviewResult } from "./file-preview";
 import { isRuntimeMessageKey, type RuntimeLocale, type LocalizedErrorInfo, type RuntimeMessageKey } from "./localized-error";
 import { isEccBuiltinSubagentId } from "./builtin-subagents/catalog";
 import { serverCommandSchemas, type ServerCommand, type ServerEvent } from "./servers";
@@ -39,7 +39,7 @@ export { runtimeMessage, isRuntimeMessageKey } from "./localized-error";
 export type { RuntimeLocale, RuntimeMessageKey, LocalizedErrorInfo } from "./localized-error";
 
 export { filePreviewKind } from "./file-preview";
-export type { FilePreviewInfo, FilePreviewKind } from "./file-preview";
+export type { FilePreviewInfo, FilePreviewKind, FilePreviewResult } from "./file-preview";
 
 export { assistantPartsFromPiMessage, applyAssistantToolEvent, applyReasoningDelta, hasRunningTool, textBeforeAssistantBlock } from "./assistant-parts";
 export { sameUserInput, repeatedUserMessageId } from "./user-message-equality.js";
@@ -140,7 +140,7 @@ export type RuntimeCommand = { locale?: RuntimeLocale } & (
   | { type: "workspace.git"; requestId: string; workspaceId: string }
   | { type: "workspace.gitDiff"; requestId: string; workspaceId: string; path: string; scope?: "staged" | "unstaged" }
   | { type: "file.read"; requestId: string; workspaceId: string; path: string }
-  | { type: "file.preview"; requestId: string; workspaceId?: string; path: string; full?: boolean }
+  | { type: "file.preview"; requestId: string; workspaceId?: string; path: string; full?: boolean; ifVersion?: string }
   | { type: "global-prompt.get"; requestId: string }
   | { type: "global-prompt.set"; requestId: string; content: string }
   | { type: "claude-code.sync"; requestId: string; target: ClaudeCodeSyncTarget; apply?: boolean; revision?: string; remove?: boolean }
@@ -280,7 +280,7 @@ export interface LiveAssistantMessage {
 
 export type RuntimeEvent =
   | ServerEvent | AutomationEvent | TeamEvent | AntigravityEvent | VoiceEvent | LocalLlmEvent | StorageEvent
-  | { type: "pong"; requestId: string; capabilities?: string[]; compaction?: CompactionSettingsInfo }
+  | { type: "pong"; requestId: string; capabilities?: string[]; compaction?: CompactionSettingsInfo; toolPaths?: { home: string; root: string } }
   | { type: "session.compacted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo }
   | { type: "session.compactionInterrupted"; requestId: string; sessionId: string; marker: CompactionMarkerInfo; message: string }
   | { type: "session.context"; requestId: string; sessionId: string; model: string; tokens: number; contextWindow: number }
@@ -355,7 +355,7 @@ export type RuntimeEvent =
   | { type: "agent.event"; event: AgentEvent }
   | { type: "workspace.gitDiff"; requestId?: string; workspaceId: string; path: string; diff: string; truncated?: boolean }
   | { type: "file.read"; requestId?: string; workspaceId: string; path: string; content: string; binary?: boolean; truncated?: boolean }
-  | { type: "file.preview"; requestId: string; workspaceId?: string; path: string; file: FilePreviewInfo }
+  | { type: "file.preview"; requestId: string; workspaceId?: string; path: string; file: FilePreviewResult }
   | { type: "global-prompt"; requestId: string; content: string; path: string; directory?: string }
   | { type: "memory.state"; requestId?: string; state: MemoryStateInfo }
   | { type: "stats.state"; requestId?: string; state: ExecutionStatsInfo }
@@ -1005,7 +1005,7 @@ const commandSchemas: { [K in RuntimeCommand["type"]]: z.ZodTypeAny } = {
   "workspace.git": z.object({ type: z.literal("workspace.git"), ...request, workspaceId: id }),
   "workspace.gitDiff": z.object({ type: z.literal("workspace.gitDiff"), ...request, workspaceId: id, path: id, scope: z.enum(["staged", "unstaged"]).optional() }),
   "file.read": z.object({ type: z.literal("file.read"), ...request, workspaceId: id, path: id }),
-  "file.preview": z.object({ type: z.literal("file.preview"), ...request, workspaceId: id.optional(), path: id, full: z.boolean().optional() }),
+  "file.preview": z.object({ type: z.literal("file.preview"), ...request, workspaceId: id.optional(), path: id, full: z.boolean().optional(), ifVersion: id.optional() }),
   "skills.list": z.object({ type: z.literal("skills.list"), ...request, cwd: z.string().optional() }),
   "claude-code.credentials.saved": z.object({ type: z.literal("claude-code.credentials.saved"), ...request, saved: z.boolean() }),
   "claude-code.sync": z.object({ type: z.literal("claude-code.sync"), ...request, target: z.enum(["prompt", "mcp", "skills"]), apply: z.boolean().optional(), revision: z.string().optional(), remove: z.boolean().optional() }),

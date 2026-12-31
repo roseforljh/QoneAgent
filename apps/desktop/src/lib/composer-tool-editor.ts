@@ -1,5 +1,5 @@
 import {
-  $createTextNode, $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, $nodesOfType,
+  $createTextNode, $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, $nodesOfType, type RangeSelection,
 } from "lexical";
 import { $createDirectiveNode, $isDirectiveNode, DirectiveNode } from "@assistant-ui/react-lexical";
 import { INLINE_QUOTE_TYPE, inlineQuoteLabel, serializeInlineQuote } from "./inline-quote";
@@ -46,7 +46,24 @@ export function $createComposerQuote(text: string) {
   return $createDirectiveNode({ id: text, type: INLINE_QUOTE_TYPE, label: inlineQuoteLabel(text) }, serializeInlineQuote(text));
 }
 
+/** The caret ends a line that already holds a quote and what the user wrote about it. */
+function $endsQuestionAboutQuote(selection: RangeSelection): boolean {
+  const { anchor } = selection;
+  const node = anchor.getNode();
+  const line = node.getTopLevelElement();
+  if (!selection.isCollapsed() || !$isElementNode(line)) return false;
+  const children = line.getChildren();
+  const inText = $isTextNode(node);
+  const caret = inText ? node.getIndexWithinParent() : anchor.offset;
+  const rest = (inText ? node.getTextContent().slice(anchor.offset) : "") + children.slice(inText ? caret + 1 : caret).map((child) => child.getTextContent()).join("");
+  const quote = children.map((child) => $isDirectiveNode(child) && child.getDirectiveItem().type === INLINE_QUOTE_TYPE).lastIndexOf(true);
+  return quote >= 0 && !rest.trim() && Boolean(children.slice(quote + 1).map((child) => child.getTextContent()).join("").trim());
+}
+
+/** Each quote and its question get their own line, so several of them stay paired. */
 export function $insertComposerQuote(text: string) {
+  const selection = $getSelection();
+  if ($isRangeSelection(selection) && $endsQuestionAboutQuote(selection)) selection.insertParagraph();
   $insertChip($createComposerQuote(text));
 }
 

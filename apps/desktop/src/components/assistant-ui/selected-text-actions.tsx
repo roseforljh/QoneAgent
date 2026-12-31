@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { Popover } from "radix-ui";
 import { useLocale } from "../../localization";
 import { useConversationStore } from "../../lib/conversation-context";
 import { conversationSession } from "../../lib/session-execution-state";
-import { addComposerQuote } from "../../lib/composer-quotes";
 import { watchMessageSelection, type MessageSelection } from "../../lib/text-selection";
-import { focusConversationComposer, openSelectedTextSideChat } from "../../lib/selected-text-side-chat";
+import { openSelectedTextSideChat } from "../../lib/selected-text-side-chat";
 import { localizeError } from "../../lib/error-localization";
 import { useStore } from "../../store";
 import "./selected-text.css";
 
 /** assistant-ui's global SelectionToolbar lacks container scoping and collision
- * handling. Use our scoped selection + Radix anchor and attach quotes above the composer. */
+ * handling. Use our scoped selection + Radix anchor; the composer turns the quote into a chip at its caret. */
 export function SelectedTextActions({ scopeRef }: { scopeRef: RefObject<HTMLDivElement | null> }) {
   const { t } = useLocale();
+  const aui = useAui();
   const session = useConversationStore(conversationSession);
   const disabled = useAuiState((state) => state.thread.isDisabled);
   const [selection, setSelection] = useState<MessageSelection | null>(null);
@@ -39,8 +39,7 @@ export function SelectedTextActions({ scopeRef }: { scopeRef: RefObject<HTMLDivE
         onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}>
         <button type="button" onClick={() => {
           clear();
-          addComposerQuote(session.id, quote);
-          focusConversationComposer(scopeRef.current);
+          aui.composer().setQuote(quote);
         }}>{t("chat.selectionAdd")}</button>
         <button type="button" disabled={Boolean(session.sideChat)} onClick={() => {
           clear();

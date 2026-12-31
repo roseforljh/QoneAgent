@@ -12,7 +12,7 @@ async function readBytes(file: FilePreviewInfo, url: string, local: boolean): Pr
   return (await fetch(url)).arrayBuffer();
 }
 
-export function OfficePreview({ file, url, local, revision }: { file: FilePreviewInfo; url: string; local: boolean; revision: string }) {
+export function OfficePreview({ file, url, local, revision, updating }: { file: FilePreviewInfo; url: string; local: boolean; revision: string; updating?: boolean }) {
   const { t } = useLocale();
   const chartLabel = t("dock.chartUnsupported");
   const [opened, setOpened] = useState<{ revision: string; html?: string; book?: Workbook; error?: string }>();
@@ -43,6 +43,7 @@ export function OfficePreview({ file, url, local, revision }: { file: FilePrevie
     return () => { disposed = true; };
   }, [book, sheet]);
   const error = opened?.error ?? (page?.book === book ? page?.error : undefined);
+  if (error && updating) return <p role="status" className="px-6 py-8 text-sm text-muted-foreground">{t("dock.fileIncomplete")}</p>;
   if (error) return <p role="alert" className="px-6 py-8 text-sm text-destructive">{t("dock.filePreviewFailed")}: {error}</p>;
   const html = file.kind === "word" ? opened?.html : page?.book === book ? page?.html : undefined;
   return <div className="flex min-h-0 flex-1 flex-col">

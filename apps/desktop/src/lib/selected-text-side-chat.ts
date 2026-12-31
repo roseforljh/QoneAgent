@@ -1,5 +1,5 @@
 import type { QuoteInfo } from "@assistant-ui/react";
-import { addComposerQuote } from "./composer-quotes";
+import { composerDrafts } from "./composer-drafts";
 import { openSideConversation } from "./side-conversation";
 
 const OPEN_SELECTED_TEXT = "qone-selected-text-side-chat";
@@ -10,7 +10,7 @@ export interface SelectedTextSideChatRequest {
 }
 
 export function addQuoteToDraft(sessionId: string, quote: QuoteInfo) {
-  addComposerQuote(sessionId, quote);
+  composerDrafts.set(sessionId, { text: "", attachments: [], ...composerDrafts.get(sessionId), quote });
 }
 
 export function onSelectedTextSideChat(callback: (request: SelectedTextSideChatRequest) => void) {

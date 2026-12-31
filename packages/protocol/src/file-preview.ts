@@ -6,7 +6,10 @@ const SPREADSHEET_MIME_TYPES = new Set([
   "application/vnd.oasis.opendocument.spreadsheet",
 ]);
 
+export type FilePreviewResult = FilePreviewInfo | "missing" | "busy" | "unchanged";
+
 export interface FilePreviewInfo {
+  version?: string;
   absolutePath: string;
   kind: FilePreviewKind;
   mimeType: string;

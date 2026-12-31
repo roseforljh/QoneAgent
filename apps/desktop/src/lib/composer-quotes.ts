@@ -36,15 +36,6 @@ export function setComposerQuotes(sessionId: SessionKey, items: readonly Pick<Qu
   notify(sessionId);
 }
 
-/** 向指定会话输入框顶部追加一条所选文本引用。 */
-export function addComposerQuote(sessionId: SessionKey, quote: QuoteInfo) {
-  const text = quote.text.trim();
-  if (!text) return;
-  const prev = quotesBySession.get(sessionId) ?? [];
-  quotesBySession.set(sessionId, [...prev, { id: crypto.randomUUID(), text, messageId: quote.messageId }]);
-  notify(sessionId);
-}
-
 /** 更新指定会话顶部某条所选文本引用的内容。 */
 export function updateComposerQuote(sessionId: SessionKey, id: string, text: string) {
   const trimmed = text.trim();

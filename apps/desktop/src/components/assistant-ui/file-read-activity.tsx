@@ -4,7 +4,7 @@ import { attachmentFileKind } from "../../lib/attachment-file-kind";
 import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
 import { fileTypeIconInfo } from "../../lib/markdown-file-icon";
-import { openWorkspaceFile, resolveFileReferencePath } from "../../lib/workspace-file-navigation";
+import { openWorkspaceFile, resolveToolFilePath } from "../../lib/workspace-file-navigation";
 import { useLocale } from "../../localization";
 import type { ToolCall as StoreToolCall } from "../../store";
 import { CodexIcon } from "../ui/CodexIcon";
@@ -128,7 +128,8 @@ export function FileReadActivityRow({
   const mergedArgs = { ...asRecord(part.args), ...asRecord(call?.args) };
   const result = call?.result !== undefined ? call.result : part.result !== undefined ? part.result : call?.summary;
   const target = extractFileReadTarget(part.toolName, mergedArgs, result);
-  const fullPath = target ? resolveFileReferencePath(target.rawPath, workspace?.path) : undefined;
+  const toolPaths = useConversationStore((state) => state.toolPaths);
+  const fullPath = target ? resolveToolFilePath(target.rawPath, workspace?.path, toolPaths) : undefined;
   const displayPath = fullPath ?? target?.rawPath;
   const canOpen = Boolean(fullPath);
 

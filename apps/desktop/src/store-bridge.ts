@@ -208,7 +208,7 @@ export function initRuntimeBridge(dependencies: ReturnType<typeof import("./stor
         }
         if (!handshakeRequests.delete(msg.requestId)) break;
         setMetadataLookupSupported(Boolean(msg.capabilities?.includes("model.resolve-metadata") && msg.capabilities?.includes("model.metadata-sources")));
-        eventStore.setState({ connected: true, runtimeCapabilities: msg.capabilities ?? [], ...(msg.compaction ?? {}) });
+        eventStore.setState({ connected: true, runtimeCapabilities: msg.capabilities ?? [], toolPaths: msg.toolPaths, ...(msg.compaction ?? {}) });
         retrySideConversationTransfers();
         pager.start(useStore.getState());
         if (!bootPrefetched) {

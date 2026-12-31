@@ -352,10 +352,15 @@ export function ComposerEditorBridge({
 
   // "Add to chat" sets assistant-ui's composer quote; it becomes a chip where the caret was.
   useEffect(() => {
-    if (!quote?.text.trim() || !editor.isEditable()) return;
-    aui.composer().setQuote(undefined);
-    insertAtCaret(() => $insertComposerQuote(quote.text));
-  }, [aui, quote, insertAtCaret]);
+    if (!quote?.text.trim()) return;
+    const insert = () => {
+      aui.composer().setQuote(undefined);
+      insertAtCaret(() => $insertComposerQuote(quote.text));
+    };
+    if (editor.isEditable()) return insert();
+    // A chat that is still loading cannot be edited yet; the quote waits for it. Lexical drops updates made inside the listener itself.
+    return editor.registerEditableListener((editable) => { if (editable) queueMicrotask(insert); });
+  }, [aui, editor, quote, insertAtCaret]);
 
   const insertCommand = useCallback<InsertComposerCommand>((command, options) => insertAtCaret(() => $insertComposerCommand(command), options), [insertAtCaret]);
 

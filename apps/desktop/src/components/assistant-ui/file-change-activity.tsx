@@ -2,7 +2,7 @@ import { conversationWorkspace } from "../../lib/session-execution-state";
 import { useConversationStore } from "../../lib/conversation-context";
 import { useMemo, useState } from "react";
 import { useLocale } from "../../localization";
-import { openWorkspaceFile, resolveFileReferencePath, workspaceRelativeFilePath } from "../../lib/workspace-file-navigation";
+import { openWorkspaceFile, resolveToolFilePath, workspaceRelativeFilePath } from "../../lib/workspace-file-navigation";
 import { FileChangeHeader } from "./elements/file-change-header";
 import { ToolCall } from "./elements/tool-call";
 import { ToolResultView } from "./elements/tool-result";
@@ -34,10 +34,12 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
   const workspace = useConversationStore(conversationWorkspace);
   const { path, changeKind, presentation } = activity;
   const name = path.replaceAll("\\", "/").split("/").at(-1) || path;
-  const relativePath = workspace ? workspaceRelativeFilePath(path, workspace.path) : undefined;
+  const toolPaths = useConversationStore((state) => state.toolPaths);
+  const absolutePath = resolveToolFilePath(path, workspace?.path, toolPaths);
+  const previewPath = (workspace && absolutePath && workspaceRelativeFilePath(absolutePath, workspace.path)) ?? absolutePath;
   const fileRemoved = status === "success" && changeKind === "deleted";
-  const navigate = fileRemoved ? undefined : onOpenFile ? () => onOpenFile(path) : sessionId && workspace && relativePath
-    ? () => openWorkspaceFile({ sessionId, workspaceId: workspace.id, path: relativePath }) : undefined;
+  const navigate = fileRemoved ? undefined : onOpenFile ? () => onOpenFile(path) : sessionId && previewPath
+    ? () => openWorkspaceFile({ sessionId, workspaceId: workspace?.id, path: previewPath }) : undefined;
   const running = status === "running" || status === "generating";
   const liveStat = running || status === "queued" || status === "waiting";
   const visiblePresentation = status === "failed" || status === "cancelled" ? undefined : presentation;
@@ -71,7 +73,7 @@ export function FileChangeActivityRow({ activity, status = "success", operation,
   return <div title={status === "failed" ? fallbackText : undefined} data-slot="file-change-activity" data-change-kind={changeKind} className="min-w-0 flex-1">
     <ToolCall canExpand={canExpand} label={label} activeLabel={liveLabel} query={name} fullTarget={path}
       header={(panelId) => <FileChangeHeader label={running ? liveLabel : label} name={name} path={path} open={open && canExpand} panelId={canExpand ? panelId : undefined}
-        menuPath={resolveFileReferencePath(path, workspace?.path)} fileRemoved={fileRemoved}
+        menuPath={absolutePath} fileRemoved={fileRemoved}
         diffLabel={locale === "en" ? `${open ? "Collapse" : "Show"} diff for ${name}` : `${open ? "收起" : "展开"}${name}的差异`}
         fileLabel={locale === "en" ? `Open file: ${path}` : `打开文件：${path}`} onOpenFile={navigate}
         running={running} shimmer={shimmer} liveStat={liveStat} failed={status === "failed"} waiting={status === "waiting"} showIcon={showIcon} changeKind={changeKind} stat={stat} />}

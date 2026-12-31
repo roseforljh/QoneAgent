@@ -1,4 +1,5 @@
 import type { InlineFileSource } from "./message-file-preview";
+import { parseMarkdownFileReference } from "./markdown-file-reference";
 
 export interface WorkspaceFileLocation {
   line?: number;
@@ -48,6 +49,23 @@ export function fileReferenceDirectory(path: string): string | undefined {
   if (separator < 0) return undefined;
   const directory = normalized.slice(0, separator);
   return separator === 0 || /^[a-z]:$/i.test(directory) ? `${directory}/` : directory;
+}
+
+/** Pi write paths use the runtime's drive root and home, not a Markdown document's root. */
+export function resolveToolFilePath(path: string, cwd?: string, base?: { home: string; root: string }): string | undefined {
+  if (path.startsWith("file://")) return parseMarkdownFileReference(path)?.path;
+  const windows = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(base?.root ?? cwd ?? "");
+  if (base && (path.startsWith("~/") || (windows && path.startsWith("~\\")))) {
+    return resolveFileReferencePath(path.slice(2), base.home);
+  }
+  if (windows && !path.includes("\\")) {
+    const drive = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(path);
+    if (drive) return resolveFileReferencePath(`${drive[1]!.toUpperCase()}:/${drive[2] ?? ""}`);
+  }
+  if (windows && /^[\\/](?![\\/])/.test(path)) {
+    return resolveFileReferencePath(path.slice(1), base?.root ?? cwd?.slice(0, 3));
+  }
+  return resolveFileReferencePath(path, cwd);
 }
 
 /** Resolve a selected reference without restricting read-only previews to a project. */

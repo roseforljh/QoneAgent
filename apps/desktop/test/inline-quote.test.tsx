@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { ReadonlyThreadProvider, ThreadPrimitive, type AppendMessage } from "@assistant-ui/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UserMessage } from "../src/components/assistant-ui/user-message";
-import { $createParagraphNode, $createTextNode, $getRoot, createEditor } from "lexical";
+import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isTextNode, createEditor, type RangeSelection } from "lexical";
 import { DirectiveNode } from "@assistant-ui/react-lexical";
 import { composerLinkFormatter } from "../src/components/assistant-ui/composer-link-formatter";
 import { $deleteComposerToolBackward, $insertComposerQuote } from "../src/lib/composer-tool-editor";
@@ -45,6 +45,26 @@ test("the chip is inserted at the caret and backspace removes it whole", () => {
   editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe(`这里${serializeInlineQuote("选中\n内容")} 是什么意思`));
   editor.update(() => { expect($deleteComposerToolBackward()).toBe(true); expect($deleteComposerToolBackward()).toBe(true); }, { discrete: true });
   editor.getEditorState().read(() => expect($getRoot().getTextContent()).toBe("这里是什么意思"));
+});
+
+test("a second quote starts its own line once the first one has a question, and only at the end of that line", () => {
+  const first = serializeInlineQuote("甲"), second = serializeInlineQuote("乙");
+  const run = (steps: () => void) => {
+    const editor = createEditor({ namespace: "pair-test", nodes: [DirectiveNode], onError: (error) => { throw error; } });
+    editor.update(() => { $getRoot().append($createParagraphNode()); $getRoot().selectEnd(); steps(); }, { discrete: true });
+    return editor.getEditorState().read(() => $getRoot().getChildren().map((line) => line.getTextContent()));
+  };
+  const type = (text: string) => { ($getSelection() as RangeSelection).insertText(text); };
+  expect(run(() => { $insertComposerQuote("甲"); type("为什么"); $insertComposerQuote("乙"); type("怎么改"); })).toEqual([`${first} 为什么`, `${second} 怎么改`]);
+  // Two quotes for one question, a quote inside a plain sentence, and a caret in the middle stay on the line.
+  expect(run(() => { $insertComposerQuote("甲"); $insertComposerQuote("乙"); type("有什么区别"); })).toEqual([`${first} ${second} 有什么区别`]);
+  expect(run(() => { type("解释"); $insertComposerQuote("甲"); })).toEqual([`解释${first} `]);
+  expect(run(() => {
+    $insertComposerQuote("甲"); type("为什么不行");
+    const text = $getRoot().getLastDescendant();
+    if ($isTextNode(text)) text.select(4, 4);
+    $insertComposerQuote("乙");
+  })).toEqual([`${first} 为什么${second} 不行`]);
 });
 
 test("the model receives the quote where it was placed; bubbles and queue rows render it", () => {
@@ -107,15 +127,14 @@ test("a sent user bubble renders leading skill, mcp, and goal chips instead of r
   expect(markup).not.toContain("qone-chip:");
 });
 
-test("legacy leading inline quotes lift above the user bubble as a Codex annotation pill", () => {
-  const text = `${serializeInlineQuote("设置界面里的技能列表还不显示")} 缺依赖的话给个按钮`;
+test("a sent message keeps every quote next to its own question, the first one included", () => {
+  const text = `${serializeInlineQuote("第一段")} 问题甲\n${serializeInlineQuote("第二段")} 问题乙`;
   const markup = renderToStaticMarkup(<ReadonlyThreadProvider messages={[
-    { id: "legacy-leading", role: "user", content: [{ type: "text", text }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },
+    { id: "paired", role: "user", content: [{ type: "text", text }], createdAt: new Date(), attachments: [], metadata: { custom: {} } },
   ]}>
     <ThreadPrimitive.Viewport><ThreadPrimitive.Messages components={{ UserMessage }} /></ThreadPrimitive.Viewport>
   </ReadonlyThreadProvider>);
-  expect(markup).toContain("q-message-annotation");
-  expect(markup).toContain("设置界面里的技能列表还不显示");
-  expect(markup).toContain("缺依赖的话给个按钮");
-  expect(markup).not.toContain("q-inline-quote");
+  expect(markup).toMatch(/q-user-message-bubble[\s\S]*第一段[\s\S]*问题甲[\s\S]*第二段[\s\S]*问题乙/u);
+  expect(markup.match(/q-inline-quote/gu)).toHaveLength(2);
+  expect(markup).not.toContain("q-message-annotation");
 });

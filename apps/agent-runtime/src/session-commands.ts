@@ -1,6 +1,7 @@
 import { runtimeError, runtimeErrorInfo, runtimeText } from "./runtime-localization";
 import { composerRuntimePrompt, type RuntimeCommand, type RuntimeEvent, type SessionInfo, type WorkspaceInfo } from "@qone/protocol";
 import path from "node:path";
+import { homedir } from "node:os";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { qoneChatsDir } from "@qone/shared";
 import { listWorkspaceFiles, readWorkspaceFile, workspaceGit, workspaceDiff } from "./workspace.js";
@@ -44,6 +45,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
         type: "pong",
         requestId: cmd.requestId,
         compaction: services.adapter.getCompactionPreferences(),
+        toolPaths: { home: homedir(), root: path.resolve(path.sep) },
         capabilities: [
           "model.resolve-metadata",
           "model.metadata-sources",
@@ -510,7 +512,7 @@ export async function handleSessionCommand(cmd: RuntimeCommand, services: Return
     case "file.preview": {
       const workspace = cmd.workspaceId ? services.workspaceRepo.get(cmd.workspaceId) : undefined;
       if (cmd.workspaceId && !workspace) throw new Error("Unknown workspace");
-      services.send({ type: cmd.type, requestId: cmd.requestId, workspaceId: cmd.workspaceId, path: cmd.path, file: await readFilePreview(cmd.path, workspace?.path, cmd.full) });
+      services.send({ type: cmd.type, requestId: cmd.requestId, workspaceId: cmd.workspaceId, path: cmd.path, file: await readFilePreview(cmd.path, workspace?.path, cmd.full, cmd.ifVersion) });
       return true;
     }
     case "workspace.files":

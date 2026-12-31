@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { decodePreviewText, readFilePreview, resolveFilePreviewPath } from "../src/file-preview";
@@ -10,6 +10,25 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("file preview", () => {
+  test("follows a missing path through creation, same-size replacement and deletion", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "qone-preview-"));
+    roots.push(root);
+    const file = path.join(root, "new", "draft.txt");
+    expect(await readFilePreview(file)).toBe("missing");
+    mkdirSync(path.dirname(file));
+    writeFileSync(file, "abc");
+    const first = await readFilePreview(file);
+    if (typeof first === "string") throw new Error(first);
+    expect(await readFilePreview(file, undefined, false, first.version)).toBe("unchanged");
+    expect(await readFilePreview(file, undefined, true, first.version)).toMatchObject({ content: "abc" });
+    const next = path.join(root, "next.txt");
+    writeFileSync(next, "xyz");
+    renameSync(next, file);
+    expect(await readFilePreview(file, undefined, false, first.version)).toMatchObject({ content: "xyz" });
+    rmSync(file);
+    expect(await readFilePreview(file, undefined, false, first.version)).toBe("missing");
+  });
+
   test("reads Markdown and HTML content for their renderers", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "qone-preview-"));
     roots.push(root);
@@ -33,7 +52,10 @@ describe("file preview", () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "qone-preview-"));
     roots.push(root);
     for (const name of ["a.docx", "a.xlsx", "a.xls", "a.ods", "a.doc"]) writeFileSync(path.join(root, name), Buffer.from([0x50, 0x4b, 3, 4]));
-    const kinds = await Promise.all(["a.docx", "a.xlsx", "a.xls", "a.ods", "a.doc"].map(async (name) => (await readFilePreview(name, root)).kind));
+    const kinds = await Promise.all(["a.docx", "a.xlsx", "a.xls", "a.ods", "a.doc"].map(async (name) => {
+      const preview = await readFilePreview(name, root);
+      return typeof preview === "string" ? preview : preview.kind;
+    }));
     expect(kinds).toEqual(["word", "spreadsheet", "spreadsheet", "spreadsheet", "binary"]);
     expect(await readFilePreview("a.docx", root)).not.toHaveProperty("content");
   });
@@ -56,6 +78,7 @@ describe("file preview", () => {
     writeFileSync(file, content, "utf8");
     const preview = await readFilePreview(file);
     expect(preview).toMatchObject({ kind: "markdown", truncated: true });
+    if (typeof preview === "string") throw new Error(preview);
     expect(preview.content?.length).toBe(MAX_PREVIEW_BYTES);
     await expect(readFilePreview(file, undefined, true)).resolves.toMatchObject({ content, truncated: false });
   });
