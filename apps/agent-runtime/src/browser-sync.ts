@@ -810,9 +810,9 @@ export class BrowserSyncService {
       const most = page ? Math.floor(MAX_LONG_PAGE / clip.height) : screens;
       for (let screen = 1; page ? after > 1 : true; screen++) {
         if (screen >= most) { complete = false; break; }
-        if (page) await evaluate(pinPageScript("next"));
         const step = await evaluate<{ moved: number; before: number; after: number }>(scrollScript({ direction: up ? "up" : "down", target: "[data-qone-scroll-area]", amount: clip.height - clip.height % 4 }, quiet));
         if (step.moved) {
+          await evaluate(pinPageScript("next"));
           const shot = await capture();
           if (shot.width !== pixels) throw new Error("The page changed its width during the long screenshot");
           const bytes = Math.min(shot.height, Math.round(Math.abs(step.moved) * shot.height / clip.height)) * pixels * 3;
@@ -823,7 +823,7 @@ export class BrowserSyncService {
         if ((up ? step.before : step.after) <= 1) break;
       }
     } finally {
-      if (page) await evaluate(pinPageScript("end")).catch(() => undefined);
+      await evaluate(pinPageScript("end")).catch(() => undefined);
     }
     const png = encodePng(pixels, strips);
     const rows = png.readUInt32BE(20);

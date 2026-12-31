@@ -9,7 +9,8 @@ const root = path.resolve(import.meta.dirname, "../../..");
 
 if (!process.versions.electron) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "qone-browser-live-"));
-  const built = await Bun.build({ entrypoints: [import.meta.path], outdir: directory, target: "node", format: "esm", external: ["electron"], naming: "main.mjs", define: { "import.meta.dirname": JSON.stringify(import.meta.dirname) } });
+  // Minified like the release build: code sent to pages must survive it.
+  const built = await Bun.build({ entrypoints: [import.meta.path], outdir: directory, target: "node", format: "esm", minify: true, external: ["electron"], naming: "main.mjs", define: { "import.meta.dirname": JSON.stringify(import.meta.dirname) } });
   if (!built.success) throw new AggregateError(built.logs);
   const electron = path.join(root, "apps/desktop/node_modules/electron/dist", process.platform === "win32" ? "electron.exe" : "electron");
   let code = 0;
@@ -37,8 +38,8 @@ chat.addEventListener('scroll',()=>{if(n<60&&chat.scrollTop+chat.clientHeight>ch
 
 // Every row has its own colour, so a row lost, repeated or shifted at a seam shows up in the joined picture.
 const ROWS = `<script>const row=(n)=>{const p=document.createElement('p');p.style.cssText='margin:0;height:40px;background:rgb('+n+','+(255-n)+',100)';return p}</script>`;
-const CHAT = `<!doctype html><title>Chat</title><style>html,body{margin:0;height:100%;overflow:hidden}#list{position:absolute;inset:0;overflow-y:auto}header{position:absolute;z-index:1;top:0;left:0;right:0;height:50px;background:#000}</style><header></header><div id="list"></div>${ROWS}
-<script>const list=document.getElementById('list');for(let n=100;n<200;n++)list.append(row(n));list.scrollTop=1e6;let loaded=false;
+const CHAT = `<!doctype html><title>Chat</title><style>html,body{margin:0;height:100%;overflow:hidden}#list{position:absolute;inset:0;overflow-y:auto}header,footer{position:absolute;z-index:1;left:0;right:0;height:42px;background:#000}header{top:8px}footer{bottom:8px}.day{position:sticky;top:60px;height:0}.day b{display:block;margin-left:100px;width:100px;height:30px;background:#00f}</style><header></header><footer></footer><button style="position:absolute;z-index:1;left:45px;bottom:150px;width:30px;height:50px;border:0;background:#000"></button><div id="list"></div>${ROWS}
+<script>const list=document.getElementById('list');for(let n=100;n<200;n++){if(n%25==0){const d=document.createElement('div');d.className='day';d.innerHTML='<b></b>';list.append(d)}list.append(row(n))}list.scrollTop=1e6;let loaded=false;
 list.addEventListener('scroll',()=>{if(!loaded&&list.scrollTop<5){loaded=true;setTimeout(()=>{const h=list.scrollHeight;for(let n=99;n>=50;n--)list.prepend(row(n));list.scrollTop+=list.scrollHeight-h},100)}})</script>`;
 const TALL = `<!doctype html><title>Tall</title><style>body{margin:0}.bar{position:fixed;background:#000}</style><div class="bar" style="top:0;left:0;right:0;height:40px"></div><div class="bar" style="bottom:20px;left:0;width:200px;height:40px"></div>${ROWS}<script>for(let n=0;n<250;n++)document.body.append(row(n))</script><img id="lazy" loading="lazy" src="/lazy.svg" width="40" height="40" style="display:block">`;
 
@@ -181,7 +182,10 @@ async function main() {
     const at = (x: number, y: number, channel: number) => rgb[(Math.floor(y * scale) * width + Math.floor(x * scale)) * 3 + channel]!;
     const rows: number[] = [];
     for (let y = start; y < height / scale; y += 40) rows.push(at(60, y, 0));
-    return { height: height / scale, rows, red: at(20, height / scale - 20, 0), green: at(20, height / scale - 20, 1) };
+    // Blue date labels: 30 px each where they belong, more when they stuck to a screen.
+    let labels = 0;
+    for (let y = 0; y < height / scale; y++) if (at(150, y, 2) > 250) labels++;
+    return { height: height / scale, rows, labels, red: at(20, height / scale - 20, 0), green: at(20, height / scale - 20, 1) };
   };
   const savedPath = (text: string) => /saved to (.+\.png)\./.exec(text)?.[1] ?? text;
   const consecutive = (rows: number[]) => rows.every((value, index) => !index || value === rows[index - 1]! + 1);
@@ -192,14 +196,14 @@ async function main() {
   });
   await check("a chat at its newest message is joined upwards past loaded history", async () => {
     await run("a", "open", { url: `${url}chat` });
-    const { height, rows } = await rowsOf(savedPath((await run("a", "screenshot", { long: true, screens: 20 })).text), 10);
+    const { height, rows, labels } = await rowsOf(savedPath((await run("a", "screenshot", { long: true, screens: 20 })).text), 10);
     // 150 rows, less the strip the floating header covers.
-    return (height > 5_900 && height <= 6_000 && consecutive(rows.slice(1)) && rows.at(-1) === 199) || { height, rows };
+    return (height > 5_850 && height < 5_960 && consecutive(rows) && labels >= 115 && labels <= 125) || { height, labels, rows };
   });
   await check("a chat is joined downwards from its current position", async () => {
     await run("a", "scroll", { direction: "top" });
-    const { height, rows } = await rowsOf(savedPath((await run("a", "screenshot", { long: true, screens: 3 })).text), 10);
-    return (height > 1_900 && height < 2_100 && consecutive(rows.slice(1))) || { height, rows };
+    const { height, rows, labels } = await rowsOf(savedPath((await run("a", "screenshot", { long: true, screens: 3 })).text), 10);
+    return (height > 1_700 && height < 1_960 && consecutive(rows) && labels <= 62) || { height, labels, rows };
   });
   const quick = async (limit: number, work: () => Promise<unknown>) => { const started = Date.now(); await work(); const elapsed = Date.now() - started; return elapsed < limit || elapsed; };
   await check("changing only the #fragment does not wait for a load", () => quick(3_000, () => run("a", "open", { url: `${url}chat#x` })));
