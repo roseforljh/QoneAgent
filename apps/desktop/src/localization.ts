@@ -37,7 +37,7 @@ function readLanguageSetting(): LanguageSetting {
 export function applyLocale() {
   document.documentElement.lang = resolveLocale(getLanguageSetting());
   if ((window as Window & { electronBridge?: unknown }).electronBridge) {
-    const keys = ["show", "quit", "completed", "undo", "redo", "cut", "copy", "paste", "selectAll", "copyLink", "copyImage", "saveImage"] as const;
+    const keys = ["show", "quit", "completed", "undo", "redo", "cut", "copy", "paste", "selectAll", "copyLink", "copyImage", "saveImage", "permissionMedia", "permissionLocation", "permissionScreen", "permissionAllow", "permissionBlock"] as const;
     void invoke("set_native_copy", { copy: Object.fromEntries(keys.map((key) => [key, translateCurrent(`native.${key}`)])) }).catch((error) => console.warn("Failed to synchronize native language", error));
   }
 }

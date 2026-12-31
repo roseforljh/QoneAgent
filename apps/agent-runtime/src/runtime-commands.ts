@@ -877,7 +877,7 @@ export async function handleRuntimeCommand(cmd: RuntimeCommand, services: Return
         services.send({ type: "error", requestId: cmd.requestId, message: runtimeText("index.the_target_agent_run_has_ended") });
         return true;
       }
-      const pending = { runId: cmd.runId, queueItemId: cmd.queueItemId, message: cmd.message, attachments: cmd.attachments, quote: cmd.quote };
+      const pending = { runId: cmd.runId, queueItemId: cmd.queueItemId, declineSecretId: cmd.declineSecretId, message: cmd.message, attachments: cmd.attachments, quote: cmd.quote };
       const steers = services.pendingSteers.get(cmd.sessionId) ?? [];
       steers.push(pending);
       services.pendingSteers.set(cmd.sessionId, steers);

@@ -144,6 +144,19 @@ export function registerIpcHandlers(
       case "browser_underlay": {
         return browserDock.setUnderlay(Boolean(args.on));
       }
+      case "browser_action": {
+        browserDock.action(args.browserId, args.action);
+        return;
+      }
+      case "browser_find": {
+        return browserDock.find(args.browserId, String(args.text ?? ""), { forward: args.forward, next: args.next });
+      }
+      case "browser_repaint": {
+        return browserDock.repaint(args.browserId);
+      }
+      case "browser_downloads": {
+        return browserDock.listDownloads(args.browserId);
+      }
       case "browser_eval": {
         return browserDock.eval(args.browserId, args.script);
       }

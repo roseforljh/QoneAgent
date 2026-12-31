@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { installElectronMock, permissionHandlers } from "./helpers/electron-mock";
+import { installElectronMock, messageBox, permissionHandlers } from "./helpers/electron-mock";
 
 installElectronMock();
 
@@ -136,11 +136,14 @@ test("dock pages cannot launch external protocol handlers, other pages keep the 
   const before = permissionHandlers.length;
   dock.open("guard", "https://www.douyin.com", 0, 0, 100, 100);
   const view = [...win.children][0] as View & { webContents: unknown };
-  const handler = permissionHandlers[before] as (contents: unknown, permission: string, callback: (granted: boolean) => void) => void;
-  const decide = (contents: unknown, permission: string) => { let granted: boolean | undefined; handler(contents, permission, (value) => { granted = value; }); return granted; };
+  const handler = permissionHandlers[before] as (contents: unknown, permission: string, callback: (granted: boolean) => void, details: { requestingUrl: string }) => void;
+  const decide = (contents: unknown, permission: string) => { let granted: boolean | undefined; handler(contents, permission, (value) => { granted = value; }, { requestingUrl: "https://a.example/" }); return granted; };
   expect(decide(view.webContents, "openExternal")).toBe(false);
   expect(decide(view.webContents, "notifications")).toBe(true);
-  expect(decide({}, "openExternal")).toBe(true);
+  expect(decide(win.webContents, "openExternal")).toBe(true);
+  // Login pop-ups are web pages too.
+  expect(decide({}, "openExternal")).toBe(false);
+  expect(decide({}, "media")).toBe(false);
   dock.closeAll();
 });
 
@@ -305,28 +308,83 @@ test("dialogs sink dock views below a transparent UI and lift them back on close
   dock.closeAll();
 });
 
-test("getCdpEndpoint matches the exact tab target and never falls back to the main window", async () => {
-  const win = {
-    ...windowStub(),
-    webContents: { send: () => {}, getURL: () => "app://localhost/" },
-  };
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => ({
-    json: async () => [
-      { id: "hub", type: "page", title: "Qone", url: "app://localhost/", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/hub" },
-      { id: "tab1", type: "page", title: "Login", url: "https://dash.cloudflare.com/login", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab1" },
-      { id: "tab2", type: "page", title: "Dashboard", url: "https://dash.cloudflare.com/5956", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab2" },
-    ],
-  })) as never;
+test("getCdpEndpoint addresses each page itself, even when two tabs show one address", async () => {
+  const win = windowStub();
   const dock = new BrowserDockManager(() => win as never, async () => 9222);
-  try {
-    await dock.open("t1", "https://dash.cloudflare.com/login", 0, 0, 400, 300);
-    await dock.open("t2", "https://dash.cloudflare.com/5956", 0, 0, 400, 300);
-    await dock.open("t3", "https://missing.example/", 0, 0, 400, 300);
-    expect(await dock.getCdpEndpoint("t2")).toBe("ws://127.0.0.1:9222/devtools/page/tab2");
-    await expect(dock.getCdpEndpoint("t3")).rejects.toThrow("CDP target not found");
-  } finally {
-    globalThis.fetch = originalFetch;
-    dock.closeAll();
-  }
+  for (const id of ["t1", "t2"]) await dock.open(id, "https://same.example/", 0, 0, 400, 300);
+  const [first, second] = [...win.children] as { targetId: string }[];
+  expect(await dock.getCdpEndpoint("t1")).toBe(`ws://127.0.0.1:9222/devtools/page/${first!.targetId}`);
+  expect(await dock.getCdpEndpoint("t2")).toBe(`ws://127.0.0.1:9222/devtools/page/${second!.targetId}`);
+  await expect(dock.getCdpEndpoint("gone")).rejects.toThrow("not found");
+  dock.closeAll();
+});
+
+test("a page asks before using the camera, once per site, and never while out of sight", async () => {
+  const win = windowStub();
+  const dock = new BrowserDockManager(() => win as never, async () => 9222);
+  const before = permissionHandlers.length;
+  void dock.open("ask", "https://meet.example", 0, 0, 100, 100);
+  const { webContents } = [...win.children][0] as { webContents: unknown };
+  const handler = permissionHandlers[before] as (contents: unknown, permission: string, callback: (granted: boolean) => void, details: { requestingUrl: string }) => void;
+  const ask = (host: string) => new Promise<boolean>((resolve) => handler(webContents, "media", resolve, { requestingUrl: `https://${host}/room` }));
+  messageBox.asked.length = 0;
+  messageBox.response = 1;
+  expect(await ask("meet.example")).toBe(false);
+  expect(await ask("meet.example")).toBe(false);
+  messageBox.response = 0;
+  expect(await ask("other.example")).toBe(true);
+  expect(messageBox.asked).toHaveLength(2);
+  expect(messageBox.asked[0]).toContain("meet.example");
+  // A srcdoc or blob frame has no site to name, and must not share one answer between sites.
+  expect(await new Promise((resolve) => handler(webContents, "media", resolve, { requestingUrl: "about:srcdoc" }))).toBe(false);
+  await dock.bounds("ask", -32000, -32000, 1280, 720);
+  expect(await ask("third.example")).toBe(false);
+  expect(messageBox.asked).toHaveLength(2);
+  dock.closeAll();
+});
+
+test("page state reaches the toolbar, and retrying a failed page reopens the address that failed", async () => {
+  const sent: [string, Record<string, unknown>][] = [];
+  const win = { ...windowStub(), webContents: { send: (channel: string, payload: Record<string, unknown>) => sent.push([channel, payload]) } };
+  const dock = new BrowserDockManager(() => win as never, async () => 9222);
+  void dock.open("state", "https://start.example", 0, 0, 100, 100);
+  const view = [...win.children][0] as FitView & { calls: unknown[][]; openWindow: (details: object) => unknown };
+  view.listeners.get("did-fail-load")!({}, -3, "ERR_ABORTED", "https://x.example", true);
+  expect(sent).toEqual([]);
+  view.listeners.get("did-fail-load")!({}, -105, "ERR_NAME_NOT_RESOLVED", "https://typo.example", true);
+  expect(sent.at(-1)).toEqual(["browser:state", expect.objectContaining({ browserId: "state", loading: false, error: "ERR_NAME_NOT_RESOLVED" })]);
+  dock.action("state", "reload");
+  expect(view.calls.at(-1)).toEqual(["loadURL", "https://typo.example"]);
+  view.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false });
+  expect(sent.at(-1)![1]).toMatchObject({ loading: true, error: undefined });
+  dock.action("state", "reload");
+  expect(view.calls.at(-1)).toEqual(["reload"]);
+
+  // The user's new-tab links open a tab; a page the agent is driving follows the link itself.
+  expect(view.openWindow({ url: "https://next.example/", disposition: "background-tab" })).toEqual({ action: "deny" });
+  expect(sent.at(-1)).toEqual(["browser:new-tab", { browserId: "state", url: "https://next.example/", background: true }]);
+  await dock.bounds("state", -32000, -32000, 1280, 720);
+  view.openWindow({ url: "https://agent.example/", disposition: "foreground-tab" });
+  expect(view.calls.at(-1)).toEqual(["loadURL", "https://agent.example/"]);
+  dock.closeAll();
+  expect(sent.at(-1)).toEqual(["browser:state", { browserId: "state", closed: true }]);
+});
+
+test("page dialogs wait for the agent's answer and reach the user only when nobody gave one", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { quietAgentDialogs } = await import("../electron/browser-page");
+  const open = async (state: { agent: boolean; hidden: boolean; blocked: boolean }) => {
+    const contents = new EventEmitter();
+    let shown = 0;
+    contents.on("-run-dialog", () => { shown++; });
+    quietAgentDialogs(contents as never, () => state.agent, () => state.hidden);
+    const answers: boolean[] = [];
+    contents.emit("-run-dialog", { frame: { executeJavaScript: () => state.blocked ? new Promise(() => {}) : Promise.resolve(true) } }, (accept: boolean) => answers.push(accept));
+    await new Promise((resolve) => setTimeout(resolve, state.agent ? 900 : 0));
+    return { shown, answers };
+  };
+  expect(await open({ agent: false, hidden: false, blocked: true })).toEqual({ shown: 1, answers: [] });
+  expect(await open({ agent: true, hidden: false, blocked: false })).toEqual({ shown: 0, answers: [] });
+  expect(await open({ agent: true, hidden: false, blocked: true })).toEqual({ shown: 1, answers: [] });
+  expect(await open({ agent: true, hidden: true, blocked: true })).toEqual({ shown: 0, answers: [false] });
 });

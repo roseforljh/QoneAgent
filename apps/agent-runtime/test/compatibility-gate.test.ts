@@ -82,7 +82,8 @@ describe("Pi model tool compatibility", () => {
     const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const browser = new BrowserSyncService(() => {}, async () => {});
     Object.assign(browser, {
-      runEmbeddedBrowser: async (args: string[]) => ({ stdout: args.includes("screenshot") ? data : "# Page", stderr: "" }),
+      preparePage: async () => ({ requestId: "page", endpoint: "ws://page" }),
+      runOnPage: async (_endpoint: string, _task: unknown, args: string[]) => ({ stdout: args.includes("screenshot") ? data : "# Page", stderr: "" }),
     });
     const faux = fauxProvider({ provider: "qone-codemode-browser", models: [{ id: "test", input: ["text", "image"] }] });
     const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });

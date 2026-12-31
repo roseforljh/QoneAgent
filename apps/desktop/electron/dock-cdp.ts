@@ -15,6 +15,8 @@ const methods = new Set([
   "Runtime.enable", "Runtime.evaluate",
 ]);
 
+const HANG_UP_MS = 2_000;
+
 export class DockCdp {
   private readonly targets = new Map<string, { view: WebContents; socket?: WebSocket }>();
   private server?: WebSocketServer;
@@ -29,27 +31,40 @@ export class DockCdp {
     server.on("connection", (socket, request) => {
       const target = this.targets.get(request.url ?? "");
       const view = target?.view;
-      if (!target || !view || target.socket || view.isDestroyed() || view.debugger.isAttached()) {
+      if (!target || !view) {
         socket.terminate();
         return;
       }
       socket.on("error", () => socket.terminate());
-      try { view.debugger.attach("1.3"); } catch { socket.terminate(); return; }
-      target.socket = socket;
       const send = (value: object) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value)); };
-      const detached = () => socket.terminate();
-      const event = (_event: unknown, method: string, params: unknown, sessionId: string) => {
-        if (!sessionId) send({ method, params });
+      const attach = async () => {
+        // Commands follow each other within milliseconds: the previous one may still be hanging up.
+        const previous = target.socket;
+        if (previous) await Promise.race([once(previous, "close"), new Promise(resolve => setTimeout(resolve, HANG_UP_MS))]);
+        if (socket.readyState !== WebSocket.OPEN) return false;
+        if (target.socket || view.isDestroyed() || view.debugger.isAttached()) {
+          socket.terminate();
+          return false;
+        }
+        try { view.debugger.attach("1.3"); } catch { socket.terminate(); return false; }
+        target.socket = socket;
+        const detached = () => socket.terminate();
+        const event = (_event: unknown, method: string, params: unknown, sessionId: string) => {
+          if (!sessionId) send({ method, params });
+        };
+        view.debugger.on("message", event);
+        view.debugger.once("detach", detached);
+        socket.on("close", () => {
+          target.socket = undefined;
+          view.debugger.removeListener("message", event);
+          view.debugger.removeListener("detach", detached);
+          if (!view.isDestroyed() && view.debugger.isAttached()) view.debugger.detach();
+        });
+        return true;
       };
-      view.debugger.on("message", event);
-      view.debugger.once("detach", detached);
-      socket.on("close", () => {
-        target.socket = undefined;
-        view.debugger.removeListener("message", event);
-        view.debugger.removeListener("detach", detached);
-        if (!view.isDestroyed() && view.debugger.isAttached()) view.debugger.detach();
-      });
+      const attached = attach();
       socket.on("message", async data => {
+        if (!await attached) return;
         let id: number | undefined;
         try {
           const request = JSON.parse(data.toString());

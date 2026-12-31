@@ -5,6 +5,8 @@ export const nativeCopy = {
   show: "Show Qone", quit: "Quit", completed: "Agent run completed",
   undo: "Undo", redo: "Redo", cut: "Cut", copy: "Copy", paste: "Paste", selectAll: "Select All",
   copyLink: "Copy Link", copyImage: "Copy Image", saveImage: "Save Image As…",
+  permissionMedia: "{site} wants to use your camera or microphone", permissionLocation: "{site} wants to know your location",
+  permissionScreen: "{site} wants to record your screen", permissionAllow: "Allow", permissionBlock: "Block",
 };
 
 export function updateNativeCopy(copy: unknown): void {

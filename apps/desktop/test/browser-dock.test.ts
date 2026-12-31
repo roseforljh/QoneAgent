@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import { browserShortcut } from "../src/lib/browser-shortcuts";
+import { withBrowserTabUrl, type DockTab } from "../src/lib/dock-state";
 import {
+  addressToUrl,
   externalBrowserUrl,
   htmlFromDataUrl,
   isHtmlDataUrl,
@@ -107,4 +110,35 @@ test("an AI page for a conversation that is not open lands in that conversation'
   } finally {
     (globalThis as unknown as { window: unknown }).window = originalWindow;
   }
+});
+
+test("the address bar tells hosts, local servers and searches apart", () => {
+  for (const [input, url] of [
+    ["example.com", "https://example.com"], ["example.com:8080/a?b=1", "https://example.com:8080/a?b=1"],
+    ["localhost:3000", "http://localhost:3000"], ["localhost", "http://localhost"], ["nas:5000/x", "http://nas:5000/x"],
+    ["192.168.1.1", "http://192.168.1.1"], ["[::1]:80", "http://[::1]:80"],
+    ["http://a.test/x", "http://a.test/x"], ["about:blank", "about:blank"],
+    ["how to center a div", "https://www.bing.com/search?q=how%20to%20center%20a%20div"], ["react", "https://www.bing.com/search?q=react"],
+  ]) expect(addressToUrl(input!)).toBe(url);
+  expect(addressToUrl("  ")).toBeUndefined();
+});
+
+test("browser shortcuts match exact chords", () => {
+  const press = (key: string, held: Partial<Record<"control" | "meta" | "alt" | "shift", boolean>> = {}, mac = false) => browserShortcut({ key, control: false, meta: false, alt: false, shift: false, ...held }, mac);
+  expect(press("F5")).toBe("reload");
+  expect(press("R", { control: true, shift: true })).toBe("reload-hard");
+  expect(press("ArrowLeft", { alt: true })).toBe("back");
+  expect(press("f", { control: true })).toBe("find");
+  expect(press("f", { meta: true }, true)).toBe("find");
+  for (const other of [press("f"), press("f", { control: true }, true), press("f", { control: true, alt: true }), press("t", { control: true, shift: true })]) expect(other).toBeUndefined();
+});
+
+test("a browser tab remembers its last address, code previews and unchanged tabs stay as they are", () => {
+  const tabs: DockTab[] = [
+    { id: "web", view: "browser", browserTarget: { url: "https://a.test/" } },
+    { id: "code", view: "browser", browserTarget: { url: "about:blank", html: "<p>" } },
+  ];
+  expect(withBrowserTabUrl(tabs, "web", "https://b.test/")[0]!.browserTarget!.url).toBe("https://b.test/");
+  expect(withBrowserTabUrl(tabs, "web", "https://a.test/")).toBe(tabs);
+  expect(withBrowserTabUrl(tabs, "code", "https://b.test/")).toBe(tabs);
 });

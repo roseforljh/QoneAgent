@@ -212,7 +212,7 @@ export function createDockBrowserSession(
         }
       });
     },
-    command(command: "browser_navigate" | "browser_eval" | "browser_preview", args: Record<string, unknown>) {
+    command(command: "browser_navigate" | "browser_action" | "browser_find" | "browser_preview", args: Record<string, unknown>) {
       return enqueue(async () => {
         if (!disposed && opened && !failed) await invoke(command, { browserId, ...args });
       }).catch(report);

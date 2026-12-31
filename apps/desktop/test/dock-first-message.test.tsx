@@ -30,7 +30,7 @@ test("发送首条消息时沿用草稿的浏览器、当前网页和展开状�
   const { createRoot } = await import("react-dom/client");
   const { useStore, initBridge } = await import("../src/store");
   const { CLOSE_DOCK_PANEL_EVENT, dockScopeKey, useDockState } = await import("../src/lib/dock-state");
-  const { openBrowserInDock } = await import("../src/lib/browser-dock");
+  const { openAgentBrowserInDock, openBrowserInDock } = await import("../src/lib/browser-dock");
   const { serveAppOpenCliRequest } = await import("../src/store/app-bridge");
   await import("../src/components/assistant-ui/workspace-dock");
   const { ScopedWorkspaceDocks } = await import("../src/components/assistant-ui/scoped-workspace-docks");
@@ -100,6 +100,18 @@ test("发送首条消息时沿用草稿的浏览器、当前网页和展开状�
     expect(await tabs(session.id)).toEqual([{ id: browserId, url, active: true }]);
     expect(calls).not.toContain("browser_close");
     expect(calls).not.toContain("browser_open");
+    // 用户收起后，AI 继续操作只更新标签；用户主动点击才重新展开，展开时 AI 操作也不会收起。
+    const agentPage = (path: string, keepCollapsed?: boolean) => act(async () => {
+      openAgentBrowserInDock({ browserId: "ai", url: `https://example.com/${path}`, sessionId: session.id, keepCollapsed });
+    });
+    const agentTarget = () => useDockState.getState().scopes[dockScopeKey(session.id)]!.openTabs.find(tab => tab.browserTarget?.agentManaged)?.browserTarget;
+    await agentPage("1", true);
+    expect(view).toBeUndefined();
+    expect(agentTarget()).toEqual({ browserId: "ai", url: "https://example.com/1", sessionId: session.id, agentManaged: true });
+    await agentPage("2");
+    expect(view).toBe("browser");
+    await agentPage("3", true);
+    expect(view).toBe("browser");
   } finally {
     await act(async () => root.unmount());
     useStore.setState(previous, true);

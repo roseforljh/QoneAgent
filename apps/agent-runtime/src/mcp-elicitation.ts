@@ -46,9 +46,15 @@ export class McpElicitations {
     });
   }
 
+  /**
+   * A chat reply to secret prompt `id` skips every secret this conversation waits for: the model
+   * reads the reply only after all its parallel tool calls return. The visible (oldest) one closes
+   * last, so the next prompt never flashes up.
+   */
   declineSecret(sessionId: string, id: string) {
-    const entry = this.pending.get(id);
-    if (entry?.info.secretTarget && entry.info.sessionId === sessionId) entry.settle({ action: "decline" });
+    const isSecret = (info?: McpElicitationInfo) => Boolean(info?.secretTarget && info.sessionId === sessionId);
+    if (!isSecret(this.pending.get(id)?.info)) return;
+    for (const entry of [...this.pending.values()].reverse()) if (isSecret(entry.info)) entry.settle({ action: "decline" });
   }
 
   respond(cmd: Respond): boolean {

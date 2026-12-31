@@ -124,6 +124,7 @@ test("tab lists are read-only; page operations reuse live views and only explici
     expect(opened[0]!.browserId).toBe(browserId);
     expect(opened[0]!.agentManaged).toBe(true);
     expect(opened[0]!.sessionId).toBe("session-a");
+    expect(opened[0]!.keepCollapsed).toBeFalsy();
 
     const detach = attachManagedBrowserHost(browserId);
     updateManagedBrowserUrl(browserId, "https://www.spaceship.com/login/");
@@ -144,6 +145,7 @@ test("tab lists are read-only; page operations reuse live views and only explici
     expect(opened).toHaveLength(2);
     expect(opened[1]!.browserId).toBe(browserId);
     expect(opened[1]!.url).toBe("https://www.spaceship.com/login/");
+    expect(opened[1]!.keepCollapsed).toBe(true);
 
     // 3. 回合结束释放句柄：保留页面供用户查看交互，任务标记为空闲
     releaseAppOpenCliRequest("req-1", false, invoke);

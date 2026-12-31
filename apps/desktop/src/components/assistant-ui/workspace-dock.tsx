@@ -26,7 +26,8 @@ import type { WorkspaceFileInfo, WorkspaceGitEntry } from "@qone/protocol";
 import { useStore } from "../../store";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { attachmentFileIcon } from "../../lib/attachment-file-kind";
-import { DockBrowserView, DockMcpView, DockSkillsView } from "./dock-extra-views";
+import { DockMcpView, DockSkillsView } from "./dock-extra-views";
+import { BROWSER_HOME, DockBrowserTabFace, DockBrowserView } from "./dock-browser-view";
 import { FadeScroll, mono } from "./elements/surfaces";
 import { cn } from "../../lib/utils";
 import { useLocale } from "../../localization";
@@ -59,7 +60,7 @@ import { CodexIcon } from "../ui/CodexIcon";
 import terminalIcon from "../../assets/codex-icons/terminal-light-16.svg";
 import plusIcon from "../../assets/codex-icons/plus-md-light-16.svg";
 import closeIcon from "../../assets/codex-icons/xmark-md-light-16.svg";
-import { agentBrowserTab, CLOSE_DOCK_PANEL_EVENT, closeDockTabsExcept, closeDockTabsToRight, filePreviewTab, useDockState, withTab, type DockTab, type DockView } from "../../lib/dock-state";
+import { agentBrowserTab, CLOSE_DOCK_PANEL_EVENT, closeDockTabsExcept, closeDockTabsToRight, filePreviewTab, useDockState, withBrowserTabUrl, withTab, type DockTab, type DockView } from "../../lib/dock-state";
 import {
   initWorkspaceView, removeWorkspaceView, requestWorkspaceFiles, requestWorkspaceFileRead,
   requestWorkspaceGit, requestWorkspaceGitDiff, useWorkspaceViewState, useWorkspaceViewStore,
@@ -223,21 +224,23 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
     if (target.sessionId ? target.sessionId !== sessionId : !scopeActive) return;
     setLauncherOpen(false);
     if (target.agentManaged) {
-      const { onClaimed, ...browserTarget } = target;
+      const { onClaimed, keepCollapsed, ...browserTarget } = target;
       onClaimed?.();
-      // 模型操作内置浏览器时复用同一标签页并立即弹出右侧面板，避免重复堆积标签。
+      // 模型操作内置浏览器时复用同一标签页，避免重复堆积标签；用户收起面板后只有用户主动点击才再展开。
       const tab = agentBrowserTab(openTabsRef.current, browserTarget, rid);
       setOpenTabs((current) => withTab(current, tab));
       setActiveTabId(tab.id);
-      setCollapsed(false);
+      if (!keepCollapsed) setCollapsed(false);
       return;
     }
     if (target.requestId && activeTabRef.current?.view === "browser" && activeTabRef.current.browserTarget?.requestId === target.requestId) {
       setCollapsed(true);
       return;
     }
-    const tab = { id: rid(), view: "browser" as const, browserTarget: target };
+    const { background, ...browserTarget } = target;
+    const tab = { id: rid(), view: "browser" as const, browserTarget };
     setOpenTabs((current) => [...current, tab]);
+    if (background) return;
     setActiveTabId(tab.id);
     setCollapsed(false);
   }), [scopeActive, sessionId]);
@@ -378,7 +381,7 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
       const existing = openTabsRef.current.find(tab => tab.view === next);
       if (existing) { setActiveTabId(existing.id); setCollapsed(false); return; }
     }
-    const tab: DockTab = { id: rid(), view: next, workspaceId, browserTarget: next === "browser" ? browserTarget ?? { url: "https://www.bing.com" } : undefined };
+    const tab: DockTab = { id: rid(), view: next, workspaceId, browserTarget: next === "browser" ? browserTarget ?? { url: BROWSER_HOME } : undefined };
     if (next === "servers" || next === "tasks") openTabsRef.current = [...openTabsRef.current, tab];
     setOpenTabs((current) => [...current, tab]);
     setActiveTabId(tab.id);
@@ -605,12 +608,14 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
                         tabIndex={active ? 0 : -1}
                         className="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden ps-2.5 text-start"
                       >
+                        {tab.view === "browser" && tab.browserTarget?.html === undefined ? <DockBrowserTabFace browserId={tab.browserTarget?.browserId ?? tab.id} url={tab.browserTarget?.url} label={tabLabel} /> : <>
                         {tab.view === "sideChat" ? <CodexIcon src={sideChatIcon} className="size-4 shrink-0 text-foreground/55" /> : tab.view === "terminal" ? <span className="q-dock-terminal-tab-icon relative flex size-4 shrink-0 items-center text-foreground/55" data-status={terminalState} title={terminalStatus[tab.id]?.detail}>
                           <CodexIcon src={terminalIcon} className="size-4" />
                         </span> : tab.view === "file" && tab.fileTarget
                           ? <CodexIcon src={attachmentFileIcon(tab.fileTarget.path, "")} className="size-4 shrink-0 text-foreground/55" />
                           : <Icon className="size-4 shrink-0 text-foreground/55" />}
                         <span className="truncate text-sm text-foreground/85">{tabLabel}</span>
+                        </>}
                       </button>
                       <button type="button" aria-label={`${t("dock.closePanel")}: ${tabLabel}`} onClick={() => closeTab(tab.id)} className="q-workspace-dock-tab-close me-1 flex size-6 shrink-0 items-center justify-center rounded-md text-foreground/45 hover:text-foreground">
                         <CodexIcon src={closeIcon} className="size-3.5" />
@@ -665,7 +670,7 @@ export const WorkspaceDock = memo(function WorkspaceDock({ scopeKey, scopeActive
                   {needsWorkspace && !tabWorkspaceId ? <p className="px-3 py-4 text-sm text-foreground/45">{t("dock.noWorkspace")}</p> : null}
                   {tab.view === "terminal" && (tab.serverId || tabWorkspaceId) && <TerminalView tabId={tab.id} workspaceId={tabWorkspaceId} serverId={tab.serverId} active={active} apiRef={getTerminalApiRef(tab.id)} onStatus={onTerminalStatus} />}
                   {/* Keep the native page live while the separator holds pointer capture; its observer follows the pane width. */}
-                  {tab.view === "browser" && <DockBrowserView browserId={tab.browserTarget?.browserId ?? tab.id} sessionId={sessionId} agentManaged={Boolean(tab.browserTarget?.agentManaged)} selected={activeTabId === tab.id} active={active} initialUrl={tab.browserTarget?.url ?? "https://www.bing.com"} previewHtml={tab.browserTarget?.html} previewId={tab.browserTarget?.requestId} onClose={() => void closeTab(tab.id)} />}
+                  {tab.view === "browser" && <DockBrowserView browserId={tab.browserTarget?.browserId ?? tab.id} sessionId={sessionId} agentManaged={Boolean(tab.browserTarget?.agentManaged)} selected={activeTabId === tab.id} active={active} initialUrl={tab.browserTarget?.url ?? BROWSER_HOME} onNavigated={(url) => setOpenTabs((tabs) => withBrowserTabUrl(tabs, tab.id, url))} previewHtml={tab.browserTarget?.html} previewId={tab.browserTarget?.requestId} onClose={() => void closeTab(tab.id)} />}
                   {tab.view === "files" && tabWorkspaceId && <FilesView tabId={tab.id} workspaceId={tabWorkspaceId} refreshNonce={tab.refreshNonce ?? 0} fileTarget={tab.fileTarget} active={active} />}
                   {tab.view === "file" && tab.fileTarget && (tab.fileTarget.attachment
                     ? <InlineFileReader target={tab.fileTarget} active={active} refreshNonce={tab.refreshNonce ?? 0} />

@@ -9,6 +9,8 @@ export const rendererListeners = new Map<string, Set<(...args: unknown[]) => voi
 export const exposedGlobals: Record<string, unknown> = {};
 export const permissionHandlers: unknown[] = [];
 export const clipboardWrites: string[] = [];
+/** Answers for dialog.showMessageBox, by button index; asked messages are recorded. */
+export const messageBox = { response: 0, asked: [] as string[] };
 
 let installed = false;
 
@@ -60,7 +62,7 @@ export function installElectronMock() {
       setApplicationMenu: () => {},
     },
     shell: { openExternal: async () => undefined, openPath: async () => "", showItemInFolder: () => undefined },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true }) },
+    dialog: { showMessageBox: async (_window: unknown, options: { message: string }) => { messageBox.asked.push(options.message); return { response: messageBox.response }; }, showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true }) },
     WebContentsView: class {
       static instances: { destroyed: boolean }[] = [];
       closed = false;
@@ -71,13 +73,21 @@ export function installElectronMock() {
       getBounds() { return this.bounds; }
       setVisible() {}
       webContents = {
-        session: { setPermissionRequestHandler: (handler: unknown) => { permissionHandlers.push(handler); } },
+        session: { setPermissionRequestHandler: (handler: unknown) => { permissionHandlers.push(handler); }, on: () => {} },
         loadURL: async (url: string) => { this.calls.push(["loadURL", url]); },
         debugger: {
           attach: () => {},
           sendCommand: async (method: string, params?: unknown) => { this.calls.push([method, params]); },
         },
-        on: (event: string, listener: (...args: unknown[]) => void) => { this.listeners.set(event, listener); },
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          const earlier = this.listeners.get(event);
+          this.listeners.set(event, earlier ? (...args) => { earlier(...args); listener(...args); } : listener);
+        },
+        getTitle: () => "",
+        getOrCreateDevToolsTargetId: () => this.targetId,
+        reload: () => { this.calls.push(["reload"]); },
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false, goBack: () => { this.calls.push(["goBack"]); }, goForward: () => {} },
+        setWindowOpenHandler: (handler: (details: { url: string; disposition: string }) => unknown) => { this.openWindow = handler; },
         executeJavaScript: async () => this.pageOverflow,
         getZoomFactor: () => this.zoom,
         setAudioMuted: (muted: boolean) => { this.muted = muted; },
@@ -88,6 +98,8 @@ export function installElectronMock() {
       };
       pageOverflow: unknown = 0;
       calls: unknown[][] = [];
+      targetId = crypto.randomUUID();
+      openWindow?: (details: { url: string; disposition: string }) => unknown;
       muted = false;
       throttling: boolean[] = [];
       constructor() { (this.constructor as unknown as { instances: unknown[] }).instances.push(this); }

@@ -48,3 +48,22 @@ test("OpenCLI can debug only its dock view, not the Qone renderer or other CDP t
     await expect(connect(endpoint)).rejects.toThrow();
   } finally { cdp.stop(); }
 });
+
+test("a command that connects while the previous one is hanging up waits instead of being dropped", async () => {
+  const cdp = new DockCdp();
+  const debug = new DebuggerStub();
+  const view = { debugger: debug, isDestroyed: () => false } as never;
+  try {
+    const endpoint = await cdp.endpoint(view);
+    for (let round = 0; round < 20; round++) {
+      const previous = await connect(endpoint);
+      const next = await connect(endpoint);
+      const answer = once(next, "message");
+      next.send(JSON.stringify({ id: round, method: "Runtime.evaluate", params: {} }));
+      previous.close();
+      expect(JSON.parse(String((await answer)[0]))).toEqual({ id: round, result: { value: 7 } });
+      next.close();
+      await once(next, "close");
+    }
+  } finally { cdp.stop(); }
+});

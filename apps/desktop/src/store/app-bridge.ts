@@ -1,4 +1,4 @@
-import type { RuntimeEvent } from "@qone/protocol";
+import type { BrowserDownload, RuntimeEvent } from "@qone/protocol";
 import { invoke } from "../lib/desktop-bridge";
 import { resolveDouyinPage } from "../lib/douyin-page-bridge";
 import { resolveDouyinAuthorPage } from "../lib/douyin-author-page";
@@ -6,6 +6,7 @@ import { DouyinPageError } from "../lib/douyin-video-page";
 import { BACKGROUND_BROWSER_BOUNDS } from "../lib/background-browser";
 import { closeAgentBrowserInDock, openAgentBrowserInDock, openBrowserInDock } from "../lib/browser-dock";
 import { useBrowserTasks } from "../lib/browser-tasks";
+import { useBrowserPages } from "../lib/browser-pages";
 
 type BridgeInvoke = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -236,6 +237,7 @@ export async function serveAppOpenCliRequest(
     const tabs = sessionEntries.map(({ browserId: id, url }) => ({
       id,
       url,
+      ...(useBrowserPages.getState()[id]?.title ? { title: useBrowserPages.getState()[id]!.title } : {}),
       active: id === activeId,
     }));
     await send({ type: "apps.opencli.response", requestId: request.requestId, ok: true, tabs });
@@ -298,9 +300,11 @@ export async function serveAppOpenCliRequest(
     }
     try {
       await candidateEntry.ensureOpen?.();
+      if (request.repaint) await invokeFn("browser_repaint", { browserId: candidateId });
       const endpoint = await invokeFn<string>("opencli_cdp_endpoint", { browserId: candidateId });
       // 标记总是取走清零；只有同一轮 AI 操作（复用句柄）里发生的才算 AI 触发，用户在两轮之间自己点的不算。
       const passkey = await invokeFn<boolean>("browser_take_passkey_request", { browserId: candidateId }).catch(() => false);
+      const downloads = await invokeFn<BrowserDownload[] | undefined>("browser_downloads", { browserId: candidateId }).catch(() => undefined);
       if (appOpenCliRequests.get(ownerRequestId) !== candidateId) return;
       if (request.url && request.site !== "browser" && !sameOriginHost(candidateEntry.url, request.url)) {
         await invokeFn("browser_navigate", { browserId: candidateId, url: request.url }).catch(() => undefined);
@@ -322,11 +326,13 @@ export async function serveAppOpenCliRequest(
           browserId: candidateId,
           url: candidateEntry.url,
           sessionId: request.sessionId,
+          keepCollapsed: true,
           onClaimed: () => { candidateEntry.hosted = true; },
         });
       }
       await send({ type: "apps.opencli.response", requestId: request.requestId, ok: true, endpoint, url: candidateEntry.url,
-        ...(passkey && reusedHandle ? { loginRequired: "passkey" as const } : {}) });
+        ...(passkey && reusedHandle ? { loginRequired: "passkey" as const } : {}),
+        ...(downloads?.length ? { downloads } : {}) });
       return;
     } catch (error) {
       if (candidateEntry.hosted) {

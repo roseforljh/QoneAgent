@@ -25,7 +25,8 @@ export class SecretInputs {
   /** Conversation -> machine ("" for this computer, else server ID) -> variables. */
   private readonly envs = new Map<string, Map<string, Record<string, string>>>();
 
-  constructor(private readonly elicitations: McpElicitations, private readonly remote?: Remote) {}
+  /** `skipped`: the person answered an earlier prompt in chat and the model has not read that reply yet. */
+  constructor(private readonly elicitations: McpElicitations, private readonly remote?: Remote, private readonly skipped?: (sessionId: string) => boolean) {}
 
   /** Variables added to this conversation's commands on this computer, or on one server. */
   env(sessionId: string, serverId = LOCAL): Record<string, string> {
@@ -85,6 +86,7 @@ export class SecretInputs {
         // Check the destination first so the person never types a secret that cannot be stored.
         const found = await replace();
         if (found && !found.replaced) throw new Error(`Placeholder not found in ${found.path}. Write it into the file first.`);
+        if (this.skipped?.(sessionId)) return text({ status: "declined", name: input.name });
         const answer = await this.elicitations.request({
           serverId: "qone", serverName: "Qone", sessionId, message: input.message, mode: "form",
           fields: { value: { type: "string", title: input.name, format: "password", minLength: 1 } }, required: ["value"],

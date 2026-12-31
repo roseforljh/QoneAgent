@@ -2,50 +2,13 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 const listeners = new Map<string, Set<(...args: any[]) => void>>();
 
-ipcRenderer.on("runtime-event", (_event, payload) => {
-  const set = listeners.get("runtime-event");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
+for (const event of ["runtime-event", "terminal:data", "terminal:exit", "browser:navigated", "browser:loaded", "browser:state", "browser:shortcut", "browser:new-tab", "update:progress", "notification:clicked"]) {
+  ipcRenderer.on(event, (_event, payload) => listeners.get(event)?.forEach((callback) => callback({ payload })));
+}
 
-ipcRenderer.on("terminal:data", (_event, payload) => {
-  const set = listeners.get("terminal:data");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
-
-ipcRenderer.on("terminal:exit", (_event, payload) => {
-  const set = listeners.get("terminal:exit");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
-
-ipcRenderer.on("browser:navigated", (_event, payload) => {
-  const set = listeners.get("browser:navigated");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
-
-ipcRenderer.on("browser:loaded", (_event, payload) => {
-  const set = listeners.get("browser:loaded");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
-
-ipcRenderer.on("update:progress", (_event, payload) => {
-  const set = listeners.get("update:progress");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
-
-ipcRenderer.on("notification:clicked", (_event, payload) => {
-  const set = listeners.get("notification:clicked");
-  if (set) set.forEach((cb) => cb({ payload }));
-});
-
-ipcRenderer.on("window:resized", () => {
-  const set = listeners.get("window:resized");
-  if (set) set.forEach((cb) => cb());
-});
-
-ipcRenderer.on("window:moved", () => {
-  const set = listeners.get("window:moved");
-  if (set) set.forEach((cb) => cb());
-});
+for (const event of ["window:resized", "window:moved"]) {
+  ipcRenderer.on(event, () => listeners.get(event)?.forEach((callback) => callback()));
+}
 
 const bridge = {
   invoke: (cmd: string, args: Record<string, any> = {}) => {

@@ -128,15 +128,22 @@ export function withTab(tabs: readonly DockTab[], tab: DockTab): DockTab[] {
   return tabs.some((item) => item.id === tab.id) ? tabs.map((item) => item.id === tab.id ? tab : item) : [...tabs, tab];
 }
 
+/** Remembers where a browser tab is, so it reopens there after a restart instead of at its first address. */
+export function withBrowserTabUrl(tabs: DockTab[], id: string, url: string): DockTab[] {
+  const tab = tabs.find((item) => item.id === id);
+  if (!tab?.browserTarget || tab.browserTarget.html !== undefined || tab.browserTarget.url === url) return tabs;
+  return withTab(tabs, { ...tab, browserTarget: { ...tab.browserTarget, url } });
+}
+
 /**
  * The AI opened a page for a session whose dock is not mounted (the user is in another
  * conversation). Record the tab in that session's dock so the page is there when the user
  * returns; otherwise it lives on offscreen with no tab to find or close it.
  */
-export function rememberAgentBrowserTab(sessionId: string, target: BrowserDockRequest): void {
+export function rememberAgentBrowserTab(sessionId: string, target: BrowserDockRequest, keepCollapsed = false): void {
   useDockState.getState().update(dockScopeKey(sessionId), { sessionId }, (scope) => {
     const tab = agentBrowserTab(scope.openTabs, target, () => crypto.randomUUID());
-    return { ...scope, openTabs: withTab(scope.openTabs, tab), activeTabId: tab.id, collapsed: false };
+    return { ...scope, openTabs: withTab(scope.openTabs, tab), activeTabId: tab.id, collapsed: keepCollapsed && scope.collapsed };
   });
 }
 

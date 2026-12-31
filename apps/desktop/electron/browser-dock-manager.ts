@@ -2,13 +2,18 @@ import type { AppWindow } from "./app-window";
 import { BaseWindow, WebContentsView, shell, type Session, type WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import type { BrowserDownload } from "@qone/protocol";
 import { getRuntimeDir } from "./data-paths";
 import type { DockCdp } from "./dock-cdp";
+import { askPagePermission, emptyPageState, isAskedPermission, quietAgentDialogs, trackDownload, watchPage, type BrowserPageState } from "./browser-page";
+import { browserShortcut, type BrowserShortcut } from "../src/lib/browser-shortcuts";
 import { installContextMenu } from "./native-menus";
 
 const EVAL_RESULT_TIMEOUT_MS = 10_000;
 /** AI 每次操作后页面保持运行的时长；长于单条浏览器命令 90 秒的上限，命令执行中不会休眠。 */
 const AWAKE_MS = 120_000;
+/** 距 AI 上一次操作这么久以内，页面自己触发的下载和新窗口算 AI 的；更久的多半是用户点的。 */
+const AGENT_ACTION_MS = 15_000;
 
 interface BrowserSession {
   id: string;
@@ -19,6 +24,8 @@ interface BrowserSession {
   parked?: boolean;
   /** 存在即表示 AI 正在使用该页面，看不见时也照常渲染；见 keepAwake。 */
   awakeTimer?: ReturnType<typeof setTimeout>;
+  /** AI 上一次操作该页面的时间。 */
+  agentAt?: number;
   /** 页面发起过通行密钥登录，等 AI 下一次操作时取走并告诉它需要用户登录。 */
   passkeyRequested?: boolean;
   /** 当前页面不出现横向滚动所需的 CSS 宽度；与缩放无关，换页后重测。 */
@@ -27,6 +34,8 @@ interface BrowserSession {
   remeasure?: boolean;
   /** 每次布局调用递增；等待截图的旧调用据此认出自已过时。 */
   layoutSeq: number;
+  page: BrowserPageState;
+  downloads: BrowserDownload[];
 }
 
 // 返回页面横向溢出时的内容宽度（CSS px），未溢出或页面本身裁掉横向溢出时返回 0。
@@ -51,6 +60,8 @@ export class BrowserDockManager {
   private getMainWindow: () => AppWindow | null;
   private cdpPort: (() => Promise<number>) | null;
   private guardedSessions = new WeakSet<Session>();
+  /** 用户对摄像头、定位等授权的回答，按「网站 + 权限」记到退出为止。 */
+  private permissionAnswers = new Map<string, Promise<boolean>>();
   /** 弹窗打开期间内置浏览器位于主界面之下。 */
   private underlay = false;
   /** 承载后台页的隐形窗口，见 ensureParkingWindow。 */
@@ -88,10 +99,24 @@ export class BrowserDockManager {
         preload: path.join(__dirname, "dock-preload.cjs"),
       },
     });
-    this.guardExternalProtocols(view.webContents.session);
+    this.guardPageSession(view.webContents.session);
 
-    const session: BrowserSession = { id: browserId, view, url, layoutSeq: 0 };
+    const session: BrowserSession = { id: browserId, view, url, layoutSeq: 0, page: emptyPageState(), downloads: [] };
     this.sessions.set(browserId, session);
+    watchPage(view.webContents, (patch) => {
+      Object.assign(session.page, patch);
+      if (this.sessions.get(browserId) === session) mainWindow.webContents.send("browser:state", { browserId, ...session.page });
+    });
+    quietAgentDialogs(view.webContents, () => this.isAgentDriven(session), () => Boolean(session.parked || session.hidden));
+    view.webContents.on("before-input-event", (event, input) => {
+      const shortcut = session.parked || input.type !== "keyDown" ? undefined : browserShortcut(input, process.platform === "darwin");
+      if (!shortcut) return;
+      event.preventDefault();
+      if (this.action(browserId, shortcut)) return;
+      // 地址栏、查找栏和标签都在主界面里，先把键盘焦点交还给它。
+      mainWindow.webContents.focus();
+      mainWindow.webContents.send("browser:shortcut", { browserId, shortcut });
+    });
 
     this.layout(mainWindow, session, {
       x: Math.round(x),
@@ -121,12 +146,17 @@ export class BrowserDockManager {
     // 内容尺寸变化（异步渲染、单页应用切换）后重新检查页面是否被截断。
     view.webContents.on("preferred-size-changed", () => void this.fitWidth(session));
 
-    // 拦截页面内新窗口打开，改为在当前内置浏览器内跳转，避免弹出独立窗口脱离右侧面板。
+    // 用户点「在新标签页打开」的链接时在右侧面板新开标签；AI 正在操作的页面仍在当前标签内跳转，否则它会停留在旧页面上。
     // 例外：用户浏览器里带窗口特性的 window.open 是第三方登录弹窗，登录结果经 window.opener 回传，必须真开窗口。
     view.webContents.setWindowOpenHandler?.(({ url: nextUrl, disposition }) => {
       if (!/^https?:\/\//i.test(nextUrl)) return { action: "deny" };
-      if (browserId.startsWith("auth-page-") && disposition === "new-window") {
+      const authPage = browserId.startsWith("auth-page-");
+      if (authPage && disposition === "new-window") {
         return { action: "allow", overrideBrowserWindowOptions: { parent: mainWindow, autoHideMenuBar: true } };
+      }
+      if (!authPage && !this.isAgentDriven(session)) {
+        mainWindow.webContents.send("browser:new-tab", { browserId, url: nextUrl, background: disposition === "background-tab" });
+        return { action: "deny" };
       }
       session.url = nextUrl;
       view.webContents.loadURL(nextUrl).catch(() => {});
@@ -162,6 +192,38 @@ export class BrowserDockManager {
       session.url = url;
       session.view.webContents.loadURL(url).catch(() => {});
     }
+  }
+
+  /** 工具栏与快捷键的页面操作；返回 false 表示该操作属于主界面（地址栏、查找栏、标签）。 */
+  public action(browserId: string, action: BrowserShortcut | "stop"): boolean {
+    const session = this.sessions.get(browserId);
+    if (!session) return true;
+    const contents = session.view.webContents;
+    switch (action) {
+      case "back": contents.navigationHistory.goBack(); return true;
+      case "forward": contents.navigationHistory.goForward(); return true;
+      case "stop": contents.stop(); return true;
+      case "reload":
+      case "reload-hard":
+        // 从未加载成功的网址没有可刷新的页面，直接重新打开。
+        if (session.page.error) this.navigate(browserId, session.page.failedUrl || session.url);
+        else if (action === "reload") contents.reload();
+        else contents.reloadIgnoringCache();
+        return true;
+      default: return false;
+    }
+  }
+
+  /** 空文本表示结束查找并清除高亮。 */
+  public find(browserId: string, text: string, options: { forward?: boolean; next?: boolean } = {}): void {
+    const contents = this.sessions.get(browserId)?.view.webContents;
+    if (!contents) return;
+    if (text) contents.findInPage(text, { forward: options.forward !== false, findNext: !options.next });
+    else contents.stopFindInPage("clearSelection");
+  }
+
+  public listDownloads(browserId: string): BrowserDownload[] {
+    return this.sessions.get(browserId)?.downloads ?? [];
   }
 
   public preview(browserId: string, html: string): void {
@@ -263,21 +325,43 @@ export class BrowserDockManager {
     if (Math.abs(contents.getZoomFactor() - zoom) > 0.005) contents.setZoomFactor(zoom);
   }
 
-  /** 网页唤起 bytedance:// 等外部协议时，Electron 默认交给系统，Windows 会弹「需要新应用」窗口。 */
-  private guardExternalProtocols(session: Session): void {
+  /**
+   * 网页唤起 bytedance:// 等外部协议时，Electron 默认交给系统，Windows 会弹「需要新应用」窗口；
+   * 摄像头、屏幕和定位则默认静默放行。内置浏览器拒绝前者，后者先问用户，看不见的页面直接拒绝。
+   */
+  private guardPageSession(session: Session): void {
     if (this.guardedSessions.has(session)) return;
     this.guardedSessions.add(session);
-    // 内置浏览器一律拒绝；同一会话里的主窗口等页面保持 Electron 默认的放行。
-    session.setPermissionRequestHandler((requester, permission, callback) => {
-      callback(!(permission === "openExternal" && this.isDockContents(requester)));
+    // 主界面共用这个会话，保持 Electron 默认的放行。
+    session.setPermissionRequestHandler((requester, permission, callback, details) => {
+      const mainWindow = this.getMainWindow();
+      if (requester === mainWindow?.webContents) return callback(true);
+      if (!isAskedPermission(permission)) return callback(permission !== "openExternal");
+      const page = this.sessionOf(requester);
+      // about:srcdoc 与 blob: 没有站名，无法告诉用户是谁在请求。
+      const site = URL.canParse(details.requestingUrl) ? new URL(details.requestingUrl).host : "";
+      if (!page || page.parked || page.hidden || !mainWindow || !site) return callback(false);
+      const key = `${permission} ${site}`;
+      const answer = this.permissionAnswers.get(key) ?? askPagePermission(mainWindow, permission, site).catch(() => false);
+      this.permissionAnswers.set(key, answer);
+      void answer.then(callback);
+    });
+    session.on("will-download", (_event, item, contents) => {
+      const page = this.sessionOf(contents);
+      if (!page) return;
+      trackDownload(item, page.downloads, this.isAgentDriven(page));
+      // 新标签里打开的是下载链接：标签从未有过网页，下载结束后关掉，否则留下空白标签，重启后还会再下载一次。
+      if (!contents.getURL() && !page.parked) item.once("done", () => this.getMainWindow()?.webContents.send("browser:shortcut", { browserId: page.id, shortcut: "close-tab" }));
     });
   }
 
-  private isDockContents(contents: WebContents): boolean {
-    for (const session of this.sessions.values()) {
-      if (session.view.webContents === contents) return true;
-    }
-    return false;
+  private isAgentDriven(session: BrowserSession): boolean {
+    return Boolean(session.parked) || Date.now() - (session.agentAt ?? 0) < AGENT_ACTION_MS;
+  }
+
+  private sessionOf(contents: WebContents): BrowserSession | undefined {
+    for (const session of this.sessions.values()) if (session.view.webContents === contents) return session;
+    return undefined;
   }
 
   /**
@@ -343,6 +427,28 @@ export class BrowserDockManager {
       const contents = session.view.webContents;
       if (!contents.isDestroyed()) contents.setBackgroundThrottling(true);
     }, AWAKE_MS);
+  }
+
+  /**
+   * 页面自认为可见、实际没有绘制时，截图永远不返回。承载窗口被「显示桌面」等操作收起，或视图脱离窗口都会这样。
+   * 让承载窗口重新显示、视图重新挂上，再改一下尺寸迫使 Chromium 绘制。
+   */
+  public async repaint(browserId: string): Promise<void> {
+    const session = this.sessions.get(browserId);
+    if (!session) return;
+    const parking = this.parkingWindow;
+    if (parking && !parking.isDestroyed() && (session.parked || this.getMainWindow()?.isMinimized())) {
+      parking.hide();
+      parking.showInactive();
+      parking.contentView.removeChildView(session.view);
+      parking.contentView.addChildView(session.view);
+      if (!session.hidden) session.view.setVisible(true);
+    }
+    this.wake(session);
+    const bounds = session.view.getBounds();    session.view.setBounds({ ...bounds, height: Math.max(0, bounds.height - 1) });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 等待期间用户可能拖动了面板，只还原没有被别处改过的尺寸。
+    if (this.sessions.get(browserId) === session && session.view.getBounds().height === bounds.height - 1) session.view.setBounds(bounds);
   }
 
   private wake({ view: { webContents } }: BrowserSession): void {
@@ -424,6 +530,8 @@ export class BrowserDockManager {
       }
       clearTimeout(session.awakeTimer);
       this.sessions.delete(browserId);
+      const mainWindow = this.getMainWindow();
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("browser:state", { browserId, closed: true });
       this.dockCdp?.close(session.view.webContents);
       // removeChildView only detaches the view; its renderer process and
       // webContents survive until destroyed, leaking one per dock open/close.
@@ -445,29 +553,12 @@ export class BrowserDockManager {
     const session = this.sessions.get(browserId);
     if (!session) throw new Error("browser session not found");
     this.keepAwake(session);
+    session.agentAt = Date.now();
     if (this.dockCdp) return this.dockCdp.endpoint(session.view.webContents);
     if (!this.cdpPort) throw new Error("Browser remote debugging port is unavailable");
 
-    const port = await this.cdpPort();
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-      const list = await res.json() as Array<{ id: string; type?: string; title?: string; url: string; webSocketDebuggerUrl?: string }>;
-      const mainUrl = this.getMainWindow()?.webContents.getURL?.();
-      const pages = list.filter((item) => (!item.type || item.type === "page") && !item.url.startsWith("devtools://") && item.url !== mainUrl);
-      const liveUrl = session.view.webContents.getURL?.() || session.url;
-      const liveTitle = session.view.webContents.getTitle?.();
-      const byUrl = pages.filter((item) => item.url === liveUrl || item.url === session.url);
-      const target = (byUrl.length > 1 && liveTitle ? byUrl.find((item) => item.title === liveTitle) : undefined) ?? byUrl[0];
-      if (target?.webSocketDebuggerUrl) {
-        return target.webSocketDebuggerUrl;
-      }
-      if (target?.id) {
-        return `ws://127.0.0.1:${port}/devtools/page/${target.id}`;
-      }
-    } catch {
-      // 容错
-    }
-    throw new Error(`CDP target not found for browser session: ${browserId}`);
+    // 按页面自身的 ID 连接：按网址查找时，两个标签开同一网址会连到别的会话的页面，也可能连到页面里的 iframe。
+    return `ws://127.0.0.1:${await this.cdpPort()}/devtools/page/${session.view.webContents.getOrCreateDevToolsTargetId()}`;
   }
 
   public closeAll(): void {

@@ -334,9 +334,9 @@ const schedules: ScheduleService = new ScheduleService({
 });
 // A subagent's question belongs to the conversation that started it.
 const elicitations = new McpElicitations((event) => send(event), (sessionId) => subagentRunRepo.getByExecutionSession(sessionId)?.parentSessionId ?? sessionId);
-const secretInputs = new SecretInputs(elicitations, servers);
+const secretInputs = new SecretInputs(elicitations, servers, (sessionId) => Boolean(pendingSteers.get(sessionId)?.some((steer) => steer.declineSecretId)));
 const assistantMessageSequenceByRun = new Map<string, number>();
-const pendingSteers = new Map<string, Array<{ runId: string; queueItemId: string; message: string; attachments?: MessageAttachmentInfo[]; quote?: MessageQuoteInfo }>>();
+const pendingSteers = new Map<string, Array<{ runId: string; queueItemId: string; declineSecretId?: string; message: string; attachments?: MessageAttachmentInfo[]; quote?: MessageQuoteInfo }>>();
 const initialUserMessageSeen = new Set<string>();
 const toolCallIds = new Map<string, string>();
 const resolvedServerCalls = new Set<string>();

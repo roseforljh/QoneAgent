@@ -237,7 +237,8 @@ export class WebAccessMemory {
       return Boolean(host);
     }
 
-    if (toolName === "qone_browser_extract" || toolName === "qone_browser_screenshot" || toolName === "qone_browser_click" || toolName === "qone_browser_get") {
+    if (toolName === "qone_browser_extract" || toolName === "qone_browser_screenshot") {
+      // Only reading the page tells whether the site works here; a missed click does not.
       if (!allowSessionBrowserHost) return false;
       const host = snapshot.browserHost;
       if (host) this.addToSnapshot(snapshot, host, "opencli_browser_bridge", !isError, isError ? failureReason(result) : undefined, at);

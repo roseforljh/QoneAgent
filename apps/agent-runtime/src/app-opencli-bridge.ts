@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { OpenCliBrowserTab, RuntimeCommand, RuntimeEvent } from "@qone/protocol";
+import type { BrowserDownload, OpenCliBrowserTab, RuntimeCommand, RuntimeEvent } from "@qone/protocol";
 
 type OpenCliRequest = Extract<RuntimeEvent, { type: "apps.opencli.request" }>;
 type OpenCliResponse = Extract<RuntimeCommand, { type: "apps.opencli.response" }>;
-type Prepared = { requestId: string; endpoint: string; url?: string; loginRequired?: "passkey" };
+type Prepared = { requestId: string; endpoint: string; url?: string; loginRequired?: "passkey"; downloads?: BrowserDownload[] };
 
 const browserSessionContext = new AsyncLocalStorage<string | undefined>();
 
@@ -21,10 +21,10 @@ export class AppOpenCliBridge {
 
   constructor(private readonly send: (event: Extract<RuntimeEvent, { type: "apps.opencli.request" | "apps.opencli.release" }>) => void) {}
 
-  async prepare(site: string, url: string | undefined, signal?: AbortSignal, reuseRequestId?: string, tabId?: string): Promise<Prepared> {
-    const response = await this.request({ site, url, reuseRequestId, ...(tabId ? { tabId } : {}) }, signal);
+  async prepare(site: string, url: string | undefined, signal?: AbortSignal, reuseRequestId?: string, tabId?: string, repaint?: true): Promise<Prepared> {
+    const response = await this.request({ site, url, reuseRequestId, ...(tabId ? { tabId } : {}), ...(repaint ? { repaint } : {}) }, signal);
     if (!response.endpoint) throw new Error("Built-in browser bridge did not prepare a page");
-    return { requestId: response.requestId, endpoint: response.endpoint, url: response.url, loginRequired: response.loginRequired };
+    return { requestId: response.requestId, endpoint: response.endpoint, url: response.url, loginRequired: response.loginRequired, downloads: response.downloads };
   }
 
   async listTabs(signal?: AbortSignal): Promise<OpenCliBrowserTab[]> {

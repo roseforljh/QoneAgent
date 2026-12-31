@@ -61,6 +61,41 @@ test("a chat reply releases the waiting secret tool and reaches the very next mo
   }
 });
 
+test.each(["parallel", "sequential"] as const)("one chat reply skips every secret of a %s tool batch", async (mode) => {
+  const { services, events, elicitations, prompt } = fixture();
+  const secrets = new SecretInputs(elicitations, undefined, (id) => Boolean(services.pendingSteers.get(id)?.some((steer) => steer.declineSecretId)));
+  const adapter = new PiAdapter(() => {}, { secrets: {
+    env: (id) => secrets.env(id), wrap: (tool) => secrets.wrap(tool),
+    tool: (...args) => ({ ...secrets.tool(...args), executionMode: mode }),
+  } });
+  services.adapter = adapter;
+  const faux = fauxProvider({ provider: sessionId, models: [{ id: "model" }] });
+  const runtime = await ModelRuntime.create({ refreshOnCreate: false, allowModelNetwork: false });
+  runtime.registerNativeProvider(faux.provider);
+  (adapter as unknown as { modelRuntime: ModelRuntime }).modelRuntime = runtime;
+  let received: unknown[] = [];
+  faux.setResponses([
+    fauxAssistantMessage(["API_ID", "API_HASH"].map((name) => fauxToolCall(SECRET_INPUT_TOOL, { name, message: "Enter key", env: true }))),
+    async (context) => { received = context.messages.slice(-3); return fauxAssistantMessage(fauxText("好")); },
+  ]);
+  const running = adapter.run(sessionId, "开始", { runId, cwd: process.cwd(), model: `${sessionId}/model`, permissionMode: "full" }, () => {});
+  try {
+    const opened = await Promise.race([running, prompt]);
+    if (!opened) throw new Error("the secret prompt never opened");
+    await Bun.sleep(20);
+    const open = events.at(-1) as Extract<RuntimeEvent, { type: "mcp.elicitations" }>;
+    expect(open.requests).toHaveLength(mode === "parallel" ? 2 : 1);
+    await handleRuntimeCommand(feedback(opened.id), services);
+    await running;
+    expect(events.findLast((event) => event.type === "mcp.elicitations")).toEqual({ type: "mcp.elicitations", requests: [] });
+    expect(received).toMatchObject([{ role: "toolResult" }, { role: "toolResult" }, { role: "user", content: [{ type: "text", text: message }] }]);
+    for (const result of received.slice(0, 2)) expect(JSON.stringify(result)).toContain("declined");
+  } finally {
+    if (adapter.isRunning(sessionId)) adapter.stop(runId);
+    await adapter.disposeSession(sessionId);
+  }
+});
+
 test("a rejected or duplicate steer cannot dismiss a secret, another session, or an ordinary MCP form", async () => {
   const { services, events, elicitations } = fixture();
   const abort = new AbortController();

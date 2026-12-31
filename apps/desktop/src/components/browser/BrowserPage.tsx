@@ -8,21 +8,13 @@ import { ArrowLeft, ArrowRight, ExternalLink, Globe, LoaderCircle, Plus, Refresh
 import { useLocale } from "../../localization";
 import { hasDesktopBridge } from "../../store";
 import { clipBrowserBounds, createDockBrowserSession } from "../../lib/dock-browser-session";
+import { addressToUrl } from "../../lib/browser-dock";
 import { Button } from "../ui/Button";
 import "./browser-page.css";
 
 const INITIAL_URL = "https://www.bing.com/";
 type BrowserTab = { id: string; url: string; loading: boolean; error?: string };
 type BrowserSession = ReturnType<typeof createDockBrowserSession>;
-
-function normalizeUrl(value: string): string | undefined {
-  const candidate = value.trim();
-  if (!candidate) return undefined;
-  try {
-    const url = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
-    return ["http:", "https:"].includes(url.protocol) ? url.toString() : undefined;
-  } catch { return undefined; }
-}
 
 function browserTabLabel(value: string): string {
   try {
@@ -113,19 +105,19 @@ export function BrowserPage() {
   }, [activeTabId]);
 
   const navigateTo = async (value: string) => {
-    const next = normalizeUrl(value);
+    const next = addressToUrl(value);
     if (!next || !activeTab) return;
     updateTab(activeTab.id, (tab) => ({ ...tab, url: next, loading: true, error: undefined }));
     await sessions.current.get(activeTab.id)?.command("browser_navigate", { url: next });
   };
 
-  const evaluate = (script: string) => {
+  const act = (action: "back" | "forward" | "reload") => {
     if (!activeTab) return;
-    void sessions.current.get(activeTab.id)?.command("browser_eval", { script });
+    void sessions.current.get(activeTab.id)?.command("browser_action", { action });
   };
 
   const openExternal = async () => {
-    const url = normalizeUrl(address);
+    const url = addressToUrl(address);
     if (!url) return;
     try {
       if (hasDesktopBridge()) await openUrl(url);
@@ -167,9 +159,9 @@ export function BrowserPage() {
       </div>
       <form className="browser-page-toolbar" onSubmit={(event) => { event.preventDefault(); void navigateTo(address); }}>
         <div className="browser-page-controls">
-          <button type="button" onClick={() => evaluate("history.back()")} disabled={!activeTab || activeTab.loading || !!activeTab.error} aria-label="后退"><ArrowLeft size={15} /></button>
-          <button type="button" onClick={() => evaluate("history.forward()")} disabled={!activeTab || activeTab.loading || !!activeTab.error} aria-label="前进"><ArrowRight size={15} /></button>
-          <button type="button" onClick={() => evaluate("location.reload()")} disabled={!activeTab || activeTab.loading || !!activeTab.error} aria-label="刷新"><RefreshCw size={14} /></button>
+          <button type="button" onClick={() => act("back")} disabled={!activeTab || activeTab.loading || !!activeTab.error} aria-label="后退"><ArrowLeft size={15} /></button>
+          <button type="button" onClick={() => act("forward")} disabled={!activeTab || activeTab.loading || !!activeTab.error} aria-label="前进"><ArrowRight size={15} /></button>
+          <button type="button" onClick={() => act("reload")} disabled={!activeTab || activeTab.loading || !!activeTab.error} aria-label="刷新"><RefreshCw size={14} /></button>
         </div>
         <input className="browser-page-address-input" value={address} onChange={(event) => setAddress(event.target.value)} aria-label={locale === "en" ? "Address" : "网址"} />
         <button type="button" className="browser-page-close" aria-label={locale === "en" ? "Close browser" : "关闭浏览器"} title={locale === "en" ? "Close browser" : "关闭浏览器"} onClick={() => void navigate({ to: "/" })}><X size={15} /></button>

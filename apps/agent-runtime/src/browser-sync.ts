@@ -3,13 +3,19 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
-import { isEmbeddedOnlySite, isSecureServiceUrl, type BrowserSyncStatus } from "@qone/protocol";
+import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isEmbeddedOnlySite, isSecureServiceUrl, type BrowserDownload, type BrowserSyncStatus } from "@qone/protocol";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { ffmpegExecutable, ytDlpExecutable } from "./reach-channels.js";
 import { findSite, siteMatchesHost } from "@qone/protocol";
-import { browserScreenshotResult, browserVisualOutput } from "./web-image.js";
+import { browserScreenshotResult, browserVisualOutput, MAX_WEB_IMAGE_BYTES } from "./web-image.js";
 import { currentBrowserSessionId, withBrowserSessionId, type AppOpenCliBridge } from "./app-opencli-bridge.js";
+import { pinPageScript, scrollAreaScript, scrollScript, type ScrollAreaView, type ScrollDirection } from "./browser-page-scripts.js";
+import { OpenCliWorkerPool } from "./opencli-worker.js";
+import { decodePng, encodePng } from "./png-strips.js";
+import { compactBrowserState } from "./shell-output-filter.js";
 
 // Source directory in development; the bundle's own directory (binaries) when packaged.
 const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -18,13 +24,29 @@ const SESSION = "qone";
 const COMMAND_TIMEOUT = 90_000;
 const BROWSER_WAIT_MAX_SECONDS = 60;
 
-type CommandResult = { stdout: string; stderr: string; viewportOnly?: boolean };
+/** Models scale taller images down until text is unreadable. */
+const MAX_INLINE_IMAGE_HEIGHT = 8_000;
+/** CSS pixels. The joined picture is held in memory uncompressed, at up to twice this many rows. */
+const MAX_LONG_PAGE = 20_000;
+
+type CommandResult = { stdout: string; stderr: string; saved?: { path: string; width: number; height: number; complete: boolean } };
+type ScreenshotOptions = { target?: string; annotate?: boolean; long?: boolean; screens?: number };
+/** One conversation's place in the browser: its own command queue and the page it is driving. */
+type BrowserTask = {
+  sessionId?: string;
+  pending: Promise<unknown>;
+  operations: AbortController;
+  page?: { requestId: string; url?: string };
+};
 
 function screenshotResult(shot: CommandResult, markdown?: string) {
-  const note = shot.viewportOnly
-    ? [markdown, "Full-page capture failed. This screenshot shows only the visible viewport."].filter(Boolean).join("\n")
-    : markdown;
-  return browserScreenshotResult(shot.stdout, note);
+  if (shot.saved) {
+    const { path: file, width, height, complete } = shot.saved;
+    const note = [markdown, `Long screenshot, ${width}x${height} px${complete ? "" : ", more content remains"}, saved to ${file}. Send this file when the user wants the screenshot; use qone_browser_extract to read long text.`].filter(Boolean).join("\n");
+    if (shot.stdout) return browserScreenshotResult(shot.stdout, note);
+    return { content: [{ type: "text" as const, text: note }], structuredContent: note, details: {} };
+  }
+  return browserScreenshotResult(shot.stdout, markdown);
 }
 
 export type EmbeddedOpenCliRunner = (
@@ -38,7 +60,17 @@ export type EmbeddedOpenCliRunner = (
 /** OpenCLI follows sysexits.h; 69 (EX_UNAVAILABLE) means the built-in browser target is unavailable. */
 
 export class OpenCliError extends Error {
-  constructor(message: string, readonly exitCode: number | null) { super(message); }
+  constructor(message: string, readonly exitCode: number | null, readonly stdout = "") { super(message); }
+}
+
+/** OpenCLI's hints name its own CLI and leave the matching candidates on stdout; the model needs Qone's tool names and the candidates. */
+export function browserCommandError(error: OpenCliError): OpenCliError {
+  let candidates = "";
+  try {
+    const detail = (JSON.parse(error.stdout) as { error?: { candidates?: unknown[] } }).error;
+    if (detail?.candidates?.length && !error.message.includes('"candidates"')) candidates = `\nCandidates: ${JSON.stringify(detail.candidates)}`;
+  } catch { /* No structured detail. */ }
+  return new OpenCliError(`${error.message.replace(/`?\b(?:opencli )?browser (state|find|type|fill|click|open)\b(?: --css)?`?/g, "qone_browser_$1")}${candidates}`, error.exitCode, error.stdout);
 }
 
 type OpenCliArgument = {
@@ -85,25 +117,37 @@ export function runOpenCli(args: string[], timeout = COMMAND_TIMEOUT, signal?: A
   return runOpenCliProcess(args, timeout, signal, extraEnv);
 }
 
-function runOpenCliProcess(args: string[], timeout: number, signal?: AbortSignal, extraEnv?: Record<string, string | undefined>): Promise<CommandResult> {
+function openCliLaunch(args: string[], extraEnv?: Record<string, string | undefined>) {
   const launch = bundledOpenCli(args);
   if (!launch) throw new Error("Bundled OpenCLI is unavailable; refusing to start an unbound external browser");
   const toolDirectories = [...new Set([ytDlpExecutable(), ffmpegExecutable()].filter((value): value is string => Boolean(value)).map((value) => path.dirname(value)))];
+  // CI skips OpenCLI's blocking update check.
+  return { ...launch, env: { ...process.env, ...extraEnv, ...launch.env, NO_COLOR: "1", CI: "1", PATH: [...toolDirectories, process.env.PATH].filter(Boolean).join(path.delimiter) } };
+}
+
+function openCliResult(code: number | null, stdout: string, stderr: string): CommandResult {
+  if (code === 0) return { stdout: stdout.trim(), stderr: stderr.trim() };
+  throw new OpenCliError((stderr || stdout || runtimeText("browser-sync.opencli_exit_code", { p0: code })).trim(), code, stdout);
+}
+
+const operationTimedOut = () => runtimeError("browser-sync.opencli_operation_timed_out", {});
+
+function runOpenCliProcess(args: string[], timeout: number, signal?: AbortSignal, extraEnv?: Record<string, string | undefined>): Promise<CommandResult> {
+  const launch = openCliLaunch(args, extraEnv);
   return new Promise((resolve, reject) => {
     const child = spawn(launch.command, launch.args, {
-      cwd: process.cwd(), env: { ...process.env, ...extraEnv, ...launch.env, NO_COLOR: "1", PATH: [...toolDirectories, process.env.PATH].filter(Boolean).join(path.delimiter) }, windowsHide: true, signal,
+      cwd: process.cwd(), env: launch.env, windowsHide: true, signal,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
-    const timer = timeout > 0 ? setTimeout(() => { child.kill(); reject(runtimeError("browser-sync.opencli_operation_timed_out", {})); }, timeout) : undefined;
+    const timer = timeout > 0 ? setTimeout(() => { child.kill(); reject(operationTimedOut()); }, timeout) : undefined;
     child.stdout.on("data", (chunk) => { stdout += String(chunk); });
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     child.once("error", (error) => { if (timer) clearTimeout(timer); reject(error); });
     child.once("close", (code) => {
       if (timer) clearTimeout(timer);
-      if (code === 0) resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
-      else reject(new OpenCliError((stderr || stdout || runtimeText("browser-sync.opencli_exit_code", { p0: code })).trim(), code));
+      try { resolve(openCliResult(code, stdout, stderr)); } catch (error) { reject(error); }
     });
   });
 }
@@ -113,6 +157,22 @@ export function normalizeBrowserWaitValue(kind: string, value: string): string {
   const seconds = Number(value.trim());
   if (!Number.isFinite(seconds) || seconds < 0) throw new Error("Browser time waits must be a non-negative number of seconds");
   return String(Math.min(Math.floor(seconds), BROWSER_WAIT_MAX_SECONDS));
+}
+
+/** Positional values follow `--`, so text such as "-5" is not read as an option. */
+function pageCommand(name: string, positionals: (string | undefined)[], options: Record<string, string | number | undefined> = {}): string[] {
+  const flags = Object.entries(options).flatMap(([key, value]) => value === undefined || value === "" ? [] : [`--${key}=${value}`]);
+  const values = positionals.filter((value): value is string => value !== undefined);
+  return [name, ...flags, ...(values.length ? ["--", ...values] : [])];
+}
+
+/** The JSON envelope escapes every line break; hand the model plain Markdown and say how to read on. */
+export function formatExtractedPage(stdout: string): string {
+  let page: { url?: string; title?: string; total_chars?: number; end?: number; next_start_char?: number | null; content?: unknown };
+  try { page = JSON.parse(stdout); } catch { return stdout; }
+  if (typeof page?.content !== "string") return stdout;
+  const more = page.next_start_char ? `\n\n[Showing up to character ${page.end} of ${page.total_chars}. Continue with start=${page.next_start_char}.]` : "";
+  return `URL: ${page.url ?? ""}\nTitle: ${page.title ?? ""}\n\n${page.content}${more}`;
 }
 
 export function bundledOpenCli(args: string[]): { command: string; args: string[]; env: Record<string, string> } | undefined {
@@ -158,7 +218,9 @@ async function runEmbeddedOpenCli(
 }
 
 function result(value: CommandResult): { content: [{ type: "text"; text: string }] } {
-  const text = value.stdout || value.stderr || runtimeText("browser-sync.done");
+  // Dialogs the page opened during the command were answered automatically; the model has to know how.
+  const dialogs = value.stdout ? value.stderr.split("\n").filter((line) => line.startsWith("[dialog]")) : [];
+  const text = [value.stdout || value.stderr || runtimeText("browser-sync.done"), ...dialogs].join("\n");
   return { content: [{ type: "text", text: text.length > MAX_TOOL_OUTPUT ? runtimeText("browser-sync.output_truncated", { p0: text.slice(0, MAX_TOOL_OUTPUT) }) : text }] };
 }
 
@@ -273,9 +335,11 @@ export function compactOpenCliCatalog(commands: OpenCliCommand[], site?: string,
 
 export class BrowserSyncService {
   private statusValue: BrowserSyncStatus;
-  private pending: Promise<unknown> = Promise.resolve();
-  private operations = new AbortController();
-  private embeddedBrowser?: { requestId: string; url?: string; sessionId?: string };
+  /** Conversations drive separate pages, so one that waits or closes its page must not hold up or cancel another. */
+  private readonly tasks = new Map<string | undefined, BrowserTask>();
+  /** Downloads a wait has already returned. Outlives the tasks: pages keep their download list across turns. */
+  private readonly reportedDownloads = new Set<string>();
+  private readonly workers = new OpenCliWorkerPool(() => openCliLaunch(["serve"]));
   private openCliCatalog?: { loadedAt: number; commands: OpenCliCommand[] };
   private openCliCatalogPromise?: Promise<OpenCliCommand[]>;
 
@@ -288,16 +352,36 @@ export class BrowserSyncService {
 
   tools(): ToolDefinition[] {
     const tabId = Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to target a specific built-in browser tab; defaults to the active tab." }));
+    const element = Type.String({ description: "Ref number from qone_browser_state or qone_browser_find, or a CSS selector." });
+    const locator = {
+      target: Type.Optional(element),
+      text: Type.Optional(Type.String({ description: "Instead of target: visible text the element contains. Must match exactly one element." })),
+      role: Type.Optional(Type.String({ description: "Instead of target: semantic role such as button, link or textbox." })),
+      name: Type.Optional(Type.String({ description: "Instead of target: accessible name the element contains." })),
+      nth: Type.Optional(Type.Integer({ minimum: 0, description: "0-based match to use when a CSS target matches several elements." })),
+    };
+    const action = {
+      returnState: Type.Optional(Type.Boolean({ description: "Also wait for the page to settle and return its new state, saving separate wait and state calls." })),
+      dialog: Type.Optional(Type.Union([Type.Literal("accept"), Type.Literal("dismiss")], { description: "Answer for a confirm() or prompt() this action opens. Default dismiss." })),
+      tabId,
+    };
     return [
       this.openCliDiscoverTool(),
       this.openCliRunTool(),
       this.browserCommand("qone_browser_state", "Read the current page state from Qone's built-in browser. Defaults to the active tab; pass tabId from qone_browser_tabs to inspect another tab.", Type.Object({ tabId }), () => ["state"]),
-      this.browserCommand("qone_browser_open", "Open the exact URL in Qone's built-in browser when direct fetch is unavailable or insufficient, or the task requires rendered state or interaction.", Type.Object({ url: Type.String(), tabId }), (value) => ["open", value.url]),
-      this.browserCommand("qone_browser_click", "Click a visible element in Qone's built-in browser. Use the target from qone_browser_state.", Type.Object({ target: Type.String(), tabId }), (value) => ["click", value.target]),
-      this.browserCommand("qone_browser_fill", "Replace the value of an input in Qone's built-in browser.", Type.Object({ target: Type.String(), text: Type.String(), tabId }), (value) => ["fill", value.target, value.text]),
-      this.browserCommand("qone_browser_type", "Type text into an element in Qone's built-in browser.", Type.Object({ target: Type.String(), text: Type.String(), tabId }), (value) => ["type", value.target, value.text]),
-      this.browserCommand("qone_browser_keys", "Press a keyboard key in Qone's built-in browser.", Type.Object({ key: Type.String(), tabId }), (value) => ["keys", value.key]),
-      this.browserCommand("qone_browser_wait", "Wait for a browser condition such as text, selector, time, or network response. For kind=time, value is seconds and is capped at 60.", Type.Object({ kind: Type.Union([Type.Literal("selector"), Type.Literal("text"), Type.Literal("time"), Type.Literal("xhr"), Type.Literal("download")]), value: Type.String(), tabId }), (value) => ["wait", value.kind, normalizeBrowserWaitValue(value.kind, value.value)]),
+      this.browserCommand("qone_browser_open", "Open the exact URL in Qone's built-in browser when direct fetch is unavailable or insufficient, or the task requires rendered state or interaction.", Type.Object({ url: Type.String(), ...action }), (value) => ["open", value.url]),
+      this.browserCommand("qone_browser_click", "Click a visible element in Qone's built-in browser. Pass target, or locate it by text, role or name; text stays valid when a re-rendered page has invalidated refs.", Type.Object({ ...locator, ...action }), ({ target, nth, text, role, name }) => pageCommand("click", [target], { nth, text, role, name })),
+      this.browserCommand("qone_browser_hover", "Move the mouse over an element in Qone's built-in browser to open hover menus and tooltips.", Type.Object({ ...locator, ...action }), ({ target, nth, text, role, name }) => pageCommand("hover", [target], { nth, text, role, name })),
+      this.browserCommand("qone_browser_fill", "Replace the value of an input in Qone's built-in browser.", Type.Object({ target: element, text: Type.String(), ...action }), (value) => pageCommand("fill", [value.target, value.text])),
+      this.browserCommand("qone_browser_type", "Click an element in Qone's built-in browser and type text into it.", Type.Object({ target: element, text: Type.String(), ...action }), (value) => pageCommand("type", [value.target, value.text])),
+      this.browserCommand("qone_browser_select", "Choose an option of a <select> dropdown in Qone's built-in browser by its text or value.", Type.Object({ target: element, option: Type.String(), ...action }), (value) => pageCommand("select", [value.target, value.option])),
+      this.browserCommand("qone_browser_upload", "Attach local files to a file input in Qone's built-in browser. This hands the files to the website.", Type.Object({ target: element, files: Type.Array(Type.String({ description: "Absolute local path" }), { minItems: 1 }), ...action }), (value) => pageCommand("upload", [value.target, ...value.files])),
+      this.browserCommand("qone_browser_keys", "Press a key or chord in Qone's built-in browser, for example Enter, Escape, Tab, PageDown, ArrowDown or Control+a. The focused element receives it.", Type.Object({ key: Type.String(), ...action }), (value) => pageCommand("keys", [value.key])),
+      this.browserCommand("qone_browser_back", "Go back one page in the history of Qone's built-in browser.", Type.Object(action), () => ["back"]),
+      this.browserScrollTool(element, action),
+      this.browserCommand("qone_browser_find", "Find elements in Qone's built-in browser by CSS selector, visible text, role or accessible name. Returns refs for the other browser tools; much smaller than the full page state.", Type.Object({ css: Type.Optional(Type.String()), text: locator.text, role: locator.role, name: locator.name, limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), tabId }), ({ css, text, role, name, limit }) => pageCommand("find", [], { css, text, role, name, limit })),
+      this.browserCommand("qone_browser_eval", "Run JavaScript in the page of Qone's built-in browser and return its JSON-serializable result; promises are awaited. Use it for structured reads such as tables, lists and attributes.", Type.Object({ script: Type.String({ description: "An expression, for example [...document.querySelectorAll('tr')].map(row => row.innerText)" }), tabId }), (value) => pageCommand("eval", [value.script])),
+      this.browserWaitTool(tabId),
       // OpenCLI 的 `get text` 必须带元素 target，不能读整页；整页正文统一走 qone_browser_extract。
       this.browserCommand("qone_browser_get", "Read the current page URL or title from Qone's built-in browser. Use qone_browser_extract for page text.", Type.Object({ property: Type.Union([Type.Literal("url"), Type.Literal("title")]), tabId }), (value) => ["get", value.property]),
       this.browserExtractTool(),
@@ -348,7 +432,7 @@ export class BrowserSyncService {
       }),
       execute: async (_id: string, value: { site: string; command: string; args?: string[]; format?: OpenCliFormat; window?: "foreground" | "background"; siteSession?: "ephemeral" | "persistent"; keepTab?: boolean; profile?: string }, signal?: AbortSignal) => {
         const args = buildOpenCliCommandArgs(value);
-        try { return result(await this.exclusive(owner => this.runOpenCliAdapter(value.site, args, owner), signal)) as never; }
+        try { return result(await this.exclusive((owner) => this.runOpenCliAdapter(value.site, args, owner), signal)) as never; }
         catch (error) { return (loginRequiredResult(error, value.site) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
@@ -373,8 +457,49 @@ export class BrowserSyncService {
     return {
       name, label: `OpenCLI · ${name.replace("qone_browser_", "")}`, description, parameters,
       execute: async (_id: string, value: any, signal?: AbortSignal) => {
-        try { return result(await this.runBrowserCommand(args(value), signal, value?.tabId)) as never; }
+        try { return result(await this.runBrowserCommand(args(value), signal, value?.tabId, value)) as never; }
         catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
+      },
+    } as ToolDefinition;
+  }
+
+  private browserScrollTool(element: ReturnType<typeof Type.String>, action: Record<string, any>): ToolDefinition {
+    const directions = (["up", "down", "left", "right", "top", "bottom"] as const).map((value) => Type.Literal(value));
+    return {
+      name: "qone_browser_scroll",
+      label: "OpenCLI · scroll",
+      description: "Scroll Qone's built-in browser and wait for lazily loaded content. Without target it scrolls the page or its main scroll area; with target it scrolls the list, chat or panel containing that element; target without direction brings the element into view. The result reports the pixels moved and what remains before and after; moved 0 means that end is reached.",
+      parameters: Type.Object({
+        direction: Type.Optional(Type.Union(directions)),
+        target: Type.Optional(element),
+        amount: Type.Optional(Type.Integer({ minimum: 1, description: "Pixels; defaults to most of one screen." })),
+        ...action,
+      }),
+      execute: async (_id: string, value: { direction?: ScrollDirection; target?: string; amount?: number; returnState?: boolean; tabId?: string }, signal?: AbortSignal) => {
+        if (!value.direction && !value.target) throw new Error("Pass direction, target, or both");
+        try {
+          const output = await this.runBrowserCommand(pageCommand("eval", [scrollScript(value)]), signal, value.tabId, value);
+          const failure = /^\{\s*"error": (".*")/.exec(output.stdout);
+          if (failure) throw new Error(JSON.parse(failure[1]!));
+          return result(output) as never;
+        } catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
+      },
+    } as ToolDefinition;
+  }
+
+  private browserWaitTool(tabId: any): ToolDefinition {
+    const kinds = (["selector", "text", "time", "xhr", "download"] as const).map((value) => Type.Literal(value));
+    return {
+      name: "qone_browser_wait",
+      label: "OpenCLI · wait",
+      description: "Wait for a browser condition such as text, selector, time, network response, or download. For kind=time, value is seconds, capped at 60, and returns early once the page stops changing. For kind=download, value is part of the file name (empty for any) and the result has the saved path.",
+      parameters: Type.Object({ kind: Type.Union(kinds), value: Type.String(), timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: BROWSER_WAIT_MAX_SECONDS, description: "Seconds to wait for anything but time. Default 10, download 60." })), tabId }),
+      execute: async (_id: string, value: { kind: string; value: string; timeout?: number; tabId?: string }, signal?: AbortSignal) => {
+        try {
+          if (value.kind === "download") return result(await this.waitForDownload(value.value, value.timeout ?? BROWSER_WAIT_MAX_SECONDS, signal, value.tabId)) as never;
+          const args = pageCommand("wait", [value.kind, normalizeBrowserWaitValue(value.kind, value.value)], { timeout: value.timeout && value.timeout * 1000 });
+          return result(await this.runBrowserCommand(args, signal, value.tabId)) as never;
+        } catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
   }
@@ -383,11 +508,17 @@ export class BrowserSyncService {
     return {
       name: "qone_browser_screenshot",
       label: "OpenCLI · screenshot",
-      description: "Capture the full page of Qone's built-in browser as PNG; in codemode use image(await tools.qone_browser_screenshot({})). Use only for visual inspection.",
+      description: "Capture the visible part of the page in Qone's built-in browser as PNG, one element with target, for example an image in a chat, or the full page or chat history with long; in codemode use image(await tools.qone_browser_screenshot({})). Use only for visual inspection.",
       outputSchema: browserVisualOutput,
-      parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to capture a specific tab." })) }),
-      execute: async (_id, value: { tabId?: string }, signal) => {
-        try { return screenshotResult(await this.runBrowserCommand(["screenshot"], signal, value?.tabId)); }
+      parameters: Type.Object({
+        target: Type.Optional(Type.String({ description: "Capture only this element: ref number or CSS selector. Shows its visible part when it is larger than the page area." })),
+        annotate: Type.Optional(Type.Boolean({ description: "Capture the viewport with ref numbers drawn on the elements, ready for click." })),
+        long: Type.Optional(Type.Boolean({ description: "Long screenshot saved as one PNG file: the whole page from top to bottom with its lazy images, or, where a chat or list scrolls inside the page (target picks which), that area joined screen by screen from its current position to its end, or upwards when it is at the end." })),
+        screens: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "With long: most screens to join in an inner scroll area. Default 10." })),
+        tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to capture a specific tab." })),
+      }),
+      execute: async (_id, value: ScreenshotOptions & { tabId?: string }, signal) => {
+        try { return screenshotResult(await this.runBrowserCommand(["screenshot"], signal, value?.tabId, value)); }
         catch (error) { return (loginRequiredResult(error, this.browserSite()) ?? Promise.reject(error)) as never; }
       },
     } as ToolDefinition;
@@ -400,13 +531,15 @@ export class BrowserSyncService {
       description: "Extract readable Markdown from Qone's built-in browser; in codemode an included screenshot is shown with image(page) and page.note holds the Markdown. Without a screenshot the result is text. Open the URL first or pass tabId from qone_browser_tabs.",
       outputSchema: browserVisualOutput,
       parameters: Type.Object({
-        includeScreenshot: Type.Optional(Type.Boolean({ description: "Capture a full-page screenshot only when visual inspection is required" })),
+        includeScreenshot: Type.Optional(Type.Boolean({ description: "Also capture the visible part of the page; only when visual inspection is required" })),
+        selector: Type.Optional(Type.String({ description: "CSS selector to extract only one part of the page." })),
+        start: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset to continue a long page from, as given by the previous result." })),
         tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to extract a specific tab." })),
       }),
-      execute: async (_id, value: { includeScreenshot?: boolean; tabId?: string }, signal) => {
+      execute: async (_id, value: { includeScreenshot?: boolean; selector?: string; start?: number; tabId?: string }, signal) => {
         try {
-          const { extracted, screenshot } = await this.runBrowserExtraction(value.includeScreenshot === true, signal, value.tabId);
-          const { content } = result(extracted);
+          const { extracted, screenshot } = await this.runBrowserExtraction(value, signal);
+          const { content } = result({ ...extracted, stdout: formatExtractedPage(extracted.stdout) });
           const markdown = content[0].text;
           if (!screenshot) return { content, structuredContent: markdown, details: {} };
           try {
@@ -452,21 +585,28 @@ export class BrowserSyncService {
       label: "OpenCLI · close",
       description: "Close the current (or specified tabId) Qone built-in browser page and release its task session.",
       parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: "Optional tab id from qone_browser_tabs to close a specific tab." })) }),
-      execute: async (_id, value: { tabId?: string }) => {
-        await this.release(true, undefined, value?.tabId);
+      execute: async (_id, value: { tabId?: string }, signal) => {
+        await this.closePage(value?.tabId, signal);
         return result({ stdout: runtimeText("browser-sync.built_in_browser_page_closed"), stderr: "" }) as never;
       },
     } as ToolDefinition;
   }
 
-  private exclusive<T>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const owner = signal ? AbortSignal.any([signal, this.operations.signal]) : this.operations.signal;
+  private task(): BrowserTask {
     const sessionId = currentBrowserSessionId();
-    const next = this.pending.then(() => {
+    let task = this.tasks.get(sessionId);
+    if (!task) this.tasks.set(sessionId, task = { sessionId, pending: Promise.resolve(), operations: new AbortController() });
+    return task;
+  }
+
+  private exclusive<T>(work: (signal: AbortSignal, task: BrowserTask) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const task = this.task();
+    const owner = signal ? AbortSignal.any([signal, task.operations.signal]) : task.operations.signal;
+    const next = task.pending.then(() => {
       owner.throwIfAborted();
-      return withBrowserSessionId(sessionId, () => work(owner));
+      return withBrowserSessionId(task.sessionId, () => work(owner, task));
     });
-    this.pending = next.catch(() => undefined);
+    task.pending = next.catch(() => undefined);
     return next;
   }
 
@@ -490,22 +630,30 @@ export class BrowserSyncService {
     return url;
   }
 
-  async release(close = false, sessionId?: string, tabId?: string): Promise<void> {
-    if (sessionId) {
-      if (this.embeddedBrowser?.sessionId !== sessionId) return;
-      const browser = this.embeddedBrowser;
-      this.embeddedBrowser = undefined;
-      this.appOpenCliBridge?.release(browser.requestId, close, tabId);
-      return;
+  /** With a session id, lets go of the page that conversation was driving; without one, stops every conversation's browser work. */
+  async release(close = false, sessionId?: string): Promise<void> {
+    if (sessionId) return this.releasePage(this.tasks.get(sessionId), close);
+    for (const task of this.tasks.values()) {
+      task.operations.abort();
+      this.releasePage(task, close);
     }
-    this.operations.abort();
-    this.operations = new AbortController();
-    this.pending = Promise.resolve();
-    const browser = this.embeddedBrowser;
-    this.embeddedBrowser = undefined;
-    if (browser) this.appOpenCliBridge?.release(browser.requestId, close, tabId);
-    else if (tabId) this.appOpenCliBridge?.release(crypto.randomUUID(), close, tabId);
+    this.tasks.clear();
     this.update({ phase: "ready", targetConnected: false, lastError: undefined, errorCode: undefined });
+  }
+
+  private releasePage(task: BrowserTask | undefined, close: boolean, tabId?: string): void {
+    const page = task?.page;
+    if (task) task.page = undefined;
+    if (page || tabId) this.appOpenCliBridge?.release(page?.requestId ?? crypto.randomUUID(), close, tabId);
+  }
+
+  private async closePage(tabId?: string, signal?: AbortSignal): Promise<void> {
+    const task = this.task();
+    // The page handle ends with each turn; without it the active tab is the current page.
+    const target = tabId ?? (task.page ? undefined : (await this.appOpenCliBridge?.listTabs(signal))?.find((tab) => tab.active)?.id);
+    task.operations.abort();
+    this.tasks.delete(task.sessionId);
+    this.releasePage(task, true, target);
   }
 
   private async connectInner(): Promise<BrowserSyncStatus> {
@@ -515,24 +663,56 @@ export class BrowserSyncService {
     return this.status();
   }
 
-  private runBrowserCommand(args: string[], signal?: AbortSignal, tabId?: string): Promise<CommandResult> {
-    return this.exclusive(async owner => {
+  private runBrowserCommand(args: string[], signal?: AbortSignal, tabId?: string, options: ScreenshotOptions & { returnState?: boolean; dialog?: "accept" | "dismiss" } = {}): Promise<CommandResult> {
+    return this.exclusive(async (owner, task) => {
       const url = args[0] === "open" ? args[1] : undefined;
       if (args[0] === "open" && (!url || !/^https?:\/\//i.test(url) || !URL.canParse(url))) {
         throw new Error("Browser navigation requires an HTTP or HTTPS URL");
       }
       if (!this.statusValue.targetConnected) await this.connectInner();
-      return this.runEmbeddedBrowser(args, owner, url, tabId);
+      const done = args[0] === "screenshot"
+        ? await this.captureScreenshot(task, owner, tabId, options)
+        : await this.runEmbeddedBrowser(task, args, owner, { url, tabId, env: { QONE_DIALOG: options.dialog } });
+      if (!options.returnState) return done;
+      // The action already happened: a failed state read must not make the model repeat it.
+      try {
+        // open has already waited for the page to settle.
+        if (!url) await this.runEmbeddedBrowser(task, ["wait", "time", "2"], owner, { tabId });
+        const state = await this.runEmbeddedBrowser(task, ["state"], owner, { tabId });
+        return { ...done, stdout: `${done.stdout}\n\n${compactBrowserState(state.stdout) ?? state.stdout}` };
+      } catch (error) {
+        owner.throwIfAborted();
+        return { ...done, stdout: `${done.stdout}\n\nThe action ran, but the new page state is unavailable: ${String(error)}` };
+      }
     }, signal);
   }
 
-  private runBrowserExtraction(includeScreenshot = false, signal?: AbortSignal, tabId?: string): Promise<{ extracted: CommandResult; screenshot?: CommandResult }> {
-    return this.exclusive(async owner => {
+  private waitForDownload(name: string, seconds: number, signal?: AbortSignal, tabId?: string): Promise<CommandResult> {
+    return this.exclusive(async (owner, task) => {
+      const deadline = Date.now() + seconds * 1000;
+      const key = (item: BrowserDownload) => `${item.startedAt} ${item.path}`;
+      for (;;) {
+        const { downloads = [] } = await this.preparePage(task, owner, { tabId });
+        const found = downloads.filter((item) => item.file.toLowerCase().includes(name.trim().toLowerCase()) && !this.reportedDownloads.has(key(item))).at(-1);
+        if (found && found.state !== "progressing") {
+          this.reportedDownloads.add(key(found));
+          if (found.state === "failed") throw new Error(`Download failed: ${found.file}`);
+          return { stdout: JSON.stringify(found, null, 2), stderr: "" };
+        }
+        if (Date.now() >= deadline) throw new Error(found ? `Still downloading ${found.file} after ${seconds}s; wait again` : `No download matching "${name}" started within ${seconds}s`);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }, signal);
+  }
+
+  private runBrowserExtraction(value: { includeScreenshot?: boolean; selector?: string; start?: number; tabId?: string }, signal?: AbortSignal): Promise<{ extracted: CommandResult; screenshot?: CommandResult }> {
+    return this.exclusive(async (owner, task) => {
       if (!this.statusValue.targetConnected) await this.connectInner();
-      const extracted = await this.runEmbeddedBrowser(["extract"], owner, undefined, tabId);
-      if (!includeScreenshot) return { extracted };
+      const { tabId } = value;
+      const extracted = await this.runEmbeddedBrowser(task, pageCommand("extract", [], { selector: value.selector, start: value.start }), owner, { tabId });
+      if (value.includeScreenshot !== true) return { extracted };
       try {
-        return { extracted, screenshot: await this.runEmbeddedBrowser(["screenshot"], owner, undefined, tabId) };
+        return { extracted, screenshot: await this.captureScreenshot(task, owner, tabId) };
       } catch {
         owner.throwIfAborted();
         return { extracted };
@@ -541,13 +721,12 @@ export class BrowserSyncService {
   }
 
   private runTwitterCommand(args: string[], signal?: AbortSignal): Promise<CommandResult> {
-    return this.exclusive(owner => this.runOpenCliAdapter("twitter", [...args, "--format", "json"], owner), signal);
+    return this.exclusive((owner) => this.runOpenCliAdapter("twitter", [...args, "--format", "json"], owner), signal);
   }
 
-  private browserSite(): string | undefined {
-    const browser = this.embeddedBrowser;
-    if (browser?.sessionId !== currentBrowserSessionId() || !browser?.url) return undefined;
-    try { return new URL(browser.url).hostname; }
+  private browserSite(task = this.tasks.get(currentBrowserSessionId())): string | undefined {
+    if (!task?.page?.url) return undefined;
+    try { return new URL(task.page.url).hostname; }
     catch { return undefined; }
   }
 
@@ -562,42 +741,100 @@ export class BrowserSyncService {
     return runEmbeddedOpenCli(this.appOpenCliBridge, site, args, target, COMMAND_TIMEOUT, signal, allowBrowserPages);
   }
 
-  private async runEmbeddedBrowser(args: string[], signal: AbortSignal, url?: string, tabId?: string): Promise<CommandResult> {
+  private async preparePage(task: BrowserTask, signal: AbortSignal, { url, tabId, repaint }: { url?: string; tabId?: string; repaint?: true }) {
     if (!this.appOpenCliBridge) throw new Error("Built-in browser bridge is unavailable");
     signal.throwIfAborted();
-    const sessionId = currentBrowserSessionId();
-    const reuseRequestId = this.embeddedBrowser && this.embeddedBrowser.sessionId === sessionId
-      ? this.embeddedBrowser.requestId
-      : undefined;
-    if (this.embeddedBrowser && !reuseRequestId) {
-      // 切换到不同会话时释放旧句柄，避免跨会话复用同一个页面视图。
-      this.appOpenCliBridge.release(this.embeddedBrowser.requestId);
-      this.embeddedBrowser = undefined;
-    }
+    const reuseRequestId = task.page?.requestId;
     // 只有显式打开才带目标 URL，其余操作默认复用当前活跃标签，或按 tabId 定位指定标签。
-    const prepared = await this.appOpenCliBridge.prepare("browser", url, signal, reuseRequestId, tabId);
+    const prepared = await this.appOpenCliBridge.prepare("browser", url, signal, reuseRequestId, tabId, repaint);
     if (signal.aborted) {
       if (!reuseRequestId) this.appOpenCliBridge.release(prepared.requestId);
       signal.throwIfAborted();
     }
-    this.embeddedBrowser = {
-      requestId: reuseRequestId ?? prepared.requestId,
-      url: prepared.url ?? url,
-      sessionId,
-    };
+    task.page = { requestId: reuseRequestId ?? prepared.requestId, url: prepared.url ?? url };
     // 上一步操作让页面发起了通行密钥登录（已被内置浏览器拒绝），继续操作只会白等，直接报需要登录。
     if (prepared.loginRequired === "passkey") throw new OpenCliError("The page asked for a passkey sign-in. Qone's built-in browser cannot use passkeys, so the request was rejected; the user has to sign in on this page with another method.", 77);
-    const env = { OPENCLI_CDP_ENDPOINT: prepared.endpoint, OPENCLI_CDP_TARGET: this.browserSite() };
-    const run = (...options: string[]) => runOpenCli(["browser", SESSION, ...args, ...options], COMMAND_TIMEOUT, signal, env, true);
-    if (args[0] !== "screenshot") return run();
+    return prepared;
+  }
+
+  private async runEmbeddedBrowser(task: BrowserTask, args: string[], signal: AbortSignal, options: { url?: string; tabId?: string; env?: Record<string, string | undefined> } = {}): Promise<CommandResult> {
+    const prepared = await this.preparePage(task, signal, options);
+    return this.runOnPage(prepared.endpoint, task, args, signal, options.env);
+  }
+
+  private async runOnPage(endpoint: string, task: BrowserTask, args: string[], signal: AbortSignal, env?: Record<string, string | undefined>): Promise<CommandResult> {
     try {
-      return await run("--full-page");
+      const { code, stdout, stderr } = await this.workers.run(["browser", SESSION, ...args], { ...env, OPENCLI_CDP_ENDPOINT: endpoint, OPENCLI_CDP_TARGET: this.browserSite(task) }, COMMAND_TIMEOUT, signal, operationTimedOut);
+      return openCliResult(code, stdout, stderr);
     } catch (error) {
-      // Chromium 可能无法计算整页裁剪范围。仅对 OpenCLI 普通命令错误在原端点重试，不重选标签。
-      signal.throwIfAborted();
-      if (!(error instanceof OpenCliError) || error.exitCode !== 1) throw error;
-      return { ...await run(), viewportOnly: true };
+      throw error instanceof OpenCliError ? browserCommandError(error) : error;
     }
+  }
+
+  private async captureScreenshot(task: BrowserTask, signal: AbortSignal, tabId?: string, options: ScreenshotOptions = {}): Promise<CommandResult> {
+    if (options.long) return this.captureLong(task, signal, tabId, options);
+    return this.capturePage(task, signal, tabId, { QONE_SCREENSHOT_TARGET: options.target }, options.annotate && !options.target ? ["--annotate"] : []);
+  }
+
+  private async capturePage(task: BrowserTask, signal: AbortSignal, tabId?: string, env: Record<string, string | undefined> = {}, flags: string[] = []): Promise<CommandResult> {
+    for (let attempt = 0; ; attempt++) {
+      const { endpoint } = await this.preparePage(task, signal, { tabId, ...(attempt ? { repaint: true } : {}) });
+      try {
+        return await this.runOnPage(endpoint, task, ["screenshot", ...flags], signal, env);
+      } catch (error) {
+        if (attempt >= 2 || !(error instanceof OpenCliError) || !error.message.includes("[screenshot_stalled]")) throw error;
+      }
+    }
+  }
+
+  /** Chromium's own capture beyond the viewport returns one screen, or never returns, for pages in a WebContentsView; join screens instead. */
+  private async captureLong(task: BrowserTask, signal: AbortSignal, tabId?: string, { target, screens = 10 }: ScreenshotOptions = {}): Promise<CommandResult> {
+    const { endpoint } = await this.preparePage(task, signal, { tabId });
+    const evaluate = async <T extends object>(script: string): Promise<T> => {
+      const value = JSON.parse((await this.runOnPage(endpoint, task, pageCommand("eval", [script]), signal)).stdout) as T & { error?: string };
+      if (value.error) throw new Error(value.error);
+      return value;
+    };
+    const { page, after, ...clip } = await evaluate<ScrollAreaView>(scrollAreaScript(target));
+    const capture = async () => decodePng(Buffer.from((await this.capturePage(task, signal, tabId, page ? {} : { QONE_SCREENSHOT_CLIP: JSON.stringify(clip) })).stdout, "base64"));
+    const strips: Buffer[] = [];
+    let pixels = 0;
+    let complete = true;
+    try {
+      const first = await capture();
+      pixels = first.width;
+      strips.push(first.rgb);
+      const up = !page && after <= 1;
+      // The whole page was already scrolled through once, so its screens only need to be painted.
+      const quiet = page ? 60 : undefined;
+      const most = page ? Math.floor(MAX_LONG_PAGE / clip.height) : screens;
+      for (let screen = 1; page ? after > 1 : true; screen++) {
+        if (screen >= most) { complete = false; break; }
+        if (page) await evaluate(pinPageScript("next"));
+        const step = await evaluate<{ moved: number; before: number; after: number }>(scrollScript({ direction: up ? "up" : "down", target: "[data-qone-scroll-area]", amount: clip.height - clip.height % 4 }, quiet));
+        if (step.moved) {
+          const shot = await capture();
+          if (shot.width !== pixels) throw new Error("The page changed its width during the long screenshot");
+          const bytes = Math.min(shot.height, Math.round(Math.abs(step.moved) * shot.height / clip.height)) * pixels * 3;
+          if (up) strips.unshift(shot.rgb.subarray(0, bytes));
+          else strips.push(shot.rgb.subarray(shot.rgb.length - bytes));
+        }
+        // Older or newer items may arrive only after the end was reached; then there is more to scroll.
+        if ((up ? step.before : step.after) <= 1) break;
+      }
+    } finally {
+      if (page) await evaluate(pinPageScript("end")).catch(() => undefined);
+    }
+    const png = encodePng(pixels, strips);
+    const rows = png.readUInt32BE(20);
+    const directory = path.join(tmpdir(), "qone-screenshots");
+    await mkdir(directory, { recursive: true });
+    const file = path.join(directory, `long-screenshot-${Date.now()}.png`);
+    await writeFile(file, png);
+    return {
+      stdout: rows <= MAX_INLINE_IMAGE_HEIGHT && png.length <= MAX_WEB_IMAGE_BYTES ? png.toString("base64") : "",
+      stderr: "", saved: { path: file, width: pixels, height: rows, complete },
+    };
   }
 
   private update(patch: Partial<BrowserSyncStatus>) {

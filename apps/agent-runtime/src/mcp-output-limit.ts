@@ -15,8 +15,6 @@ type Part = { type: string; text?: string };
 
 const STRUCTURED_OR_WEB_TOOLS = new Set([
   "tool_search",
-  "qone_browser_extract",
-  "qone_browser_state",
   "qone_memory",
   "inspect_subagent",
   "list_subagents",
@@ -88,6 +86,7 @@ function isMcpOrStructuredTarget(event: ToolResultEvent): string | undefined {
   if (
     event.toolName.startsWith("mcp_")
     || event.toolName.startsWith("mcp:")
+    || event.toolName.startsWith("qone_browser_")
     || STRUCTURED_OR_WEB_TOOLS.has(event.toolName)
   ) {
     return event.toolName;

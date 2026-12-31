@@ -12,6 +12,10 @@ export type BrowserDockRequest = {
   browserId?: string;
   /** 标记由模型驱动的内置浏览器标签页，供右侧面板复用并实时弹出。 */
   agentManaged?: boolean;
+  /** AI 操作已在右侧栏的页面时只同步标签，不展开用户收起的面板；仅用于运行时事件传递，不持久化。 */
+  keepCollapsed?: boolean;
+  /** 用户在后台新标签页中打开链接：建标签但不切过去。 */
+  background?: boolean;
   /** 右侧面板同步接管该视图时的回调，仅用于运行时事件传递，不持久化。 */
   onClaimed?: () => void;
 };
@@ -23,6 +27,21 @@ export function externalBrowserUrl(value: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Address bar input: hosts get a scheme (http for local ones, which rarely have a certificate), anything else is a search. */
+export function addressToUrl(input: string): string | undefined {
+  const text = input.trim();
+  if (!text) return undefined;
+  // Before the scheme check: "localhost:3000" also looks like a scheme.
+  const host = /^(\[[\da-f:]+\]|[\w-]+(?:\.[\w-]+)*)(:\d+)?(?:[/?#].*)?$/i.exec(text);
+  if (host && (host[2] || host[1] === "localhost" || host[1]!.startsWith("[") || host[1]!.includes("."))) {
+    const local = host[1] === "localhost" || /^\[|^\d+(\.\d+){3}$/.test(host[1]!) || !host[1]!.includes(".");
+    const url = `${local ? "http" : "https"}://${text}`;
+    if (URL.canParse(url)) return url;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text) && URL.canParse(text)) return text;
+  return `https://www.bing.com/search?q=${encodeURIComponent(text)}`;
 }
 
 export function isHtmlDataUrl(value: string): boolean {
@@ -45,14 +64,15 @@ function openInDock(request: BrowserDockRequest): void {
   window.dispatchEvent(new CustomEvent<BrowserDockRequest>(OPEN_BROWSER_EVENT, { detail: request }));
 }
 
-export function openBrowserInDock(url: string, sessionId?: string): void {
-  openInDock({ url, ...(sessionId ? { sessionId } : {}) });
+export function openBrowserInDock(url: string, sessionId?: string, background = false): void {
+  openInDock({ url, ...(sessionId ? { sessionId } : {}), ...(background ? { background } : {}) });
 }
 
 export function openAgentBrowserInDock(request: {
   browserId: string;
   url: string;
   sessionId?: string;
+  keepCollapsed?: boolean;
   onClaimed?: () => void;
 }): void {
   if (typeof window === "undefined") return;
@@ -65,8 +85,8 @@ export function openAgentBrowserInDock(request: {
   // The session's mounted dock claims the page synchronously; nobody claims it when that
   // conversation is not open, so the tab goes straight into the session's saved dock.
   let claimed = false;
-  openInDock({ ...target, onClaimed: () => { claimed = true; request.onClaimed?.(); } });
-  if (!claimed && request.sessionId) rememberAgentBrowserTab(request.sessionId, target);
+  openInDock({ ...target, keepCollapsed: request.keepCollapsed, onClaimed: () => { claimed = true; request.onClaimed?.(); } });
+  if (!claimed && request.sessionId) rememberAgentBrowserTab(request.sessionId, target, request.keepCollapsed);
 }
 
 export function closeAgentBrowserInDock(browserId: string): void {

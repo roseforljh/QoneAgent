@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { openDb, closeDb } from "@qone/database";
 import { decodeCommand } from "@qone/protocol";
-import { BrowserSyncService, assertOpenCliRoute, buildOpenCliCommandArgs, bundledOpenCli, compactOpenCliCatalog, loginRequiredResult, normalizeBrowserWaitValue, OpenCliError, parseOpenCliCatalog, runOpenCli } from "../src/browser-sync";
+import { BrowserSyncService, assertOpenCliRoute, browserCommandError, buildOpenCliCommandArgs, bundledOpenCli, compactOpenCliCatalog, formatExtractedPage, loginRequiredResult, normalizeBrowserWaitValue, OpenCliError, parseOpenCliCatalog, runOpenCli } from "../src/browser-sync";
 import { AppOpenCliBridge, withBrowserSessionId } from "../src/app-opencli-bridge";
+
+type HeldPage = { requestId: string; url?: string } | undefined;
+const tasksOf = (service: BrowserSyncService) => (service as unknown as { tasks: Map<string | undefined, { page: HeldPage }> }).tasks;
+const heldPage = (service: BrowserSyncService, sessionId?: string) => tasksOf(service).get(sessionId)?.page;
+const holdPage = (service: BrowserSyncService, requestId: string, sessionId?: string) => tasksOf(service).set(sessionId, {
+  sessionId, pending: Promise.resolve(), operations: new AbortController(), page: { requestId },
+} as never);
 
 describe("OpenCLI gateway", () => {
   test("site adapters reject Douyin while built-in browser navigation can open it", async () => {
@@ -75,7 +82,7 @@ describe("OpenCLI gateway", () => {
     ]);
   });
 
-  test.skipIf(!bundledOpenCli([]))("a failed full-page capture retries the viewport on the same dock endpoint", async () => {
+  test.skipIf(!bundledOpenCli([]))("a screenshot captures the viewport of the requested tab once", async () => {
     const captures: boolean[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1", port: 0,
@@ -84,9 +91,7 @@ describe("OpenCLI gateway", () => {
         const { id, method, params } = JSON.parse(String(payload));
         if (method !== "Page.captureScreenshot") return void socket.send(JSON.stringify({ id, result: {} }));
         captures.push(params.captureBeyondViewport);
-        socket.send(JSON.stringify(params.captureBeyondViewport
-          ? { id, error: { message: "Cannot take screenshot with 0 width." } }
-          : { id, result: { data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" } }));
+        socket.send(JSON.stringify({ id, result: { data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" } }));
       } },
     });
     try {
@@ -100,8 +105,8 @@ describe("OpenCLI gateway", () => {
       const shot = service.tools().find((item) => item.name === "qone_browser_screenshot")!;
       const output = await shot.execute("shot", { tabId: "original" }, undefined, undefined, {} as never);
       expect(tabs).toEqual(["original"]);
-      expect(captures).toEqual([true, false]);
-      expect(output).toMatchObject({ structuredContent: { type: "image", note: expect.stringContaining("visible viewport") } });
+      expect(captures).toEqual([false]);
+      expect(output).toMatchObject({ structuredContent: { type: "image" } });
     } finally { server.stop(true); }
   }, 15000);
 
@@ -170,7 +175,6 @@ describe("OpenCLI gateway", () => {
       return new Promise<{ requestId: string; endpoint: string }>(resolve => callbacks.push(resolve));
     }, release: (id: string) => { releases.push(id); } };
     const service = new BrowserSyncService(() => {}, async () => {}, bridge as never);
-    const state = service as unknown as { embeddedBrowser?: { requestId: string } };
     const tool = service.tools().find(item => item.name === "qone_browser_state")!;
     const execute = (signal?: AbortSignal) => tool.execute("call", {}, signal, undefined, {} as never);
     const old = execute().catch(error => error);
@@ -184,10 +188,10 @@ describe("OpenCLI gateway", () => {
     controller.abort();
     callbacks[1]!({ requestId: "new", endpoint: "http://new" });
     expect(await next).toBeInstanceOf(Error);
-    state.embeddedBrowser = { requestId: "replacement" };
+    holdPage(service, "replacement");
     callbacks[0]!({ requestId: "old", endpoint: "http://old" });
     for (const error of await Promise.all([old, queued])) expect(error).toBeInstanceOf(Error);
-    expect(state.embeddedBrowser?.requestId).toBe("replacement");
+    expect(heldPage(service)?.requestId).toBe("replacement");
     expect(releases.sort()).toEqual(["new", "old"]);
     await service.release();
     expect(releases.at(-1)).toBe("replacement");
@@ -226,10 +230,8 @@ describe("OpenCLI gateway", () => {
       expect(first).toBeDefined();
       const second = await bridge.prepare("browser", undefined, undefined, first.requestId);
       expect(second).toBeDefined();
-      (service as unknown as { embeddedBrowser?: { requestId: string; sessionId?: string } }).embeddedBrowser = {
-        requestId: first.requestId,
-        sessionId: "session-live-1",
-      };
+      holdPage(service, first.requestId, "session-live-1");
+
       await closeTool.execute("call-close", {}, undefined, undefined, {} as never);
     });
 
@@ -250,7 +252,7 @@ describe("OpenCLI gateway", () => {
     const output = await state.execute("call-state", {}, undefined, undefined, {} as never) as { content: [{ text: string }] };
     expect(JSON.parse(output.content[0].text)).toMatchObject({ status: "login_required", site: "www.spaceship.com", detail: expect.stringContaining("passkey") });
     // 句柄仍归本轮，用户登录后继续复用同一个页面。
-    expect((service as unknown as { embeddedBrowser?: unknown }).embeddedBrowser).toBeDefined();
+    expect(heldPage(service)).toBeDefined();
   });
 
   test("forwards tabId to bridge and releases only the finished session without disturbing another session", async () => {
@@ -276,18 +278,66 @@ describe("OpenCLI gateway", () => {
     expect(events[0]).toMatchObject({ type: "apps.opencli.request", sessionId: "session-1", tabId: "tab-2" });
 
     // 模拟 session-1 持有句柄时，session-2 结束不得释放 session-1，只有 session-1 结束才释放
-    (service as unknown as { embeddedBrowser?: { requestId: string; sessionId?: string } }).embeddedBrowser = {
-      requestId: "req-s1",
-      sessionId: "session-1",
-    };
+    holdPage(service, "req-s1", "session-1");
     await service.release(false, "session-2");
-    expect((service as unknown as { embeddedBrowser?: unknown }).embeddedBrowser).toBeDefined();
+    expect(heldPage(service, "session-1")).toBeDefined();
     await service.release(false, "session-1");
-    expect((service as unknown as { embeddedBrowser?: unknown }).embeddedBrowser).toBeUndefined();
+    expect(heldPage(service, "session-1")).toBeUndefined();
     expect(events.at(-1)).toEqual({ type: "apps.opencli.release", requestId: "req-s1" });
 
     // 显式按 tabId 关闭指定标签
     await closeTool.execute("call-close-tab", { tabId: "tab-2" }, undefined, undefined, {} as never);
     expect(events.at(-1)).toMatchObject({ type: "apps.opencli.release", close: true, tabId: "tab-2" });
+  });
+
+  test("one conversation's slow or closed page neither holds up nor cancels another's", async () => {
+    const waiting: (() => void)[] = [];
+    const bridge = {
+      prepare: async () => { await new Promise<void>((resolve) => waiting.push(resolve)); throw new Error("prepared"); },
+      listTabs: async () => [], release: () => {},
+    };
+    const service = new BrowserSyncService(() => {}, async () => {}, bridge as never);
+    const execute = (session: string, name: string) => withBrowserSessionId(session, () => service.tools().find((item) => item.name === `qone_browser_${name}`)!
+      .execute("call", {}, undefined, undefined, {} as never)).catch((error) => error as Error);
+    const first = execute("a", "state");
+    const second = execute("b", "state");
+    await new Promise((resolve) => setImmediate(resolve));
+    // Both reached the bridge: "b" did not queue behind "a".
+    expect(waiting).toHaveLength(2);
+    await execute("b", "close");
+    for (const proceed of waiting) proceed();
+    // Closing "b" left the running command of "a" alone.
+    expect(String(await first)).toContain("prepared");
+    await second;
+  });
+
+  test("closing without an owned page closes the conversation's active tab", async () => {
+    const released: unknown[][] = [];
+    const bridge = { listTabs: async () => [{ id: "old", url: "" }, { id: "shown", url: "", active: true }], release: (...args: unknown[]) => { released.push(args); } };
+    const service = new BrowserSyncService(() => {}, async () => {}, bridge as never);
+    await service.tools().find((item) => item.name === "qone_browser_close")!.execute("call", {}, undefined, undefined, {} as never);
+    expect(released).toEqual([[expect.any(String), true, "shown"]]);
+  });
+
+  test("a download wait reports each finished file once", async () => {
+    const downloads = [{ file: "a.csv", path: "C:/d/a.csv", state: "completed", bytes: 3, startedAt: 1 }];
+    const bridge = { prepare: async () => ({ requestId: "r", endpoint: "ws://x", downloads }), release: () => {} };
+    const service = new BrowserSyncService(() => {}, async () => {}, bridge as never);
+    const wait = () => service.tools().find((item) => item.name === "qone_browser_wait")!.execute("call", { kind: "download", value: "A.csv", timeout: 1 } as never, undefined, undefined, {} as never) as Promise<{ content: [{ text: string }] }>;
+    expect(JSON.parse((await wait()).content[0].text)).toMatchObject({ path: "C:/d/a.csv", state: "completed" });
+    // The page still lists the file in the next turn; saving it again is a new download.
+    await service.release();
+    await expect(wait()).rejects.toThrow("No download matching");
+    downloads.push({ ...downloads[0]!, startedAt: 2 });
+    expect((await wait()).content[0].text).toContain("completed");
+  });
+
+  test("page text is handed over as Markdown and errors name Qone's tools with their candidates", () => {
+    const page = JSON.stringify({ url: "https://a.test/", title: "A", total_chars: 90, end: 40, next_start_char: 40, content: "one\n\ntwo" });
+    expect(formatExtractedPage(page)).toBe("URL: https://a.test/\nTitle: A\n\none\n\ntwo\n\n[Showing up to character 40 of 90. Continue with start=40.]");
+    expect(formatExtractedPage("not json")).toBe("not json");
+    const error = browserCommandError(new OpenCliError("Re-run `opencli browser state` to refresh.", 1, JSON.stringify({ error: { candidates: ["<a> \"x\""] } })));
+    expect(error.message).toBe('Re-run qone_browser_state to refresh.\nCandidates: ["<a> \\"x\\""]');
+    expect(error.exitCode).toBe(1);
   });
 });
